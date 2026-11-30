@@ -380,13 +380,29 @@ function arcCurve(coords) {
 // the other side, which looked like stray pieces of arc that went nowhere.
 const arcItems = (list) => list.map(({coords, lineStyle}) => ({coords, lineStyle: {...lineStyle, curveness: arcCurve(coords)}}));
 
+// One arc per route. Many connections to the same place arrive every second, and each used to add its own arc, which
+// stacked into a bundle of lines to one dot. A repeat now just keeps the existing arc alive (and lets red win over blue).
+// Returns true when a new arc was added, so the caller redraws only then and the travelling dots aren't restarted.
+function upsertArc(list, coords, lineStyle) {
+  const key = coords.map((c) => c[0].toFixed(1) + "," + c[1].toFixed(1)).join(">");
+  const old = list.find((a) => a.key === key);
+  if (old) {
+    old.at = Date.now();
+    if (lineStyle.width > old.lineStyle.width || (lineStyle.color !== old.lineStyle.color && lineStyle.color === "#f43f5e")) old.lineStyle = lineStyle;
+    return false;
+  }
+  list.push({at: Date.now(), key, coords, lineStyle});
+  return true;
+}
+
 function pushArc(ev) {
   const home = homeCoord();
   if (!tChart || !home || ev.lat == null || (hideScanners && isScanner(ev))) return;
   if (typeof showAttacks === "function" && !showAttacks()) return;
-  arcs.push({at: Date.now(), coords: [[ev.lon, ev.lat], home],
-    lineStyle: {color: isScanner(ev) ? SCANNER_COLOR : ATTACK_COLOR,
-      width: isReached(ev) ? 2.4 : 1.8, opacity: 0.85}});   // easy to follow, alone or beside the traffic arcs
+  const added = upsertArc(arcs, [[ev.lon, ev.lat], home],
+    {color: isScanner(ev) ? SCANNER_COLOR : ATTACK_COLOR,
+      width: isReached(ev) ? 2.4 : 1.8, opacity: 0.85});   // easy to follow, alone or beside the traffic arcs
+  if (!added) return;
   if (arcs.length > 40) arcs = arcs.slice(-40);
   drawArcs();
 }
