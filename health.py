@@ -6,10 +6,13 @@ Health board: is each part LanPulse relies on alive, and when did it last report
 Nothing new is collected here. This reads the status each part already keeps (UniFi, SNMP, Pi-hole, the firewall log
 listener, the vulnerability checker and the honeypot sensors) and turns it into one list for the dashboard.
 A part that was never set up is reported as "off", not as a problem.
+It also checks the free space on the disk that holds the data folder, and writes a log line when that runs low.
 """
 from __future__ import annotations
 
 import logging
+import shutil
+import threading
 import time
 
 log = logging.getLogger("lanpulse.health")
@@ -17,6 +20,13 @@ log = logging.getLogger("lanpulse.health")
 STALE_LIVE = 10 * 60         # UniFi, SNMP and Pi-hole are polled often; older than this means polling stopped
 STALE_VULNS = 7 * 24 * 3600  # the checker runs regularly; a week without a finished check means it is stuck
 STALE_LOGS = 24 * 3600       # a quiet network can go a while without a firewall event, but not a day
+
+GIB = 1024 ** 3
+# Free space on the data disk. A percentage alone is wrong at both ends: 10% of a 4 TB disk is plenty, and 10% of an
+# 8 GB memory card is not, so each limit is a share of the disk kept between a floor and a ceiling.
+DISK_WARN_SHARE, DISK_WARN_FLOOR, DISK_WARN_CEIL = 0.10, 1 * GIB, 10 * GIB
+DISK_BAD_SHARE, DISK_BAD_FLOOR, DISK_BAD_CEIL = 0.03, GIB // 4, 2 * GIB
+DISK_HINT = "Delete old backups in Settings > Backup, or free space on this disk. Databases stop saving when it is full."
 
 
 def _item(key: str, name: str, icon: str, state: str, detail: str, last: float | None = None, hint: str = "") -> dict:
@@ -33,6 +43,56 @@ def _span(seconds: float) -> str:
     if seconds < 172800:
         return f"{seconds / 3600:.1f} hours"
     return f"{seconds / 86400:.1f} days"
+
+
+def _size(n: float) -> str:
+    n = float(max(0, n))
+    for unit in ("bytes", "KB", "MB", "GB"):
+        if n < 1024:
+            return f"{n:.0f} {unit}" if unit == "bytes" else f"{n:.1f} {unit}"
+        n /= 1024
+    return f"{n:.1f} TB"
+
+
+def disk_limits(total: int) -> tuple[int, int]:
+    """(warn below, problem below) in free bytes, for a disk of this size."""
+    warn = min(max(total * DISK_WARN_SHARE, DISK_WARN_FLOOR), DISK_WARN_CEIL)
+    bad = min(max(total * DISK_BAD_SHARE, DISK_BAD_FLOOR), DISK_BAD_CEIL)
+    return int(warn), int(bad)
+
+
+def disk_status(path) -> dict:
+    """Free space on the disk that holds `path`: {path, total, free, pct, state, detail}."""
+    u = shutil.disk_usage(str(path))
+    warn, bad = disk_limits(u.total)
+    state = "bad" if u.free < bad else "warn" if u.free < warn else "ok"
+    pct = round(100 * u.free / u.total) if u.total else 0
+    return {"path": str(path), "total": u.total, "free": u.free, "pct": pct, "state": state,
+            "detail": f"{_size(u.free)} free of {_size(u.total)} ({pct}%)"}
+
+
+_disk_lock = threading.Lock()
+_disk_logged: dict[str, str] = {}      # path -> state last written to the log, so a low disk is logged once, not every poll
+
+
+def check_disk(path) -> dict | None:
+    """disk_status(), plus a log line whenever the state changes. Returns None when the disk can't be read."""
+    try:
+        st = disk_status(path)
+    except OSError as e:
+        log.warning("could not read free space for %s: %s", path, e)
+        return None
+    with _disk_lock:
+        before = _disk_logged.get(st["path"], "ok")
+        _disk_logged[st["path"]] = st["state"]
+    if st["state"] != before:
+        if st["state"] == "bad":
+            log.error("data disk nearly full: %s at %s. %s", st["detail"], st["path"], DISK_HINT)
+        elif st["state"] == "warn":
+            log.warning("data disk running low: %s at %s. %s", st["detail"], st["path"], DISK_HINT)
+        else:
+            log.info("data disk has room again: %s at %s", st["detail"], st["path"])
+    return st
 
 
 def _polled(key, name, icon, st: dict, now: float, what: str, hint: str) -> dict:
@@ -134,7 +194,19 @@ def build(nm, now: float | None = None) -> dict:
                 items.append(_item("sensor:" + s["id"], s["name"], "fa-jar", "bad", f"Silent for {_span(now - last)}", last,
                                    "Check that the sensor is powered and can reach this machine."))
 
-    for fn in (logs, unifi, snmp, dns, vulns, sensors):
+    def disk():
+        path = getattr(nm, "data_dir", None)
+        if not path:
+            return
+        st = check_disk(path)
+        if st is None:
+            items.append(_item("disk", "Data disk", "fa-hard-drive", "warn", "Could not read the free space", None,
+                               f"Check that {path} still exists."))
+        else:
+            items.append(_item("disk", "Data disk", "fa-hard-drive", st["state"], st["detail"], None,
+                               DISK_HINT if st["state"] != "ok" else ""))
+
+    for fn in (logs, unifi, snmp, dns, vulns, sensors, disk):
         safe(fn)
     live = [i for i in items if i["state"] != "off"]
     return {"items": items, "now": now,

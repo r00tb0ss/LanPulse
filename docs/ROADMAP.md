@@ -11,7 +11,7 @@ What is planned next, in the order it is likely to ship. Releases are small and 
 - Fewer, larger releases, tried on a test instance first.
 - One-click return to the previous version.
 - Database upgrade checks and a start-up self-check that reports a broken setting plainly.
-- Retention settings and a disk-space warning on the health board.
+- Retention settings. (The disk-space warning on the health board shipped in 1.39.33.)
 
 ## 3. Better accuracy
 - A "this finding is wrong" button on each device, so repeats stop and the rules improve.

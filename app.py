@@ -69,7 +69,7 @@ import snmpdisc
 from backup_ui import BACKUP_DIR, backup_archive_path, delete_backup_archive, list_backup_archives, prune_backups
 from runtime_telemetry import RuntimeTelemetry
 
-VERSION = "1.39.32"
+VERSION = "1.39.33"
 
 from concurrent.futures import ThreadPoolExecutor as _Pool
 ALERT_POOL = _Pool(max_workers=4, thread_name_prefix="lanpulse-alert")   # alerts can be raised from any thread, so they don't depend on the event loop
@@ -995,6 +995,13 @@ class LanPulse:
             lines.append("Inside your network: nothing suspicious")
         return "\n".join(lines)
 
+    async def disk_loop(self):
+        """Log when the data disk runs low, even if nobody opens the health board."""
+        import health
+        while True:
+            await asyncio.to_thread(health.check_disk, self.data_dir)
+            await asyncio.sleep(600)
+
     async def summary_loop(self):
         while True:
             await asyncio.sleep(30)
@@ -1289,6 +1296,7 @@ def build_app(nm: LanPulse) -> FastAPI:
         if not nm.args.demo:
             tasks.append(asyncio.create_task(nm.discovery.run()))
         tasks.append(asyncio.create_task(nm.summary_loop()))
+        tasks.append(asyncio.create_task(nm.disk_loop()))
         tasks.append(asyncio.create_task(nm.flows.pump()))
         tasks.append(asyncio.create_task(nm.dns.run()))
         tasks.append(asyncio.create_task(nm.vulns.run()))

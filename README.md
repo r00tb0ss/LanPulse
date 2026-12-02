@@ -50,7 +50,7 @@ Licensed under **GPL-2.0-or-later**. Runs on Ubuntu, Debian or a 64-bit Raspberr
 - **AI Security Analyst**: ask questions in plain language using Ollama, any OpenAI-compatible server or Anthropic. For honeypot and threat investigations, AI can inspect all retained raw attack records, attempted usernames/passwords, Cowrie sessions and commands, captured malware analysis, YARA results, and available runtime telemetry. A dedicated malware analyst investigates individual captured samples, while Threat Map investigations correlate attacker activity with affected LAN devices and vulnerability findings. Hosted OpenAI-compatible and Anthropic providers require explicit one-time approval before any retained raw evidence is sent; the confirmation names the sensitive categories involved, and permission can be revoked in the analyst settings. Local Ollama needs no cloud consent and keeps prompts on your network. When evidence exceeds the configured model context, LanPulse reports that explicitly rather than silently dropping records
 - **AI-assisted active scanning**: from a Threat Map investigation, explicitly launch Nmap or OpenVAS against a private LAN device that the selected threat actually reached. Requires dashboard authentication and a separate confirmation. Public attacker IPs and arbitrary third-party systems are never scanned
 - **Daily summary** to any alert channel, and **quiet mode** (the bell in the top bar) to mute alerts for 1 hour, 4 hours or until 8 AM
-- **Health board** on the Services tab: shows whether each data source LanPulse depends on (router logs, UniFi, SNMP, Pi-hole, vulnerability data, honeypot sensors) is working, when it last reported, and what to check when it isn't
+- **Health board** on the Services tab: shows whether each data source LanPulse depends on (router logs, UniFi, SNMP, Pi-hole, vulnerability data, honeypot sensors) is working, when it last reported, and what to check when it isn't, plus a low disk space warning for the data folder that is also written to the log
 - **Device traffic on the attack map**: live arcs showing where each device connects (Google, Netflix, Amazon...), top destinations and busiest devices, and an alert when a device contacts an IP that attacked you
 - **Security warnings** for risky services: Telnet, VNC, FTP, exposed databases, Docker API, old SSH, HTTP-only admin pages
 - **Works with many routers**: UniFi, pfSense/OPNsense, OpenWrt/Linux, MikroTik, Fortinet-style firewalls or anything that can send syslog or JSON (see [Supported routers](#supported-routers))
@@ -556,7 +556,10 @@ found (Plex, Pi-hole, your router, Proxmox, Home Assistant and more).
 
 At the top of the tab, the **health board** shows LanPulse's own data sources: router logs, UniFi, SNMP, Pi-hole,
 vulnerability data and honeypot sensors. Each one is marked working, needs attention, failing or not set up, with when
-it last reported and a hint about what to check.
+it last reported and a hint about what to check. A **Data disk** tile shows the free space on the disk that holds
+LanPulse's data: it turns amber when space runs low (under 10% free, between 1 GB and 10 GB) and red when the disk is
+nearly full (under 3% free, between 256 MB and 2 GB). The same check runs every 10 minutes and writes one line to the
+log when the state changes, so `journalctl -u lanpulse` shows it even if nobody opens the dashboard.
 
 ## Updating
 
