@@ -139,18 +139,61 @@ def check_arcs(page, problems):
       const home = homeCoord(), h = tChart.getHeight();
       const far = [[151, -33], [-70, -50], [20, -34], [139, 35], [-5, 50], [175, -41], [-58, -34]];
       let over = -1e9;
-      for (const p of far) for (const route of [[home, p], [p, home]]) for (const coords of [route]) {
+      for (const p of far) for (const coords of [[home, p], [p, home]]) {
         const a = tChart.convertToPixel('geo', coords[0]), b = tChart.convertToPixel('geo', coords[1]);
         if (!a || !b) continue;
-        const c = arcCurve(coords), cy = (a[1] + b[1]) / 2 - (b[0] - a[0]) * c;
-        over = Math.max(over, (0.25 * a[1] + 0.5 * cy + 0.25 * b[1]) - h);       // how far the arc's middle sags below the map
+        const c = arcControl(a, b);
+        for (let i = 0; i <= 20; i++) {          // how far any point of the curve sags below its lower end or the map
+          const q = arcPoint(a, c, b, i / 20);
+          over = Math.max(over, q[1] - Math.max(a[1], b[1]), q[1] - h);
+        }
       }
       return over;
     }""")
     if worst is None:
         problems.append("[map arcs] the live map did not start, so the arc check could not run")
-    elif worst > 0:
+    elif worst > 0.5:
         problems.append(f"[map arcs] an arc to a far southern place swings {worst:.0f}px below the bottom of the map")
+
+
+ARC_PIXELS_JS = """(minY) => {
+  const c = document.querySelector('#worldMap canvas.map-arcs');
+  if (!c) return {total: 0, below: 0};
+  const d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data, dpr = c.width / tChart.getWidth();
+  let total = 0, below = 0;
+  for (let i = 3; i < d.length; i += 16) if (d[i] > 8) {
+    total++;
+    if (minY != null && Math.floor((i - 3) / 4 / c.width) > minY * dpr) below++;
+  }
+  return {total, below};
+}"""
+
+
+def check_arcs_leave_no_ghosts(page, problems):
+    """Moving the map must never leave copies of an arc behind (they showed up below the land, or ending mid-ocean)."""
+    if not page.evaluate("() => !!tChart"):
+        return
+    page.evaluate("""() => {
+      tSummary = tSummary || {}; tSummary.home = {lat: 39, lon: -77, city: "Home", country: "US"};
+      pushArc = () => {}; pushFlowArc = () => {};          // only the test's routes, not the live demo feed
+      arcs = [{at: Date.now() + 6e5, born: Date.now(), key: "t1", coords: [[139, 35], [-77, 39]], lineStyle: {color: "#f43f5e"}}];
+      flowArcs = [{at: Date.now() + 6e5, born: Date.now(), key: "t2", coords: [[-77, 39], [-0.1, 51.5]], lineStyle: {color: "#38bdf8"}}];
+      drawArcs(); drawFlowArcs();
+    }""")
+    blur = page.evaluate("() => Object.values(tChart.getZr().painter._layers || {}).filter((l) => l.motionBlur).length")
+    if blur:
+        problems.append("[map arcs] a map layer still uses ECharts motion blur, which leaves ghost copies of arcs")
+    for name, move in (("region", "flyToRegion('eu')"), ("zoom", "zoomBy(1.8)"), ("pan", "panBy(-3, 2)"),
+                       ("wide", "toggleMapWide()"), ("world", "flyToRegion('world')")):
+        page.evaluate(f"() => {move}")
+        page.wait_for_timeout(1200)
+        low = page.evaluate("""() => Math.max(...[...arcs, ...flowArcs].flatMap((a) => a.coords.map((q) => tChart.convertToPixel('geo', q)[1])))""")
+        px = page.evaluate(ARC_PIXELS_JS, low + 12)
+        if not px["total"]:
+            problems.append(f"[map arcs] after {name}, the arcs are not drawn at all")
+        elif px["below"]:
+            problems.append(f"[map arcs] after {name}, {px['below']} arc pixels sit below both ends of every route (ghost copies)")
+    page.evaluate("() => { arcs = []; flowArcs = []; drawArcs(); drawFlowArcs(); }")
 
 
 
@@ -182,19 +225,26 @@ def check_pan_hides_then_restores(page, problems):
       drawArcs(true);
       drawFlowArcs(true);
     }""")
+    page.wait_for_timeout(400)
+    # The arcs are drawn on their own canvas, not as chart series: count the pixels they put on it.
     counts = """() => {
-      const ids = ["arcs", "flowArcs", "attackers", "dests", "home", "labels"];
+      const ids = ["attackers", "dests", "home", "labels"];
       const o = tChart.getOption();
-      return Object.fromEntries(ids.map(id => {
+      const out = Object.fromEntries(ids.map(id => {
         const row = o.series.find(x => x.id === id);
         return [id, row && row.data ? row.data.length : 0];
       }));
+      const c = document.querySelector('#worldMap canvas.map-arcs');
+      let px = 0;
+      if (c) { const d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data; for (let i = 3; i < d.length; i += 16) if (d[i] > 8) px++; }
+      out.arcs = px;
+      return out;
     }"""
     if not page.evaluate("() => !!tChart"):
         problems.append("[map pan] the live map did not start, so the pan check could not run")
         return
     before = page.evaluate(counts)
-    if not before["home"] or not before["dests"] or not before["arcs"] or not before["flowArcs"]:
+    if not before["home"] or not before["dests"] or not before["arcs"]:
         problems.append(f"[map pan] could not seed every map overlay before the gesture: {before}")
         return
     before_view = page.evaluate("() => { const g = tChart.getOption().geo[0]; return {center: g.center, zoom: g.zoom}; }")
@@ -409,6 +459,7 @@ def main() -> int:
                     page.screenshot(path=os.path.join(ROOT, f"browser-phone-{vid}.png"))
                 check_arcs(page, problems)
                 check_pan_hides_then_restores(page, problems)
+                check_arcs_leave_no_ghosts(page, problems)
                 check_colours_and_ips(page, problems)
                 check_contrast(page, problems)
                 browser.close()

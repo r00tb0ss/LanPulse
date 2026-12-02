@@ -140,4 +140,5 @@ def test_map_arcs_are_never_split_at_the_date_line():
     from pathlib import Path
     js = (Path(__file__).resolve().parent.parent / "static" / "threats.js").read_text()
     assert "arcSegments" not in js
-    assert "const arcItems = (list) => list.map(" in js
+    arcs = (Path(__file__).resolve().parent.parent / "static" / "maparcs.js").read_text()
+    assert "function arcControl(a, b)" in arcs
