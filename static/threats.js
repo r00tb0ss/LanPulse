@@ -173,14 +173,10 @@ function initWorld() {
       regions: [],
     },
     series: [
-      {id: "arcs", type: "lines", coordinateSystem: "geo", zlevel: 2, data: [],
-        effect: {show: true, period: 1.6, trailLength: 0.55, symbol: "arrow", symbolSize: 6},
-        lineStyle: {width: 1.2, opacity: 0.45, curveness: 0.28}},
+      // Attack and traffic arcs are not ECharts series: maparcs.js draws them on their own canvas, between the
+      // countries and these dots (see the note at the top of that file for why).
       {id: "attackers", type: "effectScatter", coordinateSystem: "geo", zlevel: 3, data: [],
         rippleEffect: {brushType: "stroke", scale: 3.2, period: 3.5}, symbolSize: (v, p) => p.data.size},
-      {id: "flowArcs", type: "lines", coordinateSystem: "geo", zlevel: 2, data: [],
-        effect: {show: true, period: 2.2, trailLength: 0.35, symbol: "circle", symbolSize: 3.5},
-        lineStyle: {width: 1, opacity: 0.35, curveness: -0.22}},
       {id: "dests", type: "scatter", coordinateSystem: "geo", zlevel: 3, data: [], symbolSize: (v, p) => p.data.size},
       {id: "home", type: "effectScatter", coordinateSystem: "geo", zlevel: 4, data: [],
         rippleEffect: {brushType: "fill", scale: 4.5, period: 2.5}, symbolSize: 13,
@@ -199,12 +195,13 @@ function initWorld() {
   });
   // ECharts animates geo overlays independently while the map is roaming. Hide them for the gesture so
   // dots, labels and animated routes cannot drift or leave trails; restore one consistent snapshot afterward.
-  const roamHiddenSeries = ["arcs", "flowArcs", "attackers", "dests", "home", "labels"];
+  const roamHiddenSeries = ["attackers", "dests", "home", "labels"];   // the arc layer checks roamActive itself
   let roamTimer = 0;
   roamActive = false;
   tChart.on("georoam", () => {
     if (!roamActive) {
       roamActive = true;
+      kickArcs();
       tChart.setOption({series: roamHiddenSeries.map((id) => ({id, data: []}))});
     }
     clearTimeout(roamTimer);
@@ -368,21 +365,12 @@ function updateCountryLabels() {
   tChart.setOption({geo: {label: {show: false}}, series: [{id: "labels", data: pts}]});
 }
 
-// Every arc bulges toward the north, like a flight path. A fixed curve sends arcs travelling one way south, and on a long
-// route (the US to Australia) they swing below the bottom of the map and come back up. Very long routes bulge less.
-function arcCurve(coords) {
-  const dx = coords[1][0] - coords[0][0];
-  return (dx >= 0 ? 1 : -1) * (Math.abs(dx) > 120 ? 0.14 : 0.24);
-}
-
 // Every arc is one unbroken curve straight across the map, through the middle, even for the longest routes (Asia to the
-// US crosses Europe and the Atlantic). Splitting a route at the date line sent arcs off the map edge and back in from
-// the other side, which looked like stray pieces of arc that went nowhere.
-const arcItems = (list) => list.map(({coords, lineStyle}) => ({coords, lineStyle: {...lineStyle, curveness: arcCurve(coords)}}));
+// US crosses Europe and the Atlantic). maparcs.js draws them; these lists only say which routes are live.
 
 // One arc per route. Many connections to the same place arrive every second, and each used to add its own arc, which
 // stacked into a bundle of lines to one dot. A repeat now just keeps the existing arc alive (and lets red win over blue).
-// Returns true when a new arc was added, so the caller redraws only then and the travelling dots aren't restarted.
+// Returns true when a new arc was added. Each arc keeps its own start time, so a redraw never restarts its comet.
 function upsertArc(list, coords, lineStyle) {
   const key = coords.map((c) => c[0].toFixed(1) + "," + c[1].toFixed(1)).join(">");
   const old = list.find((a) => a.key === key);
@@ -391,7 +379,7 @@ function upsertArc(list, coords, lineStyle) {
     if (lineStyle.width > old.lineStyle.width || (lineStyle.color !== old.lineStyle.color && lineStyle.color === "#f43f5e")) old.lineStyle = lineStyle;
     return false;
   }
-  list.push({at: Date.now(), key, coords, lineStyle});
+  list.push({at: Date.now(), born: Date.now(), key, coords, lineStyle});
   return true;
 }
 
@@ -406,14 +394,8 @@ function pushArc(ev) {
   if (arcs.length > 40) arcs = arcs.slice(-40);
   drawArcs();
 }
-let arcDrawTimer = 0;
-function drawArcs(now) {
-  if (!tChart || roamActive) return;
-  if (now) { clearTimeout(arcDrawTimer); arcDrawTimer = 0; }
-  else if (arcDrawTimer) return;                       // a redraw is already queued: this arc rides along
-  else { arcDrawTimer = setTimeout(() => drawArcs(true), 250); return; }
-  tChart.setOption({series: [{id: "arcs", data: arcItems(arcs)}]});
-}
+// The arc layer redraws every frame while arcs are live, so a "draw" is only a nudge to start it.
+function drawArcs() { if (typeof kickArcs === "function") kickArcs(); }
 setInterval(() => {
   const before = arcs.length;
   arcs = arcs.filter((a) => Date.now() - a.at < 7000);

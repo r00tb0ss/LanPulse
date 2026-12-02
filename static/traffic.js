@@ -75,16 +75,8 @@ function pushFlowArc(e) {
   if (flowArcs.length > 30) flowArcs = flowArcs.slice(-30);
   drawFlowArcs();
 }
-// Replacing an arc series restarts every travelling dot from the start. Flows arrive many times a second, so redraw
-// at most about 3 times a second and let all the new arcs in a burst share one redraw. Otherwise the dots stall near home.
-let flowDrawTimer = 0;
-function drawFlowArcs(now) {
-  if (!tChart || roamActive) return;
-  if (now) { clearTimeout(flowDrawTimer); flowDrawTimer = 0; }
-  else if (flowDrawTimer) return;
-  else { flowDrawTimer = setTimeout(() => drawFlowArcs(true), 350); return; }
-  tChart.setOption({series: [{id: "flowArcs", data: arcItems(flowArcs)}]});
-}
+// maparcs.js draws these on every frame from the flowArcs list; this only makes sure it is running.
+function drawFlowArcs() { if (typeof kickArcs === "function") kickArcs(); }
 setInterval(() => {
   const n = flowArcs.length;
   flowArcs = flowArcs.filter((a) => Date.now() - a.at < 6000);
