@@ -51,6 +51,10 @@ function renderReportMenu() {
   const cur = reportCurrent(), title = (REPORT_TABS.find((t) => t[0] === cur.tab) || [])[1] || "this tab";
   return `<div class="q-title"><i class="fa-solid fa-file-lines"></i>Reports</div>
     <div class="r-sec">For this tab: ${esc(title)}</div>${reportRow(cur.kind)}
+    ${cur.tab === "honeypot" && window.lpOpenSample && window.lpOpenSample.sha && !document.getElementById("potMalDetail")?.classList.contains("hidden") ? `<div class="r-sec">Open file</div>
+      <div class="r-row"><span>Sample analysis: ${esc(String(window.lpOpenSample.name || "").split("/").pop() || window.lpOpenSample.sha.slice(0, 16))}</span><span class="r-acts">
+        <a class="btn sm ghost" href="/api/report/honeypot-sample.html?sha=${encodeURIComponent(window.lpOpenSample.sha)}" target="_blank" rel="noopener" title="Open the report; use Print to save a PDF">View</a>
+        ${reportInfo.pdf ? `<a class="btn sm ghost" href="/api/report/honeypot-sample.pdf?sha=${encodeURIComponent(window.lpOpenSample.sha)}" download title="Download as a PDF file">PDF</a>` : ""}</span></div>` : ""}
     ${cur.kind !== "executive" ? `<div class="r-sec">Everything at a glance</div>${reportRow("executive")}` : ""}
     <details class="r-all"><summary>All reports</summary>${REPORT_TABS.map(([, label, kinds]) =>
       `<div class="r-sec">${esc(label)}</div>${kinds.map(reportRow).join("")}`).join("")}</details>

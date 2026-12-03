@@ -70,7 +70,7 @@ import snmpdisc
 from backup_ui import BACKUP_DIR, backup_archive_path, delete_backup_archive, list_backup_archives, prune_backups
 from runtime_telemetry import RuntimeTelemetry
 
-VERSION = "1.39.46"
+VERSION = "1.39.47"
 
 from concurrent.futures import ThreadPoolExecutor as _Pool
 ALERT_POOL = _Pool(max_workers=4, thread_name_prefix="lanpulse-alert")   # alerts can be raised from any thread, so they don't depend on the event loop
@@ -2225,17 +2225,24 @@ def build_app(nm: LanPulse) -> FastAPI:
                 "kinds": {k: {"title": v[0], "tab": v[1], "hours": v[2]} for k, v in reports.KINDS.items()}}
 
     @app.get("/api/report/{name}")
-    async def report_get(name: str, hours: int = 168):
-        """/api/report/<kind>.html or .pdf, built from data LanPulse already holds (no scans, nothing is run)."""
+    async def report_get(name: str, hours: int = 168, sha: str = ""):
+        """/api/report/<kind>.html or .pdf, built from data LanPulse already holds (no scans, nothing is run).
+        honeypot-sample is one captured file's full analysis report and takes ?sha=."""
         kind, _, fmt = name.rpartition(".")
-        if kind not in reports.KINDS or fmt not in ("html", "pdf"):
+        if fmt not in ("html", "pdf"):
+            return JSONResponse({"error": "Unknown report"}, 404)
+        if kind == "honeypot-sample":
+            sha = sha.strip().lower()
+            if not re.fullmatch(r"[0-9a-f]{64}", sha) or not await asyncio.to_thread(nm.honeyan.sample_exists, sha):
+                return JSONResponse({"error": "That captured file was not found."}, 404)
+        elif kind not in reports.KINDS or fmt not in ("html", "pdf"):
             return JSONResponse({"error": "Unknown report"}, 404)
         if fmt == "pdf" and not reports.pdf_available():
             return JSONResponse({"error": "PDF reports need the reportlab package. Run: sudo /opt/lanpulse/venv/bin/pip install reportlab, "
                                           "then restart LanPulse. The HTML report works now and can be saved as PDF from the print dialog."}, 501)
 
         def build():
-            doc = reports.gather(nm, kind, hours)
+            doc = reports.gather_sample(nm, sha) if kind == "honeypot-sample" else reports.gather(nm, kind, hours)
             meta = reports.meta_for(nm, VERSION)
             return reports.render_pdf(doc, meta) if fmt == "pdf" else reports.render_html(doc, meta).encode("utf-8")
         try:
@@ -2852,6 +2859,21 @@ def build_app(nm: LanPulse) -> FastAPI:
         if not ok:
             return JSONResponse({"error": err}, 409 if "progress" in err else 400)
         return {"ok": True}
+
+    @app.get("/api/ghidra/list")
+    async def ghidra_list():
+        """The Deep analysis list: every program Ghidra has looked at or will, with the sample's own summary."""
+        def build():
+            rows = nm.ghidra.listing()
+            meta = {r["sha256"]: r for r in nm.honeyan.samples(5000).get("samples", [])}
+            out = []
+            for r in rows:
+                m = meta.get(r["sha256"], {})
+                out.append({**r, "type": m.get("type", ""), "name": m.get("name", ""), "score": m.get("score", 0),
+                            "size": m.get("size", 0), "families": m.get("families", []), "seen": m.get("seen", 0),
+                            "yara_match_count": m.get("yara_match_count", 0), "last_seen": m.get("last_seen")})
+            return {"items": out, "status": {k: v for k, v in nm.ghidra.status().items() if k in ("installed", "auto", "queue", "running")}}
+        return await asyncio.to_thread(build)
 
     @app.get("/api/honeypot/sample/ghidra")
     async def honeypot_sample_ghidra(sha: str):

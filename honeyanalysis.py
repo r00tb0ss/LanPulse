@@ -2019,15 +2019,20 @@ class HoneyAnalysis:
 
     def samples(self, limit: int = 100) -> dict:
         with self.lock:
-            rows = self.db.execute("SELECT sha256, size, kind, type, first_seen, last_seen, seen, analysis FROM samples "
+            rows = self.db.execute("SELECT sha256, size, kind, type, first_seen, last_seen, seen, analysis, names FROM samples "
                                    "ORDER BY last_seen DESC LIMIT ?", (limit,)).fetchall()
             total = self.db.execute("SELECT COUNT(*) FROM samples").fetchone()[0]
         out = []
-        for sha, size, kind, typ, first, last, seen, an in rows:
+        for sha, size, kind, typ, first, last, seen, an, names in rows:
             a = json.loads(an or "{}")
+            try:
+                nl = [str(n) for n in json.loads(names or "[]") if n]
+            except ValueError:
+                nl = []
             y = a.get("yara") if isinstance(a.get("yara"), dict) else {}
             out.append({"sha256": sha, "size": size, "kind": kind, "type": typ, "first_seen": first, "last_seen": last,
                         "seen": seen, "families": a.get("families", []), "tags": a.get("tags", []), "score": a.get("score", 0),
+                        "name": (nl[0].rstrip("/").rsplit("/", 1)[-1][:120] if nl else ""),
                         "yara_status": y.get("scan_status", "pending"), "yara_match_count": len(y.get("matches") or []),
                         "yara_scanned_at": y.get("scanned_at"), "yara_rules_fingerprint": y.get("rules_fingerprint", "")})
         return {"samples": out, "total": total}

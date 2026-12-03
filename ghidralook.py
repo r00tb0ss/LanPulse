@@ -408,6 +408,48 @@ class Ghidra:
         d = self._read_json(path)
         return d if d.get("status") in ("done", "failed") else {"status": "none"}
 
+    def listing(self) -> list[dict]:
+        """Every program Ghidra has finished, failed, is running or has queued, newest first, for the Deep analysis list.
+        A short summary of each report is cached by file time, so the list doesn't re-read large reports."""
+        cache = self.__dict__.setdefault("_list_cache", {})
+        out, seen = [], set()
+        try:
+            paths = [p for p in self.reports.glob("*.json") if HEX64.match(p.stem)]
+        except OSError:
+            paths = []
+        for path in paths:
+            sha = path.stem
+            try:
+                mtime = path.stat().st_mtime
+            except OSError:
+                continue
+            hit = cache.get(sha)
+            if not hit or hit[0] != mtime:
+                d = self._read_json(path)
+                rep = d.get("report") if isinstance(d.get("report"), dict) else {}
+                hit = (mtime, {"sha256": sha, "status": d.get("status") if d.get("status") in ("done", "failed") else "failed",
+                               "analyzed_at": d.get("analyzed_at"), "seconds": d.get("seconds"),
+                               "processor": _text((rep.get("program") or {}).get("language"), 60),
+                               "functions": _int(rep.get("function_count")),
+                               "flagged": sum(1 for f in _list(rep.get("functions")) if isinstance(f, dict) and f.get("score")),
+                               "language": _text(rep.get("language"), 20), "unpacked": _text(rep.get("unpacked"), 20),
+                               "string_table": bool((rep.get("mirai_table") or {}).get("decrypted")),
+                               "error": _text(d.get("error"), 200)})
+                cache[sha] = hit
+            inv = self.reports / (sha + ".investigation.json")
+            out.append({**hit[1], "ai": inv.is_file()})
+            seen.add(sha)
+        for sha in list(cache):
+            if sha not in seen:
+                cache.pop(sha, None)
+        with self.lock:
+            queue, current = list(self.queue), self.current
+        live = ([{"sha256": current, "status": "running", "started": self.started}] if current else []) + \
+               [{"sha256": q, "status": "queued", "position": i + 1} for i, q in enumerate(queue)]
+        live_shas = {x["sha256"] for x in live}
+        done = sorted((x for x in out if x["sha256"] not in live_shas), key=lambda x: -(x.get("analyzed_at") or 0))
+        return live + done
+
     def evidence(self, sha: str) -> dict | None:
         """A shorter copy of a finished report for the AI analyst and the sample record."""
         r = self.result(sha)
