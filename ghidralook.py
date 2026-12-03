@@ -92,7 +92,14 @@ def clean_report(raw) -> dict:
                   for d in _list(raw.get("decompiled"))[:CAPS["decompiled"]] if isinstance(d, dict)]
     kc = raw.get("kernel_calls") if isinstance(raw.get("kernel_calls"), dict) else {}
     kernel_calls = {_text(k, 40): _int(v) for k, v in list(kc.items())[:120]}
+    go = raw.get("go") if isinstance(raw.get("go"), dict) else None
+    if go is not None:
+        go = {"named": _int(go.get("named")),
+              "main_functions": [_text(n, 120) for n in _list(go.get("main_functions"))[:100]]}
+    unpacked = raw.get("unpacked") if raw.get("unpacked") in ("upx", "upx-failed") else ""
+    language = raw.get("language") if raw.get("language") in ("go", "rust") else ""
     return {"schema": _int(raw.get("schema")), "ghidra_version": _text(raw.get("ghidra_version"), 40), "program": program,
+            "go": go, "unpacked": unpacked, "language": language,
             "function_count": _int(raw.get("function_count")), "syscall_table": _text(raw.get("syscall_table"), 20),
             "kernel_calls": kernel_calls, "wrappers_named": _int(raw.get("wrappers_named")),
             "string_table": _clean_table(raw.get("string_table")), "string_table_search": _clean_search(raw.get("string_table_search")),
@@ -381,6 +388,8 @@ class Ghidra:
         return {"status": "done", "analyzed_at": r.get("analyzed_at"), "ghidra_version": rep.get("ghidra_version"),
                 "program": {k: rep.get("program", {}).get(k) for k in ("format", "language", "compiler", "entry_points")},
                 "function_count": rep.get("function_count"), "imports": rep.get("imports", [])[:80],
+                "language": rep.get("language") or None, "unpacked": rep.get("unpacked") or None,
+                "go_main_functions": (rep.get("go") or {}).get("main_functions", [])[:60] or None,
                 "suspicious_functions": [f for f in rep.get("functions", []) if f.get("score")][:25],
                 "strings_used_by_code": [s for s in rep.get("strings", []) if s.get("used_by")][:150],
                 "kernel_calls": rep.get("kernel_calls", {}),
