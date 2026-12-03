@@ -70,7 +70,7 @@ import snmpdisc
 from backup_ui import BACKUP_DIR, backup_archive_path, delete_backup_archive, list_backup_archives, prune_backups
 from runtime_telemetry import RuntimeTelemetry
 
-VERSION = "1.39.51"
+VERSION = "1.39.52"
 
 from concurrent.futures import ThreadPoolExecutor as _Pool
 ALERT_POOL = _Pool(max_workers=4, thread_name_prefix="lanpulse-alert")   # alerts can be raised from any thread, so they don't depend on the event loop
@@ -626,6 +626,8 @@ DEMO = [
     ("00:D9:D1:11:22:82", "192.168.1.130", "Sony Interactive Entertainment", "PS5-Living", [], ""),
     ("DC:A6:32:11:22:8C", "192.168.1.140", "Raspberry Pi Trading", "pihole", [22, 53, 80], "Linux 6.X"),
     ("AC:1F:6B:11:22:96", "192.168.1.150", "Super Micro Computer", "proxmox", [22, 3128, 8006], "Linux 6.X"),
+    ("BC:24:11:11:22:97", "192.168.1.151", "Proxmox Server Solutions GmbH", "docker-vm", [22, 9443], "Linux 6.X"),
+    ("BC:24:11:11:22:98", "192.168.1.152", "Proxmox Server Solutions GmbH", "homeassistant", [8123], "Linux"),
 ]
 
 # --------------------------------------------------------------------------- security checks

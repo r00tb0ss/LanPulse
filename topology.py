@@ -8,7 +8,10 @@ builds that picture from the best source available, in this order:
   1. a manual choice you made for a device (works with any router or switch),
   2. UniFi, when a gateway is configured: it reports each client's access point or switch port, Wi-Fi details,
      VLANs, and each switch's and access point's uplink,
-  3. a sensible default: everything hangs off the gateway.
+  3. where UniFi last saw it, for a device UniFi doesn't list right now (switched off or asleep),
+  4. a sensible default: everything else hangs off the gateway.
+Virtual machines (told apart by their network card's address prefix, BC:24:11 for Proxmox) are then moved under the
+host they run on, when it is clear which host that is.
 Devices are also grouped into zones (VLANs or subnets). Nothing here changes anything on your network.
 """
 from __future__ import annotations
@@ -27,7 +30,26 @@ log = logging.getLogger("lanpulse.topology")
 ZONE_COLORS = ["#38bdf8", "#a78bfa", "#34d399", "#fbbf24", "#f472b6", "#fb923c", "#2dd4bf", "#f87171", "#60a5fa", "#c084fc"]
 RADIO_BAND = {"ng": "2.4 GHz", "na": "5 GHz", "6e": "6 GHz", "ax": "6 GHz"}
 INFRA_KINDS = ("gateway", "switch", "ap")
-ROLES = ("auto", "gateway", "switch", "ap", "client")
+ROLES = ("auto", "gateway", "switch", "ap", "host", "client")
+# A virtual machine's network card carries its hypervisor's address prefix, so a VM can be told apart from a real machine.
+VM_OUI = {"BC:24:11": "Proxmox", "52:54:00": "KVM", "00:0C:29": "VMware", "00:50:56": "VMware", "00:05:69": "VMware",
+          "00:15:5D": "Hyper-V", "08:00:27": "VirtualBox", "00:16:3E": "Xen"}
+# The hypervisor each VM platform runs on, as a host's name, vendor or open ports give it away
+HOST_HINTS = {"Proxmox": (("proxmox", "pve"), {8006}), "KVM": (("proxmox", "pve", "kvm", "unraid", "truenas"), {8006}),
+              "VMware": (("esxi", "vmware", "vsphere"), {902}), "Hyper-V": (("hyper-v", "hyperv"), set()),
+              "VirtualBox": ((), set()), "Xen": (("xenserver", "xcp-ng"), set())}
+
+
+def vm_platform(mac) -> str:
+    """'Proxmox', 'VMware'... when this address belongs to a virtual machine's network card, else ''."""
+    return VM_OUI.get(norm_mac(mac)[:8], "")
+
+
+def host_platforms(d: dict) -> set:
+    """The VM platforms a device looks like it hosts, from its name, vendor, OS and open ports."""
+    text = " ".join(str(d.get(k) or "") for k in ("label", "name", "hostname", "vendor", "os", "model")).lower()
+    ports = {p.get("port") if isinstance(p, dict) else p for p in (d.get("ports") or [])}
+    return {plat for plat, (words, pp) in HOST_HINTS.items() if any(w in text for w in words) or ports & pp}
 MEDIA = ("auto", "wired", "wifi")
 
 
@@ -173,6 +195,10 @@ class Topology:
         return out
 
     # ------------------------------------------------------------------ build
+    def _place_vms(self, nodes: dict, devs: dict, manual: dict, gateway) -> None:
+        """Hang virtual machines under the machine they run on (a Proxmox or ESXi host) instead of beside it."""
+        _place_vms_impl(nodes, devs, manual, gateway)
+
     def build(self) -> dict:
         devs = {d["id"]: d for d in self.nm.devices.values()}
         by_mac = {norm_mac(d.get("mac")): d["id"] for d in devs.values() if d.get("mac")}
@@ -181,6 +207,7 @@ class Topology:
         uc = {norm_mac(x.get("mac")): x for x in u.get("clients", []) if x.get("mac")}
         nets = u.get("networks", [])
         manual = self.state.get("manual", {})
+        remembered = self.state.get("last_parent", {})
 
         gateway = next((d["id"] for d in devs.values() if d.get("is_gateway")), None)
         nodes: dict[str, dict] = {}
@@ -340,9 +367,20 @@ class Topology:
             _apply_snmp_host_rates(n, host_rates)
             if man.get("medium") in ("wired", "wifi"):
                 n["link"] = {**n["link"], "medium": man["medium"]}
+            if parent is None and not uclient and not uinfra:
+                # UniFi doesn't list it right now (switched off, asleep, out of range): keep it where UniFi last saw it rather
+                # than hanging it off the gateway, which piled every absent device onto one crowded fan of cables
+                prev = remembered.get(nid)
+                if isinstance(prev, dict) and prev.get("s") in ("unifi", "snmp", "vm") and prev.get("p") in nodes and prev.get("p") != nid:
+                    parent = prev["p"]
+                    n["source"] = "remembered"
+                    if prev.get("m") in ("wired", "wifi", "virtual") and not n["link"]:
+                        n["link"] = {"medium": prev["m"]}
             if parent is None or parent == nid:
                 parent = gateway or "__internet"
             n["parent"] = parent
+
+        self._place_vms(nodes, devs, manual, gateway)
 
         # break cycles: anything that doesn't reach the gateway is re-parented to it
         for nid, n in nodes.items():
@@ -405,8 +443,11 @@ class Topology:
                     lg.append({"t": now, "kind": "roamed" if roam else "moved", "id": nid, "name": n["name"],
                                "text": f"{n['name']} {'roamed' if roam else 'moved'} from {po} to {pn}"})
                     changed = True
-                if old != n["parent"] or old_src != n["source"]:
-                    last[nid] = {"p": n["parent"], "s": n["source"]}
+                if n["source"] == "remembered":
+                    continue      # a remembered place is only ever read back, so the real sighting it came from is kept
+                m = (n.get("link") or {}).get("medium", "")
+                if old != n["parent"] or old_src != n["source"] or (isinstance(prev, dict) and prev.get("m", "") != m):
+                    last[nid] = {"p": n["parent"], "s": n["source"], "m": m}
                     changed = True
             if len(lg) > 200:
                 del lg[:-200]
@@ -427,6 +468,71 @@ class Topology:
         return {"nodes": list(nodes.values()), "zones": zones, "changes": changes, "gateway": gateway,
                 "sources": {"unifi": self.unifi_status, "snmp": self.snmp_status, "manual": len(manual), "rates": rates},
                 "custom_zones": self.state.get("zones", [])}
+
+
+def _place_vms_impl(nodes: dict, devs: dict, manual: dict, gateway) -> None:
+    def plat(n):
+        return vm_platform(n.get("mac"))
+
+    def info(nid):        # what LanPulse knows about a device, plus the name it shows under (a UniFi alias, say)
+        return {**(devs.get(nid) or {}), "label": nodes[nid]["name"], "model": nodes[nid].get("model", "")}
+
+    def free(nid):        # placed by LanPulse, not by you, so it may be moved under its host
+        return not (manual.get(nid) or {}).get("parent") and nodes[nid]["kind"] == "client"
+
+    def make_host(hid, vms, how):
+        h = nodes[hid]
+        if h["kind"] == "client":
+            h["kind"] = "host"
+        for v in vms:
+            n = nodes[v]
+            n["parent"], n["source"] = hid, "vm"
+            n["link"] = {"medium": "virtual", "platform": plat(n), "how": how}
+            for k in ("rate_dn", "rate_up"):    # a VM has no switch port of its own; the host's port is the host's
+                n.pop(k, None)
+        hl = h.get("link") or {}
+        if hl.get("shared"):
+            # the switch port is the host's cable; what goes through it is the host and its VMs together
+            if hl.get("port_dn") is not None or hl.get("port_up") is not None:
+                h["rate_dn"], h["rate_up"] = hl.get("port_dn"), hl.get("port_up")
+            h["link"] = {**hl, "shared": 0, "port_dn": None, "port_up": None, "vms": len(vms)}
+
+    # 1. several devices on one switch port, all but one of them VMs: that one is the host
+    ports: dict = {}
+    for nid, n in nodes.items():
+        l = n.get("link") or {}
+        if n["source"] == "unifi" and l.get("medium") == "wired" and l.get("shared"):
+            ports.setdefault((n["parent"], l.get("port")), []).append(nid)
+    for ids in ports.values():
+        vms = [i for i in ids if plat(nodes[i]) and free(i)]
+        real = [i for i in ids if not plat(nodes[i])]
+        if not vms:
+            continue
+        hosts = real if len(real) == 1 else [i for i in real if host_platforms(info(i))]
+        if len(hosts) == 1:          # only when it is clear-cut
+            make_host(hosts[0], vms, "port")
+
+    # 2. VMs UniFi can't place (or that it puts beside one known host of their kind): the one host of that kind
+    by_plat: dict = {}
+    for nid, n in nodes.items():
+        if nid == gateway or plat(n) or n["kind"] not in ("client", "host"):
+            continue
+        for p in host_platforms(info(nid)):
+            by_plat.setdefault(p, []).append(nid)
+    for p, hosts in by_plat.items():
+        if len(hosts) != 1:
+            continue
+        hid = hosts[0]
+        vms = [i for i, n in nodes.items() if plat(n) == p and free(i) and i != hid and
+               (n["source"] in ("inferred", "remembered") or
+                (n["parent"] == nodes[hid]["parent"] and (n.get("link") or {}).get("port") == (nodes[hid].get("link") or {}).get("port")))]
+        if vms:
+            make_host(hid, vms, "platform")
+
+    # 3. a device you marked as a VM host keeps that look even before any VM is found on it
+    for nid, m in manual.items():
+        if m.get("role") == "host" and nid in nodes:
+            nodes[nid]["kind"] = "host"
 
 
 def _client_rate(c: dict):
@@ -475,6 +581,7 @@ def demo_unifi(devices) -> dict:
                       "radio_table_stats": [{"radio": "ng", "channel": 6, "num_sta": 5, "tx_power": 17, "satisfaction": 91},
                                             {"radio": "na", "channel": 44, "num_sta": 7, "tx_power": 20, "satisfaction": 97}],
                       "vap_table": [{"essid": "Home"}, {"essid": "Home-IoT"}]})
+    host_ports: dict = {}
     clients, port, sig = [], 2, [-48, -57, -61, -66, -72, -54, -69, -78, -59, -64]
     wifi_types = {"phone", "tablet", "laptop", "tv", "speaker", "game", "iot", "camera"}
     for i, d in enumerate(devs):
@@ -488,8 +595,13 @@ def demo_unifi(devices) -> dict:
                             "tx_rate": 866000 if not iot else 72000, "rx_rate": 780000 if not iot else 65000, "uptime": 3600 * (i + 2),
                             "network": "IoT" if iot else "LAN"})
         else:
-            clients.append({"mac": d["mac"], "is_wired": True, "sw_mac": sw_mac, "sw_port": min(8, port), "network": "LAN",
+            vm = vm_platform(d["mac"])
+            on = host_ports.get(vm, min(8, port)) if vm else min(8, port)     # a VM shares its host's cable, as on a real Proxmox box
+            clients.append({"mac": d["mac"], "is_wired": True, "sw_mac": sw_mac, "sw_port": on, "network": "LAN",
                             "bytes-r": (9_000_000 if d.get("type") in ("nas", "server", "desktop") else 35_000 if d.get("type") in ("printer", "scanner") else 600_000) * (0.2 + (i * 53 % 10) / 6)})
-            port += 1
+            if not vm:
+                for plat in host_platforms(d):
+                    host_ports.setdefault(plat, on)
+                port += 1
     return {"devices": out_d, "clients": clients, "networks": [{"name": "LAN", "vlan": 1, "ip_subnet": "192.168.1.1/24"},
             {"name": "IoT", "vlan": 20, "ip_subnet": "192.168.1.1/24"}]}
