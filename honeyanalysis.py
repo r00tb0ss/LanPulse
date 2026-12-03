@@ -2255,3 +2255,5 @@ class HoneyAnalysis:
                           "start": now - 26 * 3600, "end": now - 26 * 3600 + 9, "client": "",
                           "logins": [{"u": "admin", "p": "admin", "ok": False}, {"u": "root", "p": "xc3511", "ok": True}],
                           "commands": ["enable", "system", "shell", "sh", "/bin/busybox MIRAI"], "files": []}, quiet=True)
+        import demo_samples                  # dropper script, archive and a Ghidra result for the ARM file
+        demo_samples.seed(self.nm, s2 if ok2 else "")
