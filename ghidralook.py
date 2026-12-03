@@ -138,8 +138,9 @@ def clean_index(raw) -> dict:
 _HEX = re.compile(r"^(?:[0-9a-f]{2})*$")
 
 
-def _clean_search(t) -> dict:
-    t = t if isinstance(t, dict) else {}
+def _clean_search(t) -> dict | None:
+    if not isinstance(t, dict):
+        return None                    # not searched (Go programs: the table is a C bot technique)
     return {"supported": bool(t.get("supported")), "candidates": _int(t.get("candidates")),
             "tried": [_text(x, 200) for x in _list(t.get("tried"))[:6]]}
 
