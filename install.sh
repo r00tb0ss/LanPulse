@@ -205,6 +205,9 @@ systemctl enable --now lanpulse-yara.path >/dev/null 2>&1 || true
 # Two root-owned helpers, each started by a path unit when the dashboard writes a request file:
 #   lanpulse-ghidra      installs or removes Ghidra and Java (needs the network, like the YARA helper)
 #   lanpulse-ghidra-run  analyzes one file, with no network, no root powers and a memory and time cap
+# upx unpacks UPX-packed samples before Ghidra reads them (best effort: older releases call the package upx-ucl).
+command -v upx >/dev/null 2>&1 || DEBIAN_FRONTEND=noninteractive apt-get install -y -qq upx-ucl >/dev/null 2>&1 \
+  || DEBIAN_FRONTEND=noninteractive apt-get install -y -qq upx >/dev/null 2>&1 || true
 mkdir -p "$DEST/data/ghidra/job"
 chmod 700 "$DEST/data/ghidra" "$DEST/data/ghidra/job"
 install -m 755 "$DEST/ghidra-helper.sh" /usr/local/sbin/lanpulse-ghidra

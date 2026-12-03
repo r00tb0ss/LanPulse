@@ -41,6 +41,24 @@ with os.fdopen(fd,"rb") as f: data=f.read(20*1024*1024+1)
 if hashlib.sha256(data).hexdigest()!=sys.argv[3]: sys.exit(1)
 open(sys.argv[2],"wb").write(data)
 PY
+# Packed with UPX: unpack first, or Ghidra sees only the small unpacking stub. Bots often damage the UPX header so
+# that "upx -d" refuses them; then the packed file is analyzed as it is and the report says so.
+UNPACKED=none
+if python3 -I -c 'import sys; d=open(sys.argv[1],"rb").read(); sys.exit(0 if b"UPX!" in d[:4096] or b"UPX!" in d[-4096:] else 1)' "$W/$SHA"; then
+  UNPACKED=upx-failed
+  if command -v upx >/dev/null 2>&1; then
+    if timeout 120 upx -q -d -o "$W/unpacked" "$W/$SHA" >> "$W/run.log" 2>&1 && [[ -s "$W/unpacked" ]]; then
+      mv -f "$W/unpacked" "$W/$SHA"; UNPACKED=upx
+    else
+      echo "upx could not unpack this file; analyzing it packed." >> "$W/run.log"
+    fi
+  else
+    echo "This file is packed with UPX but upx is not installed; analyzing it packed." >> "$W/run.log"
+  fi
+fi
+# Go programs keep every function's name in their pclntab even when stripped: read them for the report script.
+timeout 120 python3 -I "$SCRIPTS/gonames.py" "$W/$SHA" > "$W/gonames.txt" 2>> "$W/run.log" || : > "$W/gonames.txt"
+[[ -s "$W/gonames.txt" ]] && echo "Go function names recovered: $(wc -l < "$W/gonames.txt")" >> "$W/run.log"
 JAVA=$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1])).get("java",""))' "$INSTALL/lanpulse-installed.json")
 # Java takes the home folder from the user database (/root), not from $HOME, and /root is hidden and read-only here.
 # Point Ghidra's settings, cache and Java's user.home at this run's private folder instead.
@@ -49,7 +67,7 @@ export JAVA_TOOL_OPTIONS="-Duser.home=$W/home -Djava.io.tmpdir=$W/tmp"
 mkdir -p "$HOME" "$XDG_CONFIG_HOME" "$XDG_CACHE_HOME" "$W/tmp" "$W/proj"
 set +e
 timeout --kill-after=30 20m "$INSTALL/app/support/analyzeHeadless" "$W/proj" lanpulse \
-  -import "$W/$SHA" -scriptPath "$SCRIPTS" -postScript LanPulseReport.java "$W/report.json" \
+  -import "$W/$SHA" -scriptPath "$SCRIPTS" -postScript LanPulseReport.java "$W/report.json" "$W/gonames.txt" "$UNPACKED" \
   -deleteProject -analysisTimeoutPerFile 900 -max-cpu 2 >> "$W/run.log" 2>&1
 rc=$?
 set -e

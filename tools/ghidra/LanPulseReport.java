@@ -56,7 +56,36 @@ public class LanPulseReport extends GhidraScript {
             "setsockopt", "socketcall", "inet_addr", "inet_aton", "gethostbyname", "getaddrinfo",
             "fork", "vfork", "clone", "execve", "execl", "execvp", "system", "popen", "setsid", "daemon", "prctl",
             "kill", "ptrace", "unlink", "unlinkat", "remove", "rename", "chmod", "fchmod", "chdir", "chroot",
-            "ioctl", "readlink", "readlinkat", "opendir", "getdents", "getdents64", "reboot"));
+            "ioctl", "readlink", "readlinkat", "opendir", "getdents", "getdents64", "reboot",
+            // Go standard library entry points a bot uses
+            "net.Dial", "net.DialTimeout", "net.(*Dialer).Dial", "net.(*Dialer).DialContext", "net.Listen",
+            "net.ListenPacket", "net.DialUDP", "net.DialTCP", "net/http.Get", "net/http.Post", "net/http.(*Client).Do",
+            "os/exec.Command", "os/exec.(*Cmd).Run", "os/exec.(*Cmd).Start", "os/exec.(*Cmd).Output",
+            "os/exec.(*Cmd).CombinedOutput", "os.StartProcess", "os.Remove", "os.RemoveAll", "os.Chmod",
+            "os.WriteFile", "os.Executable", "syscall.Kill", "syscall.Exec", "syscall.ForkExec", "syscall.Socket",
+            "syscall.Connect", "syscall.Setsid", "crypto/tls.Dial", "golang.org/x/crypto/ssh.Dial",
+            // Windows API calls typical of droppers, injectors and RATs
+            "VirtualAlloc", "VirtualAllocEx", "VirtualProtect", "WriteProcessMemory", "CreateRemoteThread",
+            "OpenProcess", "NtUnmapViewOfSection", "QueueUserAPC", "SetThreadContext", "ResumeThread",
+            "CreateProcessA", "CreateProcessW", "WinExec", "ShellExecuteA", "ShellExecuteW", "ShellExecuteExW",
+            "URLDownloadToFileA", "URLDownloadToFileW", "InternetOpenA", "InternetOpenW", "InternetOpenUrlA",
+            "InternetOpenUrlW", "HttpSendRequestA", "HttpSendRequestW", "WinHttpOpen", "WinHttpSendRequest",
+            "WSAStartup", "gethostbyname", "RegSetValueExA", "RegSetValueExW", "RegCreateKeyExA", "RegCreateKeyExW",
+            "CreateServiceA", "CreateServiceW", "SetWindowsHookExA", "SetWindowsHookExW", "GetAsyncKeyState",
+            "IsDebuggerPresent", "CheckRemoteDebuggerPresent", "CryptEncrypt", "CryptDecrypt", "BCryptEncrypt",
+            "LoadLibraryA", "LoadLibraryW", "GetProcAddress", "AdjustTokenPrivileges", "DeleteFileW",
+            "MoveFileExW", "CreateToolhelp32Snapshot", "TerminateProcess"));
+
+    // Library code: compiled-in runtime and standard packages. Scored zero so the program's own code stands out.
+    static final Set<String> GO_STD = new HashSet<>(Arrays.asList(
+            "archive", "bufio", "bytes", "cmp", "compress", "container", "context", "crypto", "database", "debug",
+            "embed", "encoding", "errors", "expvar", "flag", "fmt", "go", "hash", "html", "image", "index", "internal",
+            "io", "iter", "log", "maps", "math", "mime", "net", "os", "path", "plugin", "reflect", "regexp", "runtime",
+            "slices", "sort", "strconv", "strings", "structs", "sync", "syscall", "testing", "text", "time", "unicode",
+            "unique", "unsafe", "weak", "vendor", "type", "gogo", "aeshashbody", "memeqbody", "cmpbody",
+            "indexbytebody", "countbody", "setg_gcc", "x_cgo_init"));
+    static final String[] NATIVE_LIB = {"core::", "alloc::", "std::", "<core::", "<alloc::", "<std::", "<&", "tokio::",
+            "hashbrown::", "__rust", "rust_", "__cxa_", "__gnu_cxx::", "std::__", "__libc_", "_IO_", "__GI_"};
 
     static final String[] TELL_TALE = {"/bin/", "/proc/", "/dev/watchdog", "/dev/misc/watchdog", "/tmp/", "/var/",
             "wget", "curl", "tftp", "busybox", "chmod", "http://", "https://", "user-agent", "/etc/", "iptables"};
@@ -77,6 +106,60 @@ public class LanPulseReport extends GhidraScript {
     String[] argRegs = new String[0];           // first three argument registers
     Map<Long, String> sysNames = new HashMap<>();
     Map<String, Object> tableSearch = new LinkedHashMap<>();   // why a string table was or wasn't found
+    boolean go;                                 // Go names were recovered from the pclntab
+    Map<String, List<String>> goStrings = new LinkedHashMap<>();
+    int goNamed;
+
+    /** The name with its namespace path: Ghidra puts demangled Rust/C++ names (and its own Go names) in namespaces. */
+    String fullName(Function f) {
+        String n = f.getName(true);
+        return go ? n.replace("::", ".") : n;
+    }
+
+    /** What kind of library a function belongs to, or "" for the program's own code (or names we can't tell). */
+    String library(String name) {
+        if (go) {
+            if (name.startsWith("main.")) return "";
+            if (name.startsWith("type:") || name.startsWith("go:") || name.startsWith("go.")) return "Go runtime";
+            String first = name.split("/", 2)[0];
+            if (name.contains("/")) {
+                if (first.equals("golang.org")) return "Go standard library";
+                return GO_STD.contains(first) ? "Go standard library" : "";
+            }
+            String pkg = first.split("\\.", 2)[0];
+            return GO_STD.contains(pkg) ? "Go standard library" : "";
+        }
+        for (String p : NATIVE_LIB) if (name.startsWith(p)) return "runtime library";
+        return "";
+    }
+
+    /** Names for Go functions, from gonames.py (the runner reads the pclntab before Ghidra starts). */
+    void applyGoNames(String path) {
+        Map<Long, String> names = new LinkedHashMap<>();
+        try {
+            for (String line : Files.readAllLines(new File(path).toPath(), StandardCharsets.UTF_8)) {
+                String[] p = line.trim().split(" ", 2);
+                if (p.length == 2 && names.size() < 200000) names.put(Long.parseLong(p[0], 16), p[1]);
+            }
+        } catch (Exception e) {
+            return;
+        }
+        if (names.size() < 4) return;
+        go = true;
+        FunctionManager fm = currentProgram.getFunctionManager();
+        for (Map.Entry<Long, String> e : names.entrySet()) {
+            if (monitor.isCancelled()) break;
+            try {
+                Address a = toAddr(e.getKey());
+                Function f = fm.getFunctionAt(a);
+                if (f == null) f = createFunction(a, e.getValue());
+                else if (f.getSymbol().getSource() == SourceType.DEFAULT) f.setName(e.getValue(), SourceType.ANALYSIS);
+                if (f != null) goNamed++;
+            } catch (Exception ex) {
+                // a name Ghidra refuses, or no code at that address: leave it
+            }
+        }
+    }
 
     @Override
     public void run() throws Exception {
@@ -85,6 +168,8 @@ public class LanPulseReport extends GhidraScript {
         Listing listing = currentProgram.getListing();
         FunctionManager fm = currentProgram.getFunctionManager();
         setupArch();
+        if (args.length > 1 && !args[1].isEmpty()) applyGoNames(args[1]);
+        String unpacked = args.length > 2 && !args[2].equals("none") ? args[2] : "";
         Map<Function, Fn> info = new LinkedHashMap<>();
 
         // ---- imports (dynamic binaries)
@@ -109,6 +194,19 @@ public class LanPulseReport extends GhidraScript {
                 Instruction ins = it.next();
                 String m = ins.getMnemonicString().toLowerCase(Locale.ROOT);
                 if (isSyscall(ins)) x.syscallInsns++;
+                if (go && x.strings.size() < 30 && library(fullName(f)).isEmpty()) {
+                    // Go strings have no terminating zero, so Ghidra rarely marks them: read what the code points at
+                    for (Reference r : ins.getReferencesFrom()) {
+                        if (!r.getReferenceType().isData()) continue;
+                        String s = textAt(r.getToAddress().getOffset(), goLength(ins));
+                        if (s != null && !x.strings.contains(s)) {
+                            x.strings.add(s);
+                            goStrings.computeIfAbsent(r.getToAddress().toString() + "\u0000" + s, k -> new ArrayList<>());
+                            List<String> u = goStrings.get(r.getToAddress().toString() + "\u0000" + s);
+                            if (u.size() < 8 && !u.contains(f.getName())) u.add(f.getName());
+                        }
+                    }
+                }
                 if (m.startsWith("eor") || m.startsWith("xor")) {
                     // "xor eax,eax" style zeroing is not interesting; count xors of two different things
                     if (ins.getNumOperands() < 2 || !ins.getDefaultOperandRepresentation(0)
@@ -188,6 +286,16 @@ public class LanPulseReport extends GhidraScript {
             }
         }
 
+        for (Map.Entry<String, List<String>> e : goStrings.entrySet()) {
+            if (strings.size() >= MAX_STRINGS) break;
+            String[] kv = e.getKey().split("\u0000", 2);
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("address", kv[0]);
+            m.put("value", kv[1]);
+            m.put("used_by", e.getValue());
+            strings.add(m);
+        }
+
         // ---- a Mirai-style string table
         Map<String, Object> table = findStringTable(info.keySet());
         if (table != null) {
@@ -228,6 +336,13 @@ public class LanPulseReport extends GhidraScript {
                 x.score += Math.min(x.xors, 10);
                 x.why.add(x.xors + " XOR instructions (possible decoding)");
             }
+            String lib = library(fullName(x.f));
+            if (!lib.isEmpty()) {
+                x.score = 0;                                   // compiled-in library code: not the author's
+            } else if (go && fullName(x.f).startsWith("main.")) {
+                x.score += 5;
+                x.why.add(0, "the program's own code (Go main package)");
+            }
         }
         List<Fn> ranked = new ArrayList<>(info.values());
         ranked.sort((a, b) -> b.score != a.score ? Integer.compare(b.score, a.score)
@@ -257,7 +372,8 @@ public class LanPulseReport extends GhidraScript {
             if (ifc.openProgram(currentProgram)) {
                 for (Fn x : ranked) {
                     if (decompiled.size() >= MAX_DECOMPILED || monitor.isCancelled()) break;
-                    if (x.score <= 0 || x.f.isThunk() || x.f.isExternal() || x.wrapperFor != null) continue;
+                    if (x.score <= 0 || x.f.isThunk() || x.f.isExternal() || x.wrapperFor != null
+                            || !library(fullName(x.f)).isEmpty()) continue;
                     DecompileResults r = ifc.decompileFunction(x.f, DECOMPILE_SECONDS, monitor);
                     if (r == null || !r.decompileCompleted() || r.getDecompiledFunction() == null) continue;
                     String c = r.getDecompiledFunction().getC();
@@ -312,6 +428,17 @@ public class LanPulseReport extends GhidraScript {
         report.put("decompiled", decompiled);
         report.put("string_table", table);
         report.put("string_table_search", tableSearch);
+        List<String> mainFns = new ArrayList<>();
+        if (go) for (Fn x : info.values())
+            if (fullName(x.f).startsWith("main.") && mainFns.size() < 100) mainFns.add(fullName(x.f));
+        Map<String, Object> goInfo = new LinkedHashMap<>();
+        goInfo.put("named", goNamed);
+        goInfo.put("main_functions", mainFns);
+        report.put("go", go ? goInfo : null);
+        report.put("unpacked", unpacked);
+        boolean rust = false;
+        for (Fn x : info.values()) if (fullName(x.f).startsWith("core::") || fullName(x.f).startsWith("alloc::")) { rust = true; break; }
+        report.put("language", go ? "go" : rust ? "rust" : "");
         Files.write(new File(out).toPath(), json(report).getBytes(StandardCharsets.UTF_8));
         println("LanPulse report written: " + out);
     }
@@ -326,9 +453,10 @@ public class LanPulseReport extends GhidraScript {
         else if (proc.equals("MIPS") && !b64) { arch = "mips"; sysReg = "v0"; argRegs = new String[]{"a0", "a1", "a2"}; }
         else if (proc.equals("X86") && b64) { arch = "x86_64"; sysReg = "RAX"; argRegs = new String[]{"RDI", "RSI", "RDX"}; }
         else if (proc.equals("X86")) { arch = "i386"; sysReg = "EAX"; }
-        else if (proc.startsWith("POWERPC")) argRegs = new String[]{"r3", "r4", "r5"};
+        else if (proc.startsWith("POWERPC")) { arch = b64 ? "powerpc64" : "powerpc"; sysReg = "r0"; argRegs = new String[]{"r3", "r4", "r5"}; }
         else if (proc.startsWith("SUPERH")) argRegs = new String[]{"r4", "r5", "r6"};
-        else if (proc.equals("SPARC")) argRegs = new String[]{"o0", "o1", "o2"};
+        else if (proc.equals("SPARC")) { arch = b64 ? "sparc64" : "sparc"; sysReg = "g1"; argRegs = new String[]{"o0", "o1", "o2"}; }
+        else if (proc.equals("RISCV") && b64) { arch = "riscv64"; sysReg = "a7"; argRegs = new String[]{"a0", "a1", "a2"}; }
         if (arch.isEmpty()) return;
         try {
             File table = new File(getSourceFile().getParentFile().getAbsolutePath(), "syscalls.txt");
@@ -353,10 +481,12 @@ public class LanPulseReport extends GhidraScript {
         return s != null ? s : "syscall_" + n;
     }
 
-    static boolean isSyscall(Instruction ins) {
+    boolean isSyscall(Instruction ins) {
         String m = ins.getMnemonicString().toLowerCase(Locale.ROOT);
+        if (arch.startsWith("sparc") && (m.equals("ta") || m.equals("t")))           // ta 0x10 / ta 0x6d
+            return ins.toString().contains("0x10") || ins.toString().contains("0x6d");
         return m.equals("svc") || m.equals("swi") || m.equals("syscall") || m.equals("sc") || m.equals("trapa")
-                || (m.equals("int") && ins.toString().toLowerCase(Locale.ROOT).contains("0x80"));
+                || m.equals("ecall") || (m.equals("int") && ins.toString().toLowerCase(Locale.ROOT).contains("0x80"));
     }
 
     // ---------------------------------------------------------------- following constants through p-code
@@ -550,6 +680,34 @@ public class LanPulseReport extends GhidraScript {
         for (Reference r : ins.getReferencesFrom())
             if (r.getReferenceType().isCall()) return r.getToAddress().getOffset();
         return null;
+    }
+
+    /**
+     * Printable text at a data address, or null. Go strings sit back to back with no terminator, so the length is
+     * the constant the code loads beside the pointer when there is one (want), else the printable run up to 64.
+     */
+    String textAt(long offset, int want) {
+        if (!isData(offset)) return null;
+        byte[] b = bytes(offset, want > 0 ? want : 64);
+        if (b == null) return null;
+        int n = 0;
+        while (n < b.length && (b[n] >= 0x20 && b[n] < 0x7f)) n++;
+        if (want > 0 && n != want) return null;
+        return n >= 4 ? new String(b, 0, n, StandardCharsets.US_ASCII) : null;
+    }
+
+    /** A small constant (a likely string length) in one of the few instructions after a string pointer load, or 0. */
+    static int goLength(Instruction ins) {
+        Instruction i = ins.getNext();
+        for (int k = 0; k < 3 && i != null; k++, i = i.getNext()) {
+            for (int op = 0; op < i.getNumOperands(); op++)
+                for (Object o : i.getOpObjects(op))
+                    if (o instanceof Scalar) {
+                        long v = ((Scalar) o).getUnsignedValue();
+                        if (v >= 4 && v <= 200) return (int) v;
+                    }
+        }
+        return 0;
     }
 
     static String hex(byte[] b) {

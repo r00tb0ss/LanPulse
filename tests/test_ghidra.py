@@ -3,9 +3,11 @@
 """Optional Ghidra deep analysis. Ghidra itself is not installed in tests: the root run helper is stood in for by a
 thread that answers the job request the way ghidra-run.sh does."""
 import hashlib
+import io
 import json
 import os
 import pathlib
+import struct
 import sys
 import tempfile
 import threading
@@ -18,6 +20,9 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 import ghidralook
+
+sys.path.insert(0, str(ROOT / "tools" / "ghidra"))
+import gonames
 
 ELF = b"\x7fELF" + b"\x01\x01\x01" + b"\x00" * 200
 SHA = hashlib.sha256(ELF).hexdigest()
@@ -194,6 +199,113 @@ class StringTable(unittest.TestCase):
         self.assertEqual(rep["string_table_search"]["candidates"], 3)
         self.assertEqual(len(rep["string_table_search"]["tried"]), 6)
         self.assertIsNone(rep["string_table"])
+
+
+
+def _pclntab(version: str, names: list, ptr: int = 8, little: bool = True, text: int = 0x401000) -> bytes:
+    """A minimal Go pclntab in one of the layouts gonames.py reads (Go 1.2, 1.16 and 1.18/1.20)."""
+    e = "<" if little else ">"
+    P = "Q" if ptr == 8 else "I"
+    magic = {"1.2": 0xFFFFFFFB, "1.16": 0xFFFFFFFA, "1.20": 0xFFFFFFF1}[version]
+    head = struct.pack(e + "I", magic) + b"\0\0" + bytes([1, ptr])
+    n = len(names)
+    if version == "1.20":
+        hdr_len = 8 + 8 * ptr
+        nametab = b"".join(x.encode() + b"\0" for x in names)
+        offs = [sum(len(x.encode()) + 1 for x in names[:i]) for i in range(n)]
+        pcln_off = hdr_len + len(nametab)
+        funcs_rel = 8 * n                                   # func structs right after the (entry, func) pairs
+        pairs = b"".join(struct.pack(e + "II", 0x10 * i, funcs_rel + 8 * i) for i in range(n))
+        funcs = b"".join(struct.pack(e + "Ii", 0x10 * i, offs[i]) for i in range(n))
+        words = [n, 0, text, hdr_len, 0, 0, 0, pcln_off]
+        return head + b"".join(struct.pack(e + P, w) for w in words) + nametab + pairs + funcs
+    if version == "1.16":
+        hdr_len = 8 + 7 * ptr
+        nametab = b"".join(x.encode() + b"\0" for x in names)
+        offs = [sum(len(x.encode()) + 1 for x in names[:i]) for i in range(n)]
+        pcln_off = hdr_len + len(nametab)
+        funcs_rel = 2 * ptr * n
+        pairs = b"".join(struct.pack(e + P + P, text + 0x10 * i, funcs_rel + (ptr + 4) * i) for i in range(n))
+        funcs = b"".join(struct.pack(e + P + "i", text + 0x10 * i, offs[i]) for i in range(n))
+        words = [n, 0, hdr_len, 0, 0, 0, pcln_off]
+        return head + b"".join(struct.pack(e + P, w) for w in words) + nametab + pairs + funcs
+    tab = 8 + ptr
+    func_start = tab + 2 * ptr * n
+    name_start = func_start + (ptr + 4) * n
+    nametab = b"".join(x.encode() + b"\0" for x in names)
+    offs = [name_start + sum(len(x.encode()) + 1 for x in names[:i]) for i in range(n)]
+    pairs = b"".join(struct.pack(e + P + P, text + 0x10 * i, func_start + (ptr + 4) * i) for i in range(n))
+    funcs = b"".join(struct.pack(e + P + "i", text + 0x10 * i, offs[i]) for i in range(n))
+    return head + struct.pack(e + P, n) + pairs + funcs + nametab
+
+
+GO_NAMES = ["runtime.main", "runtime.mallocgc", "main.attack", "main.main", "net.Dial", "type:.eq.[2]string",
+            "sync.(*Mutex).Lock", "internal/abi.Name.Name"]
+
+
+class GoNames(unittest.TestCase):
+    def test_every_layout_and_byte_order(self):
+        for version, ptr, little in (("1.20", 8, True), ("1.20", 4, False), ("1.16", 8, True), ("1.16", 4, True),
+                                     ("1.2", 4, True), ("1.2", 8, False)):
+            with self.subTest(version=version, ptr=ptr, little=little):
+                blob = b"\x7fELF" + os.urandom(300) + _pclntab(version, GO_NAMES, ptr, little) + os.urandom(64)
+                got = gonames.find(blob)
+                self.assertEqual([n for _, n in got], GO_NAMES)
+                self.assertEqual(got[2][0], 0x401000 + 0x20)        # main.attack's entry address
+
+    def test_middle_dot_names_become_symbol_safe(self):
+        got = gonames.find(_pclntab("1.20", GO_NAMES[:4] + ["main.main.func1·f", "a b"]))
+        self.assertEqual([n for _, n in got][-2:], ["main.main.func1_f", "a_b"])
+
+    def test_not_go_and_hostile_tables(self):
+        self.assertEqual(gonames.find(ELF), [])
+        good = _pclntab("1.20", GO_NAMES)
+        self.assertEqual(gonames.find(good[:len(good) - 20]), [])           # cut short
+        huge = bytearray(good)
+        struct.pack_into("<Q", huge, 8, 10 ** 9)                            # absurd function count
+        self.assertEqual(gonames.find(bytes(huge)), [])
+        no_runtime = _pclntab("1.20", ["a.a", "b.b", "c.c", "d.d"])        # parses, but isn't a Go runtime
+        self.assertEqual(gonames.find(no_runtime), [])
+
+    def test_command_line(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = pathlib.Path(d) / "bot"
+            p.write_bytes(_pclntab("1.20", GO_NAMES))
+            out = io.StringIO()
+            with mock.patch("sys.stdout", out):
+                self.assertEqual(gonames.main(["gonames.py", str(p)]), 0)
+            self.assertIn("401020 main.attack", out.getvalue().splitlines())
+
+
+class Languages(unittest.TestCase):
+    def test_go_and_packing_fields_are_cleaned(self):
+        rep = ghidralook.clean_report(dict(REPORT, language="go", unpacked="upx",
+                                           go={"named": 2466, "main_functions": ["main.attack", "main.\x1bmain"] + ["x"] * 300}))
+        self.assertEqual(rep["language"], "go")
+        self.assertEqual(rep["unpacked"], "upx")
+        self.assertEqual(rep["go"]["named"], 2466)
+        self.assertNotIn("\x1b", rep["go"]["main_functions"][1])
+        self.assertEqual(len(rep["go"]["main_functions"]), 100)
+        odd = ghidralook.clean_report(dict(REPORT, language="<script>", unpacked=7, go="yes"))
+        self.assertEqual((odd["language"], odd["unpacked"], odd["go"]), ("", "", None))
+
+    def test_syscall_tables_for_every_linux_processor(self):
+        rows = [ln.split() for ln in (ROOT / "tools" / "ghidra" / "syscalls.txt").read_text().splitlines()
+                if ln and not ln.startswith("#")]
+        table = {(a, int(n)): name for a, n, name in rows}
+        for arch, n, name in (("powerpc", 328, "connect"), ("powerpc64", 326, "socket"), ("sparc", 97, "socket"),
+                              ("sparc64", 98, "connect"), ("riscv64", 203, "connect"), ("x86_64", 59, "execve")):
+            self.assertEqual(table.get((arch, n)), name, (arch, n))
+        java = (ROOT / "tools" / "ghidra" / "LanPulseReport.java").read_text()
+        for arch in ("powerpc", "sparc", "riscv64"):
+            self.assertIn(f'arch = "{arch}"' if arch == "riscv64" else f'"{arch}64" : "{arch}"', java)
+
+    def test_runner_unpacks_upx_and_reads_go_names(self):
+        run = (ROOT / "ghidra-run.sh").read_text()
+        self.assertIn("upx -q -d", run)
+        self.assertIn("gonames.py", run)
+        self.assertIn('"$W/gonames.txt" "$UNPACKED"', run)
+        self.assertIn("upx", (ROOT / "install.sh").read_text())
 
 
 class Queue(unittest.TestCase):
