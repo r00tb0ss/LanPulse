@@ -29,6 +29,8 @@ SETUP_UNIT = pathlib.Path("/etc/systemd/system/lanpulse-ghidra.path")
 RUN_UNIT = pathlib.Path("/etc/systemd/system/lanpulse-ghidra-run.path")
 MIN_RAM_MB = 3400             # a "4 GB" machine reports about 3.7 GB; Ghidra's headless analyzer uses up to 2 GB of heap
 MAX_REPORT = 8 * 1024 * 1024  # largest report read back
+MAX_INDEX = 24 * 1024 * 1024  # largest investigation index read back
+MAX_ANALYZED = 64 * 1024 * 1024  # largest unpacked file kept for the investigator
 MAX_QUEUE = 50
 JOB_TIMEOUT = 30 * 60         # the run helper stops Ghidra after 20 minutes; this is the web side's own backstop
 KINDS = ("elf", "pe")         # what Ghidra can load from a captured file
@@ -105,6 +107,31 @@ def clean_report(raw) -> dict:
             "string_table": _clean_table(raw.get("string_table")), "string_table_search": _clean_search(raw.get("string_table_search")),
             "imports": [_text(i, 120) for i in _list(raw.get("imports"))[:CAPS["imports"]]],
             "functions": functions, "strings": strings, "decompiled": decompiled}
+
+
+def clean_index(raw) -> dict:
+    """Bounded copy of the investigation index the report script writes beside the report."""
+    if not isinstance(raw, dict):
+        raise ValueError("index is not a JSON object")
+    fns = []
+    for f in _list(raw.get("functions"))[:5000]:
+        if not isinstance(f, dict):
+            continue
+        row = {"name": _text(f.get("name"), 160), "address": _text(f.get("address"), 40), "size": _int(f.get("size")),
+               "score": _int(f.get("score")), "why": [_text(w, 200) for w in _list(f.get("why"))[:6]],
+               "calls": [_text(n, 160) for n in _list(f.get("calls"))[:30]],
+               "called_by": [_text(n, 160) for n in _list(f.get("called_by"))[:20]],
+               "strings": [_text(n, 200) for n in _list(f.get("strings"))[:25]],
+               "kernel_calls": [_text(n, 40) for n in _list(f.get("kernel_calls"))[:30]]}
+        if f.get("library"):
+            row["library"] = _text(f.get("library"), 40)
+        fns.append(row)
+    dec = raw.get("decompiled") if isinstance(raw.get("decompiled"), dict) else {}
+    decompiled = {_text(a, 40): _text(c, 8000) for a, c in list(dec.items())[:60] if isinstance(c, str)}
+    strings = [{"address": _text(x.get("address"), 40), "value": _text(x.get("value"), 300),
+                "used_by": [_text(u, 160) for u in _list(x.get("used_by"))[:8]]}
+               for x in _list(raw.get("strings"))[:CAPS["strings"]] if isinstance(x, dict)]
+    return {"schema": _int(raw.get("schema")), "functions": fns, "decompiled": decompiled, "strings": strings}
 
 
 _HEX = re.compile(r"^(?:[0-9a-f]{2})*$")
@@ -449,6 +476,52 @@ class Ghidra:
                 with self.lock:
                     self.current = ""
 
+    @staticmethod
+    def _read_capped(path: pathlib.Path, cap: int) -> bytes | None:
+        try:
+            fd = os.open(str(path), os.O_RDONLY | os.O_NOFOLLOW)
+        except OSError:
+            return None
+        with os.fdopen(fd, "rb") as f:
+            data = f.read(cap + 1)
+        return data if len(data) <= cap else None
+
+    def _keep_for_investigation(self, sha: str):
+        """Store the function index and, for an unpacked file, the bytes Ghidra read, for the AI investigator."""
+        for suffix in (".index.json", ".analyzed"):
+            try:
+                (self.reports / (sha + suffix)).unlink()
+            except FileNotFoundError:
+                pass
+        raw = self._read_capped(self.job / "index.json", MAX_INDEX)
+        if raw:
+            try:
+                self._publish(self.reports / (sha + ".index.json"), clean_index(json.loads(raw.decode("utf-8", "replace"))))
+            except (ValueError, TypeError):
+                log.warning("Ghidra index for %s was unreadable", sha[:16])
+        data = self._read_capped(self.job / "analyzed.bin", MAX_ANALYZED)
+        if data:
+            tmp = self.reports / (sha + ".analyzed.tmp")
+            fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+            with os.fdopen(fd, "wb") as f:
+                f.write(data)
+            os.replace(tmp, self.reports / (sha + ".analyzed"))
+
+    def index(self, sha: str) -> dict | None:
+        sha = str(sha or "").lower()
+        if not HEX64.match(sha):
+            return None
+        d = self._read_json(self.reports / (sha + ".index.json"))
+        return d if d.get("functions") is not None else None
+
+    def analyzed_bytes(self, sha: str) -> bytes:
+        """The file Ghidra read: the unpacked copy when it unpacked one, else the captured file."""
+        sha = str(sha or "").lower()
+        if not HEX64.match(sha):
+            return b""
+        return (self._read_capped(self.reports / (sha + ".analyzed"), MAX_ANALYZED)
+                or self._read_capped(self.samples_dir / sha, MAX_ANALYZED) or b"")
+
     def _save(self, sha: str, d: dict):
         d.setdefault("analyzed_at", time.time())
         self._publish(self.reports / (sha + ".json"), d)
@@ -457,7 +530,7 @@ class Ghidra:
         data = (self.samples_dir / sha).read_bytes()
         if hashlib.sha256(data).hexdigest() != sha:
             raise ValueError("the stored file no longer matches its hash")
-        for name in ("report.json", "sample.bin", "status.json", "log.txt"):
+        for name in ("report.json", "sample.bin", "status.json", "log.txt", "index.json", "analyzed.bin"):
             try:
                 (self.job / name).unlink()
             except FileNotFoundError:
@@ -490,6 +563,7 @@ class Ghidra:
             except Exception:
                 log.warning("string table decryption failed", exc_info=True)
                 report["mirai_table"] = None
+            self._keep_for_investigation(sha)
             return {"status": "done", "report": report, "iocs": report_iocs(report),
                     "seconds": round(time.time() - self.started, 1)}
         return {"status": "failed", "error": "Ghidra did not finish in time."}

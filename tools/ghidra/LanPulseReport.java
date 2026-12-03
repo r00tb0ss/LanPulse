@@ -44,6 +44,9 @@ public class LanPulseReport extends GhidraScript {
     static final int MAX_DECOMPILED = 8;       // suspicious functions decompiled to C
     static final int MAX_C_CHARS = 8000;       // per decompiled function
     static final int DECOMPILE_SECONDS = 30;
+    static final int INDEX_FUNCTIONS = 5000;   // functions listed in the index the AI investigator browses
+    static final int INDEX_DECOMPILED = 60;    // functions decompiled ahead of time for it
+    static final long INDEX_DECOMPILE_MS = 240_000;
     static final int WRAPPER_BYTES = 96;       // a function this small with one kernel call is a libc wrapper
     static final int TABLE_MIN_CALLS = 6;      // calls of one helper that make a string table
     static final int MAX_TABLE_ENTRIES = 256;
@@ -109,6 +112,7 @@ public class LanPulseReport extends GhidraScript {
     boolean go;                                 // Go names were recovered from the pclntab
     Map<String, List<String>> goStrings = new LinkedHashMap<>();
     int goNamed;
+    Fn tableFn;                                 // the function that builds the encrypted string table
 
     /** The name with its namespace path: Ghidra puts demangled Rust/C++ names (and its own Go names) in namespaces. */
     String fullName(Function f) {
@@ -300,6 +304,7 @@ public class LanPulseReport extends GhidraScript {
         Map<String, Object> table = findStringTable(info.keySet());
         if (table != null) {
             Fn tx = info.get(getFunctionAt(toAddr((Long) table.get("init_offset"))));
+            tableFn = tx;
             table.remove("init_offset");
             if (tx != null) {
                 tx.score += 10;
@@ -441,6 +446,74 @@ public class LanPulseReport extends GhidraScript {
         report.put("language", go ? "go" : rust ? "rust" : "");
         Files.write(new File(out).toPath(), json(report).getBytes(StandardCharsets.UTF_8));
         println("LanPulse report written: " + out);
+        if (args.length > 3 && !args[3].isEmpty()) writeIndex(args[3], info, ranked, strings, table);
+    }
+
+    /**
+     * The index the AI investigator browses: every function with its callers, callees and strings, and C for the
+     * functions it is most likely to ask about. Ghidra is not running while the AI works, so this is all it can see,
+     * besides the file's bytes.
+     */
+    void writeIndex(String path, Map<Function, Fn> info, List<Fn> ranked, List<Map<String, Object>> strings,
+                    Map<String, Object> table) throws Exception {
+        List<Fn> order = new ArrayList<>();
+        for (Fn x : ranked) if (library(fullName(x.f)).isEmpty()) order.add(x);
+        for (Fn x : ranked) if (!library(fullName(x.f)).isEmpty()) order.add(x);
+        List<Map<String, Object>> fns = new ArrayList<>();
+        for (Fn x : order) {
+            if (fns.size() >= INDEX_FUNCTIONS || monitor.isCancelled()) break;
+            if (x.f.isExternal()) continue;
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("name", fullName(x.f));
+            m.put("address", x.f.getEntryPoint().toString());
+            m.put("size", x.f.getBody().getNumAddresses());
+            m.put("score", x.score);
+            String lib = library(fullName(x.f));
+            if (!lib.isEmpty()) m.put("library", lib);
+            if (!x.why.isEmpty()) m.put("why", x.why);
+            List<String> callees = new ArrayList<>(), callers = new ArrayList<>();
+            for (Function c : x.f.getCalledFunctions(monitor)) if (callees.size() < 30) callees.add(fullName(c));
+            for (Function c : x.f.getCallingFunctions(monitor)) if (callers.size() < 20) callers.add(fullName(c));
+            m.put("calls", callees);
+            m.put("called_by", callers);
+            if (!x.strings.isEmpty()) m.put("strings", x.strings.size() > 25 ? x.strings.subList(0, 25) : x.strings);
+            if (!x.sysNums.isEmpty()) {
+                List<String> names = new ArrayList<>();
+                for (Long n : new LinkedHashSet<>(x.sysNums)) names.add(sysName(n));
+                m.put("kernel_calls", names);
+            }
+            fns.add(m);
+        }
+        // C for the program's own code first: the highest scores, Go main package, and the string-table builder
+        List<Fn> want = new ArrayList<>();
+        if (tableFn != null) want.add(tableFn);
+        for (Fn x : ranked) if (go && fullName(x.f).startsWith("main.") && !want.contains(x)) want.add(x);
+        for (Fn x : ranked)
+            if (x.score > 0 && x.wrapperFor == null && library(fullName(x.f)).isEmpty() && !want.contains(x)) want.add(x);
+        Map<String, Object> c = new LinkedHashMap<>();
+        long until = System.currentTimeMillis() + INDEX_DECOMPILE_MS;
+        DecompInterface ifc = new DecompInterface();
+        try {
+            if (ifc.openProgram(currentProgram)) {
+                for (Fn x : want) {
+                    if (c.size() >= INDEX_DECOMPILED || System.currentTimeMillis() > until || monitor.isCancelled()) break;
+                    if (x.f.isThunk() || x.f.isExternal()) continue;
+                    DecompileResults r = ifc.decompileFunction(x.f, DECOMPILE_SECONDS, monitor);
+                    if (r == null || !r.decompileCompleted() || r.getDecompiledFunction() == null) continue;
+                    String code = r.getDecompiledFunction().getC();
+                    c.put(x.f.getEntryPoint().toString(), code.length() > MAX_C_CHARS ? code.substring(0, MAX_C_CHARS) : code);
+                }
+            }
+        } finally {
+            ifc.dispose();
+        }
+        Map<String, Object> index = new LinkedHashMap<>();
+        index.put("schema", 1);
+        index.put("functions", fns);
+        index.put("decompiled", c);
+        index.put("strings", strings);
+        Files.write(new File(path).toPath(), json(index).getBytes(StandardCharsets.UTF_8));
+        println("LanPulse index written: " + path);
     }
 
     // ---------------------------------------------------------------- architecture details
