@@ -2985,7 +2985,7 @@ def build_app(nm: LanPulse) -> FastAPI:
 
     @app.get("/api/honeypot/sample/ai/investigate")
     async def honeypot_sample_investigation(sha: str):
-        return analyst.investigation(sha)
+        return await asyncio.to_thread(analyst.investigation, sha, nm)
 
     @app.get("/api/honeypot/sample/content")
     async def honeypot_sample_content(sha: str, offset: int = 0, mode: str = "auto"):

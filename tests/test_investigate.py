@@ -229,6 +229,17 @@ class Loop(unittest.TestCase):
         j = self.run_with(['{"tool": "list_functions"}', "no json", "Plain answer."])
         self.assertEqual(j["answer"], "Plain answer.")
 
+    def test_a_finished_investigation_survives_a_restart(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            self.nm.ghidra.reports = pathlib.Path(d)
+            self.run_with(['{"final": "Done."}'])
+            analyst._jobs.clear()                                      # as after a restart
+            j = analyst.investigation(self.SHA, self.nm)
+            self.assertEqual((j["state"], j["answer"]), ("done", "Done."))
+            self.assertNotIn("stop", j)
+            self.assertEqual(analyst.investigation("../x", self.nm)["state"], "none")
+
     def test_refusals(self):
         self.nm.ghidra.result = lambda sha: {"status": "none"}
         with mock.patch.object(analyst, "list_models", lambda c: []):

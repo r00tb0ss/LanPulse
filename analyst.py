@@ -1228,7 +1228,8 @@ def investigate_sample(nm, sha256: str, question: str = "", model: str = "") -> 
         context_error = _ollama_context_error(SAMPLE_AGENT_SYSTEM_PROMPT, user) if cfg["provider"] == "ollama" else ""
         if context_error:
             return {"error": context_error}
-        answer = call_model(cfg, SAMPLE_AGENT_SYSTEM_PROMPT, user, timeout=180)
+        answer = call_chat(cfg, SAMPLE_AGENT_SYSTEM_PROMPT, [{"role": "user", "content": user}], timeout=180,
+                           max_tokens=4096)         # a full report; 1024 tokens cut hosted answers short
         if not answer:
             return {"error": "The model returned an empty answer. Try a different model."}
         return {"answer": answer, "provider": cfg["provider"], "model": cfg["model"],
@@ -1318,11 +1319,39 @@ def _first_json(text: str):
     return None
 
 
-def investigation(sha256: str) -> dict:
+def _saved_path(nm, sha: str):
+    ghidra = getattr(nm, "ghidra", None) if nm is not None else None
+    reports = getattr(ghidra, "reports", None)
+    return (reports / (sha + ".investigation.json")) if reports is not None and re.fullmatch(r"[0-9a-f]{64}", sha) else None
+
+
+def investigation(sha256: str, nm=None) -> dict:
+    """The running or last investigation of a sample; a finished one is kept on disk, so it survives a restart."""
     sha = str(sha256 or "").lower()
     with _jobs_lock:
         job = _jobs.get(sha)
-        return json.loads(json.dumps(job)) if job else {"state": "none"}
+        if job:
+            return json.loads(json.dumps(job))
+    path = _saved_path(nm, sha)
+    try:
+        saved = json.loads(path.read_text(encoding="utf-8")) if path and path.is_file() else None
+    except (OSError, ValueError):
+        saved = None
+    return saved if isinstance(saved, dict) and saved.get("state") in ("done", "stopped", "failed") else {"state": "none"}
+
+
+def _keep(nm, sha: str, job: dict, final: dict):
+    path = _saved_path(nm, sha)
+    if not path:
+        return
+    try:
+        tmp = path.with_suffix(".tmp")
+        with _jobs_lock:
+            data = json.dumps({**{k: v for k, v in job.items() if k != "stop"}, **final})
+        tmp.write_text(data, encoding="utf-8")
+        tmp.replace(path)
+    except OSError:
+        log.warning("could not save the investigation of %s", sha[:16], exc_info=True)
 
 
 def stop_investigation(sha256: str) -> dict:
@@ -1395,9 +1424,11 @@ def _investigate(nm, cfg: dict, sha: str, report: dict, job: dict):
             act = _first_json(reply)
             if last or (act and "final" in act) or (act is None and bad >= 1):
                 answer = act.get("final") if act and isinstance(act.get("final"), str) else reply
+                final = {"answer": answer.strip()[:20000], "state": "stopped" if job.get("stop") else "done",
+                         "finished": time.time()}
+                _keep(nm, sha, job, final)              # saved before it shows as finished
                 with _jobs_lock:
-                    job.update(answer=answer.strip()[:20000], state="stopped" if job.get("stop") else "done",
-                               finished=time.time())
+                    job.update(final)
                 return
             messages.append({"role": "assistant", "content": reply[:4000]})
             if act is None or not isinstance(act.get("tool"), str):
@@ -1429,8 +1460,10 @@ def _investigate(nm, cfg: dict, sha: str, report: dict, job: dict):
     except Exception as e:
         log.exception("investigation of %s failed", sha)
         err = f"{type(e).__name__}: {e}"[:200]
+    final = {"state": "failed", "error": err, "finished": time.time()}
+    _keep(nm, sha, job, final)
     with _jobs_lock:
-        job.update(state="failed", error=err, finished=time.time())
+        job.update(final)
 
 
 def status(nm) -> dict:
