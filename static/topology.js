@@ -12,7 +12,8 @@ TOPO.spread = (() => { try { return localStorage.getItem("nm_topo_spread") !== "
 TOPO.pos = (() => { try { return JSON.parse(localStorage.getItem("nm_topo_pos") || "{}") || {}; } catch (_) { return {}; } })();
 const topoSavePos = () => { try { localStorage.setItem("nm_topo_pos", JSON.stringify(TOPO.pos)); } catch (_) {} };
 TOPO.flip = (() => { try { return localStorage.getItem("lp_topo_flip") === "1"; } catch (_) { return false; } })();
-const TOPO_DN = "#38bdf8", TOPO_UP = "#a78bfa", TOPO_GLOW = "#3b82f6";   // download, upload and the busy-cable glow, as in the UniFi topology
+let TOPO_DN = "#38bdf8", TOPO_UP = "#a78bfa", TOPO_GLOW = "#3b82f6";   // download, upload and the busy-cable glow, as in the UniFi topology
+let TOPO_LIGHT = false;      // a light theme (Enterprise, Sand): the map is drawn on a light canvas, so lines and labels go darker
 const TOPO_FAR = 0.6;   // zoomed out further than this, the map shows names only; the detail text (class tp-d) fades out
 const TOPO_INFRA = new Set(["gateway", "switch", "ap", "host"]);   // a VM host gets a card of its own, its VMs beneath it
 const topoIsDev = (n) => n.kind === "client" || n.kind === "host";      // has traffic of its own, like any device
@@ -165,7 +166,14 @@ function startTopoTimer() {
 /* ------------------------------------------------------------ colours */
 function topoTheme() {
   const v = (n, f) => cssVar(n, f);
-  return {panel: v("--panel", "#111a2e"), panel2: v("--panel2", "#18233b"), border: v("--border", "#25324d"), border2: v("--border2", "#34456a"),
+  const bg = v("--bg", "#0a0f1c"), lum = (h) => { const m = /^#?([0-9a-f]{6})$/i.exec(h.trim()); if (!m) return 0; const n = parseInt(m[1], 16); return (0.2126 * (n >> 16) + 0.7152 * (n >> 8 & 255) + 0.0722 * (n & 255)) / 255; };
+  TOPO_LIGHT = lum(bg) > 0.6;
+  // Darker shades on a light canvas so lines and labels keep at least 3:1 (lines) and 4.5:1 (text) against it
+  [TOPO_DN, TOPO_UP, TOPO_GLOW] = TOPO_LIGHT ? ["#0369a1", "#6d28d9", "#2563eb"] : ["#38bdf8", "#a78bfa", "#3b82f6"];
+  const accent = v("--accent", "#38bdf8");
+  return {light: TOPO_LIGHT, wifi: TOPO_LIGHT ? "#b45309" : "#f59e0b", accentText: TOPO_LIGHT ? v("--accent2", accent) : accent,
+    card: TOPO_LIGHT ? v("--border2", "#c3cedc") : v("--border", "#25324d"),
+    panel: v("--panel", "#111a2e"), panel2: v("--panel2", "#18233b"), border: v("--border", "#25324d"), border2: v("--border2", "#34456a"),
     text: v("--text", "#e5e9f2"), muted: v("--muted", "#8b9bb6"), dim: v("--dim", "#5d6f8f"), accent: v("--accent", "#38bdf8"),
     bg: v("--bg", "#0a0f1c"), green: v("--green", "#22c55e"), red: v("--red", "#f43f5e"), amber: v("--amber", "#f59e0b")};
 }
@@ -279,7 +287,9 @@ function infraSummary(n) {
 }
 
 /* traffic colour: green when quiet through orange to red when busy (not the theme accent, so it stands out from the map) */
-const topoHeat = (lv) => TOPO.color === "plain" ? "#60a5fa" : `hsl(${Math.round(140 - 125 * Math.max(0, Math.min(1, lv)))} 92% 56%)`;
+const topoHeat = (lv) => TOPO.color === "plain" ? (TOPO_LIGHT ? "#2563eb" : "#60a5fa") : `hsl(${Math.round(140 - 125 * Math.max(0, Math.min(1, lv)))} ${TOPO_LIGHT ? "85% 32%" : "92% 56%"})`;
+/* the same colour as text: one notch further from the canvas, so a small label stays readable (4.5:1) */
+const topoHeatText = (lv) => TOPO.color === "plain" ? (TOPO_LIGHT ? "#1d4ed8" : "#93c5fd") : `hsl(${Math.round(140 - 125 * Math.max(0, Math.min(1, lv)))} ${TOPO_LIGHT ? "90% 28%" : "92% 62%"})`;
 
 /* A link drawn like a cable: dark jacket, lighter core, and packets travelling toward the parent when there is traffic. */
 function topoCable(d, o) {
@@ -287,10 +297,10 @@ function topoCable(d, o) {
   let g = "";
   if (wired) {
     g += `<path d="${d}" fill="none" stroke="${T.bg}" stroke-width="${w + 4}" stroke-linecap="round" opacity=".95"/>`;
-    g += `<path d="${d}" fill="none" stroke="${hot ? T.accent : TOPO.color === "plain" ? TOPO_GLOW : T.muted}" stroke-width="${w}" stroke-linecap="round" opacity="${hot ? 1 : TOPO.color === "plain" ? 0.5 : 0.45}"/>`;
+    g += `<path d="${d}" fill="none" stroke="${hot ? T.accent : TOPO.color === "plain" ? TOPO_GLOW : T.muted}" stroke-width="${w}" stroke-linecap="round" opacity="${hot ? 1 : T.light ? 0.85 : TOPO.color === "plain" ? 0.8 : 0.7}"/>`;
     if (lv && !dir) g += `<path d="${d}" fill="none" stroke="${heatc}" stroke-width="${w}" stroke-linecap="round" opacity="${0.18 + lv * 0.3}"/>`;
   } else {
-    g += `<path d="${d}" fill="none" stroke="${hot ? T.accent : TOPO.color === "plain" ? TOPO_GLOW : "#f59e0b"}" stroke-width="${hot ? 2.2 : 1.5}" stroke-dasharray="5 5" opacity=".75"/>`;
+    g += `<path d="${d}" fill="none" stroke="${hot ? T.accent : TOPO.color === "plain" ? TOPO_GLOW : T.wifi}" stroke-width="${hot ? 2.2 : 1.5}" stroke-dasharray="5 5" opacity="${T.light ? 0.9 : 0.75}"/>`;
   }
   if (dir) g += topoFlow(d, w, dir.dn, dir.up, exp);
   else if (lv && !exp) g += `<path class="tp-pulse" d="${d}" fill="none" stroke="${heatc}" stroke-width="${(w + 1.5 + lv * 2.5).toFixed(1)}" stroke-linecap="round" stroke-dasharray="0.1 15.9" style="animation-duration:${(1.7 - lv * 1.2).toFixed(2)}s;animation-delay:-${((Date.now() / 1000) % (1.7 - lv * 1.2)).toFixed(2)}s"/>`;
@@ -361,9 +371,9 @@ function topoSvg(L, T, opts = {}) {
       <rect x="${b.x}" y="${b.y}" width="${b.w}" height="${b.h}" rx="12" fill="${T.panel2}" fill-opacity=".45" stroke="${T.border}"/>
       <text x="${b.x + S.pad}" y="${b.y + 19}" font-size="11" font-weight="600" fill="${T.muted}" letter-spacing=".4">${esc(label.toUpperCase())}</text>`}
       ${b.more > 0 ? `<g class="tp-more" data-more="${esc(owner.id)}" cursor="pointer"><rect x="${b.x + S.pad}" y="${b.y + b.h - 30}" width="${b.w - S.pad * 2}" height="22" rx="8" fill="${T.panel}" stroke="${T.border2}"/>
-        <text x="${b.x + b.w / 2}" y="${b.y + b.h - 15}" font-size="11" text-anchor="middle" fill="${T.accent}">Show ${b.more} more</text></g>` : ""}
+        <text x="${b.x + b.w / 2}" y="${b.y + b.h - 15}" font-size="11" text-anchor="middle" fill="${T.accentText}">Show ${b.more} more</text></g>` : ""}
       ${b.all && b.total > S.maxChips ? `<g class="tp-more" data-less="${esc(owner.id)}" cursor="pointer"><rect x="${b.x + S.pad}" y="${b.y + b.h - 30}" width="${b.w - S.pad * 2}" height="22" rx="8" fill="${T.panel}" stroke="${T.border2}"/>
-        <text x="${b.x + b.w / 2}" y="${b.y + b.h - 15}" font-size="11" text-anchor="middle" fill="${T.accent}">Show fewer</text></g>` : ""}</g>`);
+        <text x="${b.x + b.w / 2}" y="${b.y + b.h - 15}" font-size="11" text-anchor="middle" fill="${T.accentText}">Show fewer</text></g>` : ""}</g>`);
   }
   // one link per device (spread view): thickness and flow follow its traffic
   if (TOPO.spread) {
@@ -380,7 +390,7 @@ function topoSvg(L, T, opts = {}) {
     const d0 = devices.get(n.id), faded = d0 && typeof matches === "function" && !matches(d0);
     const cnt = TR ? TR.own.get(n.id) || 0 : 0, act = cnt ? TR.lg(cnt, TR.max) : 0;
     out.push(`<g class="tp-chip${TOPO.sel === n.id ? " tp-sel" : ""}${!n.online ? " tp-off" : ""}${faded ? " tp-faded" : ""}" data-id="${esc(n.id)}" cursor="pointer"${focus && !focus.has(n.id) ? ' opacity=".22"' : ""}>
-      <rect x="${c.x}" y="${c.y}" width="${S.cw}" height="${S.ch}" rx="9" fill="${T.panel}" stroke="${TOPO.sel === n.id ? T.accent : T.border}" stroke-width="${TOPO.sel === n.id ? 2 : 1}"/>
+      <rect x="${c.x}" y="${c.y}" width="${S.cw}" height="${S.ch}" rx="9" fill="${T.panel}" stroke="${TOPO.sel === n.id ? T.accent : T.card}" stroke-width="${TOPO.sel === n.id ? 2 : 1}"/>
       <rect x="${c.x}" y="${c.y + 6}" width="4" height="${S.ch - 12}" rx="2" fill="${col}"/>
       ${glyph ? `<text x="${c.x + 17}" y="${c.y + 29}" ${t.brand ? FAB : FA} font-size="15" fill="${col}" text-anchor="middle">${t.icon}</text>` : `<circle cx="${c.x + 17}" cy="${c.y + 24}" r="6" fill="${col}"/>`}
       <text x="${c.x + 32}" y="${c.y + 20}" font-size="12" font-weight="600" fill="${T.text}">${esc(tx(n.name, 15))}</text>
@@ -388,14 +398,14 @@ function topoSvg(L, T, opts = {}) {
       ${l.medium === "wifi" ? sigBars(c.x + S.cw - 20, c.y + 26, l.quality, T) : l.medium === "wired" && glyph ? `<text x="${c.x + S.cw - 12}" y="${c.y + 28}" ${FA} font-size="11" fill="${T.dim}" text-anchor="end"></text>` : ""}
       ${TR ? `<rect x="${c.x + 32}" y="${c.y + S.ch - 7}" width="${S.cw - 44}" height="4" rx="2" fill="${T.border}"/>${act ? `<rect x="${c.x + 32}" y="${c.y + S.ch - 7}" width="${(S.cw - 44) * act}" height="4" rx="2" fill="${topoHeat(act)}"/>` : ""}` : ""}
       ${TR && TOPO.spread && TR.dirs.get(n.id) ? topoRateLabel(TR.dirs.get(n.id), c.x + S.cw / 2, c.y + S.ch + 13, "middle", 10) : ""}
-      ${TR && TOPO.spread && !TR.dirs.get(n.id) ? `<text class="tp-d" x="${c.x + S.cw / 2}" y="${c.y + S.ch + 13}" font-size="10" text-anchor="middle" fill="${cnt ? topoHeat(act) : T.dim}">${TR.pdirs.has(n.id) && ((TR.pdirs.get(n.id).dn || 0) > 0 || (TR.pdirs.get(n.id).up || 0) > 0) ? "shared port activity" : cnt ? TR.fmt(cnt) : l.shared > 1 ? (n.rate_tx != null || n.rate_rx != null ? "idle · device" : `shares port ${l.port}`) : TR.rates ? "idle · device" : "no traffic"}</text>` : ""}
+      ${TR && TOPO.spread && !TR.dirs.get(n.id) ? `<text class="tp-d" x="${c.x + S.cw / 2}" y="${c.y + S.ch + 13}" font-size="10" text-anchor="middle" fill="${cnt ? topoHeatText(act) : T.muted}">${TR.pdirs.has(n.id) && ((TR.pdirs.get(n.id).dn || 0) > 0 || (TR.pdirs.get(n.id).up || 0) > 0) ? "shared port activity" : cnt ? TR.fmt(cnt) : l.shared > 1 ? (n.rate_tx != null || n.rate_rx != null ? "idle · device" : `shares port ${l.port}`) : TR.rates ? "idle · device" : "no traffic"}</text>` : ""}
       ${!n.online ? `<line x1="${c.x + 6}" y1="${c.y + S.ch - 3}" x2="${c.x + S.cw - 6}" y2="${c.y + S.ch - 3}" stroke="${T.dim}" stroke-dasharray="2 3"/>` : ""}
     </g>`);
   }
   if (focus) out.push(topoPathSvg(L, T));   // behind the cards, so the highlight runs between them
   // infrastructure cards (drawn last so links tuck underneath)
   for (const h of L.headers) {
-    const n = h.node, col = TOPO.color === "plain" ? T.accent : n.kind === "gateway" ? "#f59e0b" : n.kind === "ap" ? "#fbbf24" : n.kind === "host" ? TYPES.server.color : "#fb923c", t = TYPES[n.kind === "ap" ? "ap" : n.kind === "switch" ? "switch" : n.kind === "host" ? "server" : "router"];
+    const n = h.node, col = TOPO.color === "plain" ? T.accent : n.kind === "gateway" ? (T.light ? "#b45309" : "#f59e0b") : n.kind === "ap" ? (T.light ? "#a16207" : "#fbbf24") : n.kind === "host" ? (T.light ? "#7c3aed" : TYPES.server.color) : (T.light ? "#c2410c" : "#fb923c"), t = TYPES[n.kind === "ap" ? "ap" : n.kind === "switch" ? "switch" : n.kind === "host" ? "server" : "router"];
     const e = n.extra || {}, radios = (e.radios || []).slice(0, 3), act = TR && n.kind !== "gateway" ? TR.lg(TR.sub.get(n.id) || 0, TR.maxSub) : 0;
     out.push(`<g class="tp-head${TOPO.sel === n.id ? " tp-sel" : ""}" data-id="${esc(n.id)}" cursor="pointer"${focus && !focus.has(n.id) ? ' opacity=".22"' : ""}>
       <rect x="${h.x}" y="${h.y}" width="${S.hw}" height="${S.hh}" rx="14" fill="${T.panel}" stroke="${TOPO.sel === n.id ? T.accent : col}" stroke-width="${TOPO.sel === n.id ? 2.4 : 1.6}"/>
@@ -403,7 +413,7 @@ function topoSvg(L, T, opts = {}) {
       ${glyph ? `<text x="${h.x + 26}" y="${h.y + 36}" ${FA} font-size="20" fill="${col}" text-anchor="middle">${t.icon}</text>` : `<circle cx="${h.x + 26}" cy="${h.y + 32}" r="9" fill="${col}"/>`}
       <text x="${h.x + 48}" y="${h.y + 28}" font-size="13.5" font-weight="700" fill="${T.text}">${esc(tx(n.name, radios.length ? 14 : 22))}</text>
       <text class="tp-d" x="${h.x + 48}" y="${h.y + 44}" font-size="11" fill="${T.muted}">${esc(tx([n.model, n.ip].filter(Boolean).join(" · "), 28))}</text>
-      <text class="tp-d" x="${h.x + 48}" y="${h.y + 60}" font-size="11" fill="${T.accent}">${esc(infraSummary(n))}</text>
+      <text class="tp-d" x="${h.x + 48}" y="${h.y + 60}" font-size="11" fill="${T.accentText}">${esc(infraSummary(n))}</text>
       ${radios.map((r, i) => `<g><rect x="${h.x + S.hw - 10 - (radios.length - i) * 38}" y="${h.y + 12}" width="34" height="15" rx="7" fill="${T.panel2}" stroke="${T.border2}"/>
         <text x="${h.x + S.hw - 10 - (radios.length - i) * 38 + 17}" y="${h.y + 23}" font-size="9" text-anchor="middle" fill="${T.muted}">${esc(r.band.replace(" GHz", "G"))}</text></g>`).join("")}
       ${n.online ? "" : `<text x="${h.x + S.hw - 12}" y="${h.y + 24}" font-size="10" text-anchor="end" fill="${T.red}">offline</text>`}

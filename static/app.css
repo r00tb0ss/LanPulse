@@ -1024,6 +1024,10 @@ body[data-theme="light"] .map-src,body[data-theme="sand"] .map-src{color:#b8c4d8
 body[data-theme="light"] .kpi.danger,body[data-theme="sand"] .kpi.danger{border-color:#e8b4ae;background:linear-gradient(180deg,#fdeceb,var(--panel))}
 body[data-theme="light"] .kpi.danger .k-num,body[data-theme="sand"] .kpi.danger .k-num{color:#b42318}
 
+/* Light themes: the topology map is drawn in the theme's own light colours, so it gets a light canvas to match
+   (on the dark map backdrop its grey labels and white cable edges were hard to make out) */
+body[data-theme="light"] .topo-stage,body[data-theme="sand"] .topo-stage{background:var(--bg)}
+
 /* theme picker in settings */
 .theme-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:10px}
 .theme-card{border:2px solid var(--border);border-radius:10px;padding:10px;cursor:pointer;background:var(--panel2);text-align:left}
