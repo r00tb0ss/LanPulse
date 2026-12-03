@@ -39,7 +39,45 @@ INTERESTING = OUTBOUND | LISTENER | DATAGRAM | PROC_LIST | KILL | {
     "socket", "unlink", "unlinkat", "rename", "execve", "fork", "clone", "setsid", "prctl", "ptrace", "open", "openat",
     "write", "chmod", "fchmod", "reboot", "ioctl", "getpid", "getppid", "readlink", "chdir", "inet_addr", "gethostbyname",
     "getaddrinfo", "htons", "system", "popen", "daemon", "signal"}
-_CALL = re.compile(r"\b(?:sys_|__libc_|_)?(" + "|".join(sorted(INTERESTING, key=len, reverse=True)) + r")\s*\(")
+# Windows and Go spellings of the same actions, mapped to the Linux names the rules use.
+ALIASES = {
+    "connect": ("wsaconnect", "wsaconnectbyname", "internetopenurl", "internetconnect", "httpopenrequest",
+                "httpsendrequest", "winhttpconnect", "winhttpopenrequest", "winhttpsendrequest", "urldownloadtofile",
+                "urlopenblockingstream", "curl_easy_perform", "net.dial", "net.dialtcp", "net.dialudp", "net.dialtimeout",
+                "net.(*dialer).dial", "net.(*dialer).dialcontext", "net/http.get", "net/http.post",
+                "net/http.(*client).do", "net/http.(*client).get", "net/http.(*client).post", "crypto/tls.dial"),
+    "listen": ("net.listen", "net.listentcp", "net.listenudp", "net/http.listenandserve"),
+    "accept": ("wsaaccept", "acceptex", "net.(*tcplistener).accept"),
+    "readdir": ("createtoolhelp32snapshot", "process32first", "process32next", "enumprocesses",
+                "ntquerysysteminformation", "zwquerysysteminformation", "wtsenumerateprocesses"),
+    "kill": ("terminateprocess", "ntterminateprocess", "zwterminateprocess", "os.(*process).kill",
+             "os.(*process).signal", "syscall.kill"),
+    "socket": ("wsasocket", "wsastartup"),
+    "execve": ("createprocess", "shellexecute", "shellexecuteex", "winexec", "os/exec.command", "os/exec.(*cmd).run",
+               "os/exec.(*cmd).start"),
+}
+_ALIAS = {a: canon for canon, names in ALIASES.items() for a in names}
+
+
+_NOT_API = {"if", "while", "for", "switch", "return", "sizeof", "do", "else", "case", "void", "int", "uint", "char",
+            "long", "short", "byte", "bool", "undefined", "undefined4", "undefined8", "code", "calls", "writes", "runs",
+            "uses", "reads", "file", "the", "and", "with", "from", "into", "shell", "command", "string", "strings"}
+
+
+def _canon(name) -> str:
+    """'KERNEL32.DLL::TerminateProcessA', 'sys_connect', 'net.Dial' -> the rule name ('kill', 'connect', ...)."""
+    n = re.split(r"::|!", str(name or "").strip().lower())[-1]
+    n = re.sub(r"^(?:sys_|__libc_|__imp_|_)", "", n)
+    if n in _ALIAS:
+        return _ALIAS[n]
+    if n[-1:] in ("a", "w") and n[:-1] in _ALIAS:              # the ANSI and wide versions of a Windows API
+        return _ALIAS[n[:-1]]
+    if n.endswith("exw") or n.endswith("exa"):
+        return _ALIAS.get(n[:-1], n)
+    return n
+
+
+_CALL = re.compile(r"(?<![\w/.])([A-Za-z_][\w/]*(?:\.[\w/]+)*(?:\.\(\*\w+\)\.\w+)?)\s*\(")
 _HTONS = re.compile(r"\bhtons\s*\(\s*(0x[0-9a-fA-F]+|\d+)\s*\)")
 _SIN_PORT = re.compile(r"sin_port\s*=\s*(0x[0-9a-fA-F]+|\d+)")
 _HOSTPORT = re.compile(r"(?:^|[^0-9A-Za-z])(?:[a-z0-9-]+(?:\.[a-z0-9-]+)+|(?:\d{1,3}\.){3}\d{1,3})?:(\d{2,5})(?![0-9])", re.I)
@@ -159,10 +197,11 @@ def build_pack(sample: dict | None = None, report: dict | None = None, index: di
                 f["strings"].append(s.get("value"))
 
     for a, row in fns.items():
-        calls = {re.sub(r"^(?:sys_|__libc_|_)", "", str(c).lower()) for c in row["calls"] + row["kernel_calls"]}
-        calls |= {m.group(1).lower() for m in _CALL.finditer(row.get("c", ""))}
-        calls |= {w for why in row["why"] for w in re.findall(r"[a-z_0-9]+", str(why).lower()) if w in INTERESTING}
+        calls = {_canon(c) for c in row["calls"] + row["kernel_calls"]}
+        calls |= {_canon(m.group(1)) for m in _CALL.finditer(row.get("c", ""))}
+        calls |= {_canon(w) for why in row["why"] for w in re.findall(r"[\w.:/*()]+", str(why))}
         row["net"] = sorted(calls & INTERESTING)
+        row["apis"] = sorted(c for c in calls if c and c not in _NOT_API and len(c) > 2)[:80]
         ports = set()
         for m in list(_HTONS.finditer(row.get("c", ""))) + list(_SIN_PORT.finditer(row.get("c", ""))):
             n = _num(m.group(1))
@@ -291,6 +330,10 @@ CLAIMS_INSTRUCTIONS = (
     "- A malware family (kind family) needs a YARA rule or a MalwareBazaar signature or tag; a family name written "
     "inside the program is a self-label and stays speculative.\n"
     "- Static code shows what a program can do, not that it did it. Say 'can' unless a runtime event is cited.\n"
+    "- The same holds for every behaviour: file encryption, persistence, injection, keylogging, credential theft, "
+    "mining, DDoS, spreading, downloading, remote shells and anti-analysis each need the code or string that does it "
+    "(the API call, the startup path, the pool address, the shell) cited. Windows, Linux and Go programs and scripts "
+    "are all held to this.\n"
     "- Keep defensive actions to blocking, detection, containment and cleanup. Never give steps to run, deploy or "
     "improve the malware."
 )
@@ -392,6 +435,76 @@ def _text_of(i: dict) -> str:
     return "\n".join(parts)
 
 
+def _apis(*names: str) -> frozenset:
+    """Call names as _canon() gives them, with the ANSI (A) and wide (W) spellings of Windows APIs."""
+    return frozenset(v for n in names for v in (_canon(n), _canon(n) + "a", _canon(n) + "w"))
+
+
+# What each kind of malware behaviour has to show in the cited evidence. A claim whose text matches `says` but whose
+# cited code and strings show none of `apis` (call names, Windows/Go spellings folded in) and none of `strings` is
+# lowered to speculative with `needs` as the reason. Covers Linux and Windows programs and scripts alike.
+CAPABILITIES = [
+    ("file encryption", re.compile(r"\b(?:encrypt(?:s|ing)? (?:(?:the|victim'?s?|user'?s?|local|all|their|its|network|shared)\s+){0,3}(?:files|disks?|drives?|data|documents)|ransom\w*|file[- ]encrypt\w*)", re.I),
+     _apis("CryptEncrypt", "BCryptEncrypt", "CryptGenKey", "CryptImportKey", "CryptAcquireContext", "EVP_EncryptInit_ex",
+           "EVP_EncryptUpdate", "EVP_CipherInit_ex", "AES_set_encrypt_key", "AES_encrypt", "RSA_public_encrypt",
+           "crypto/aes.NewCipher", "crypto/cipher.NewCTR", "crypto/cipher.NewGCM", "golang.org/x/crypto/chacha20.NewUnauthenticatedCipher"),
+     re.compile(r"aes|chacha|salsa20|\brsa\b|\.(?:locked|encrypted|crypt)\b|ransom|decrypt (?:your|all)|bitcoin|monero wallet|tor browser", re.I),
+     "File encryption needs a cipher call (CryptEncrypt, EVP_Encrypt*, AES or ChaCha code) or a ransom note in the cited evidence."),
+    ("persistence", re.compile(r"\b(?:persist\w*|survives? (?:a )?reboots?|autostart\w*|auto-start\w*|runs? at (?:boot|startup|logon)|startup (?:entry|folder|item))", re.I),
+     _apis("RegSetValueEx", "RegCreateKeyEx", "CreateService", "ChangeServiceConfig", "ITaskService", "SHGetFolderPath"),
+     re.compile(r"crontab|/etc/cron|/var/spool/cron|/etc/init\.d|rc\.local|systemd|\.service\b|systemctl|update-rc\.d|inittab|"
+                r"CurrentVersion\\+Run|\\Start Menu\\|\\Startup\b|schtasks|/etc/profile|\.bashrc|\.bash_profile|authorized_keys|"
+                r"LaunchAgents|LaunchDaemons|ld\.so\.preload|\bWinlogon\b|Image File Execution", re.I),
+     "Persistence needs a cited startup location (cron, init or systemd, rc.local, a Run key, a scheduled task, a service) "
+     "or the call that writes one."),
+    ("process injection", re.compile(r"\b(?:inject\w*|process hollowing|hollow\w* (?:a |the )?process|remote thread)\b", re.I),
+     _apis("WriteProcessMemory", "VirtualAllocEx", "CreateRemoteThread", "NtCreateThreadEx", "QueueUserAPC", "NtQueueApcThread",
+           "SetThreadContext", "NtUnmapViewOfSection", "ZwUnmapViewOfSection", "NtWriteVirtualMemory", "ptrace",
+           "process_vm_writev", "RtlCreateUserThread"),
+     re.compile(r"ld\.so\.preload|LD_PRELOAD|/proc/\d*\w*/mem\b", re.I),
+     "Injection needs a cross-process write and run in the cited code (WriteProcessMemory, VirtualAllocEx, CreateRemoteThread, "
+     "ptrace, LD_PRELOAD)."),
+    ("keylogging", re.compile(r"\b(?:key ?log\w*|keystrokes?|captures? (?:the )?keyboard)", re.I),
+     _apis("GetAsyncKeyState", "SetWindowsHookEx", "GetKeyState", "GetKeyboardState", "RegisterRawInputDevices",
+           "GetRawInputData", "MapVirtualKey"),
+     re.compile(r"/dev/input|keylog|\[(?:enter|backspace|shift|ctrl)\]", re.I),
+     "Keylogging needs a keyboard hook or key-state call (SetWindowsHookEx, GetAsyncKeyState, /dev/input) in the cited code."),
+    ("credential theft", re.compile(r"\b(?:(?:steal|harvest|dump|exfiltrat|collect|grab)\w* (?:\w+ ){0,3}(?:credentials?|passwords?|cookies|tokens?|logins?|keys|wallets?)|credential (?:theft|stealing|dumping)|info-?stealer|password stealer)", re.I),
+     _apis("CryptUnprotectData", "MiniDumpWriteDump", "CredEnumerate", "LsaRetrievePrivateData", "SamQueryInformationUser",
+           "sqlite3_open", "sqlite3_prepare_v2", "BCryptDecrypt"),
+     re.compile(r"login data|cookies|web data|local state|wallet|\.ssh|id_rsa|id_ed25519|/etc/shadow|/etc/passwd|lsass|keychain|"
+                r"\.aws/credentials|\.git-credentials|\.netrc|filezilla|telegram|discord|password|passwd|\.kdbx", re.I),
+     "Credential theft needs the stores it reads (browser Login Data, /etc/shadow, .ssh keys, wallets, lsass) or the calls "
+     "that decrypt them in the cited evidence."),
+    ("crypto mining", re.compile(r"\b(?:min(?:es|ing|er)\b[^.]{0,40}\b(?:crypto|monero|xmr|coin|currency)|crypto-?min\w*|coin-?min\w*|cryptojack\w*|xmrig)", re.I),
+     frozenset(),
+     re.compile(r"stratum\+|xmrig|randomx|cryptonight|kawpow|ethash|--donate-level|nicehash|monero|\bxmr\b|pool\.\w|:3333\b|:4444\b|:14444\b", re.I),
+     "Mining needs miner evidence in the cited items (a stratum pool, xmrig, an algorithm name or a wallet)."),
+    ("denial of service", re.compile(r"\b(?:ddos|d?dos attacks?|floods?|flooding|denial[- ]of[- ]service)\b", re.I),
+     _apis("sendto", "sendmsg", "send", "WSASendTo", "raw_socket"),
+     re.compile(r"\b(?:flood|attack|udpplain|greip|greeth|vse|syn|ack|stomp|slowloris|hulk|http[_ ]?flood|tcp[_ ]?raw)\b", re.I),
+     "DDoS needs packet-sending code or attack names in the cited evidence."),
+    ("spreading", re.compile(r"\b(?:self-?propagat\w*|propagat\w*|spread\w*|worm\w*|brute-?forc\w*|scans? (?:the |for |random )?(?:internet|hosts?|ips?|networks?|telnet|ssh|ports?)|scanner)", re.I),
+     _apis("connect", "WNetEnumResource", "NetShareEnum"),
+     re.compile(r"telnet|\bssh\b|/bin/busybox|\b(?:admin|root|support|guest|user)\b|exploit|\bcve-\d|\bwget\b|\btftp\b|\bcurl\b|\$\$|\\\\[\w.]+\\", re.I),
+     "Spreading needs outbound connection code, a credential list or an exploit string in the cited evidence."),
+    ("downloading", re.compile(r"\b(?:downloads?|downloading|fetch(?:es|ing)?|drops?|dropper|retrieves?) (?:a |an |the |its |more |second|additional|further|payload|binar|file|malware|stage)", re.I),
+     _apis("connect", "URLDownloadToFile", "WinHttpReadData", "InternetReadFile", "recv"),
+     re.compile(r"https?://|ftp://|\bwget\b|\bcurl\b|\btftp\b|\bftpget\b|Invoke-WebRequest|DownloadFile|DownloadString|bitsadmin|certutil", re.I),
+     "Downloading needs network code or a download command or URL in the cited evidence."),
+    ("remote shell", re.compile(r"\b(?:reverse shell|remote shell|bind shell|backdoor|runs? (?:remote |received |arbitrary )?commands|executes? (?:remote |received |arbitrary )?commands|command execution)", re.I),
+     _apis("execve", "system", "popen", "CreateProcess", "WinExec", "ShellExecute"),
+     re.compile(r"/bin/(?:ba)?sh|cmd\.exe|powershell|\bsh -c\b|/bin/busybox", re.I),
+     "A remote shell needs command execution (execve, system, CreateProcess, /bin/sh, cmd.exe) in the cited code."),
+    ("anti-analysis", re.compile(r"\b(?:anti-?(?:debug\w*|analysis|vm|sandbox|emulat\w*)|detects? (?:a |the )?(?:debugger|sandbox|virtual machine|vm)|evad\w* (?:analysis|detection|debug\w*|sandbox\w*))", re.I),
+     _apis("IsDebuggerPresent", "CheckRemoteDebuggerPresent", "NtQueryInformationProcess", "OutputDebugString",
+           "ptrace", "prctl", "NtSetInformationThread", "GetTickCount", "QueryPerformanceCounter", "rdtsc", "cpuid"),
+     re.compile(r"vmware|virtualbox|vbox|qemu|xen|hyper-?v|sandboxie|wireshark|procmon|ollydbg|x64dbg|ida|TracerPid|/proc/self/status|"
+                r"/sys/class/dmi|hypervisor|sbiedll|dbghelp", re.I),
+     "Anti-analysis needs a debugger or VM check (IsDebuggerPresent, ptrace, TracerPid, VM vendor strings) in the cited evidence."),
+]
+
+
 def check_claims(report: dict, pack: dict, sample_names: list[str] | None = None) -> dict:
     """Apply the fixed evidence rules. Returns the report with claims kept, downgraded (with notes) and dropped."""
     items = pack.get("items") or {}
@@ -485,6 +598,19 @@ def check_claims(report: dict, pack: dict, sample_names: list[str] | None = None
             known.update(int(p) for p in _HOSTPORT.findall(str(i.get("value", ""))) if 0 < int(p) < 65536)
         for p in sorted(ports - known):
             _cap(claim, "speculative", f"Port {p} does not appear as a port in the cited evidence (no htons, sin_port or host:port).")
+
+        # each kind of behaviour has to be shown by the code or strings it cites
+        apis = set().union(*[set(f.get("apis") or []) | set(f.get("net") or []) for f in fns]) if fns else set()
+        evidence_text = "\n".join(str(i.get("value", "")) for i in cited) + "\n" + "\n".join(
+            "\n".join(map(str, f.get("strings") or [])) + "\n" + f.get("c", "") for f in fns)
+        for name, says, need_apis, need_strings, needs in CAPABILITIES:
+            if not says.search(text):
+                continue
+            yara_ok = any(i["type"] in ("yara", "malwarebazaar") and need_strings.search(
+                " ".join([str(i.get("rule", "")), " ".join(i.get("tags") or []), str(i.get("description", ""))])) for i in cited)
+            if not (apis & need_apis or need_strings.search(evidence_text) or yara_ok
+                    or any(i["type"] == "runtime" for i in cited)):
+                _cap(claim, "speculative", needs)
 
         # killing competitors needs process listing and kill()
         if claim["kind"] == "competitor_killing" or _KILLER_TEXT.search(text):

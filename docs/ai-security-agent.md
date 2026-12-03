@@ -33,6 +33,8 @@ Before the report is shown, LanPulse checks every claim (`claimcheck.py`):
 - A port must appear as a port in the cited evidence (`htons`, `sin_port` or a `host:port` string).
 - "Kills competing malware" needs process listing and `kill()`. Deleting files is not that, and when the deleted names also appear elsewhere in the sample the report says they are most likely its own copies.
 - A family name needs a YARA rule or a MalwareBazaar signature or tag (both for confirmed); a name written inside the file is a self-label and stays speculative.
+- Every other kind of behaviour has to be shown too: file encryption (a cipher call or ransom note), persistence (a cron, init, systemd, Run-key, scheduled-task or service location, or the call that writes it), process injection, keylogging, credential theft, crypto mining, DDoS, spreading, downloading, remote shells and anti-analysis. Each has a list of the calls and strings that count as proof.
+- Linux, Windows and Go spellings are treated alike: WinINet, WinHTTP and `net.Dial` count as outbound connections, `CreateToolhelp32Snapshot` and `Process32Next` as process listing, and `TerminateProcess` as kill. Script samples cite their line numbers.
 - Behavior read only from call names, with no decompiled code, is likely at best.
 
 Then the model checks each remaining claim against only the evidence it cites. Unsupported claims are dropped and partly supported ones are lowered one level; nothing is ever raised. Analysis calls use temperature 0, and Ollama is asked for the report's JSON shape directly (older Ollama versions fall back to the prompt alone). A model that answers in prose twice has its answer shown marked **Unchecked**.
