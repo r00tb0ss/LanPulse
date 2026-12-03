@@ -2375,3 +2375,8 @@ body[data-theme="light"] .res.allowed,body[data-theme="light"] .res.logged,body[
 .pot-mini th{text-align:left;font-weight:600;color:var(--muted,#8b9bb6);padding:4px 8px;border-bottom:1px solid var(--line,#2a3858)}
 .pot-mini td{padding:5px 8px;border-bottom:1px solid var(--line,#2a3858);vertical-align:top}
 .pot-mini td.mono{font-family:var(--mono,monospace);font-size:11px}
+/* AI answers rendered from a small Markdown subset (potMd) */
+.pot-md ul{margin:4px 0 4px 18px;padding:0}
+.pot-md code{font-family:var(--mono, monospace);font-size:.92em;overflow-wrap:anywhere}
+.pot-md-table{border-collapse:collapse;margin:6px 0;font-size:12px;display:block;overflow-x:auto;max-width:100%}
+.pot-md-table th,.pot-md-table td{border:1px solid rgba(127,127,127,.3);padding:3px 6px;text-align:left;vertical-align:top}

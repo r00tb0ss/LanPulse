@@ -119,6 +119,15 @@ class Tools(unittest.TestCase):
         self.assertIn("string_table early", analyst.INVESTIGATOR_SYSTEM_PROMPT)
         self.assertIn("self-label", analyst.INVESTIGATOR_SYSTEM_PROMPT)
 
+    def test_character_constants_are_pointed_out(self):
+        idx = ghidralook.clean_index({"functions": [{"name": "main.main", "address": "4ed5c0"}],
+                                      "decompiled": {"4ed5c0": "s = concat(ip, 0x3a, port); x = 0x3a; n = 0x1f90;"}})
+        out = ghidratools.Workspace({}, idx, b"").call("function", {"name_or_address": "main.main"})
+        self.assertIn("0x3a=':'", out)
+        self.assertNotIn("0x1f90", out.split("note:")[1])
+        self.assertEqual(out.count("0x3a=':'"), 1)
+        self.assertIn("0x3a is ':'", analyst.INVESTIGATOR_SYSTEM_PROMPT)
+
     def test_output_is_capped(self):
         idx = ghidralook.clean_index({"functions": [{"name": "FUN_%05x" % i, "address": "%x" % i, "why": ["x" * 150]}
                                                     for i in range(80)]})
