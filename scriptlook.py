@@ -424,7 +424,7 @@ def _host_path(arg: str) -> str:
     arg = arg.strip("'\"")
     if re.match(r"(?:https?|ftp|tftp)://", arg, re.I):
         return arg
-    if re.match(r"(?:\d{1,3}\.){3}\d{1,3}(?::\d+)?/\S*$|[a-z0-9-]+(?:\.[a-z0-9-]+)+\.[a-z]{2,}(?::\d+)?/\S*$", arg, re.I):
+    if re.match(r"(?:\d{1,3}\.){3}\d{1,3}(?::\d+)?/\S*$|[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,}(?::\d+)?/\S*$", arg, re.I):
         return "http://" + arg
     return ""
 
