@@ -119,8 +119,13 @@ public class LanPulseReport extends GhidraScript {
 
     /** The name with its namespace path: Ghidra puts demangled Rust/C++ names (and its own Go names) in namespaces. */
     String fullName(Function f) {
-        String n = f.getName(true);
-        return go ? n.replace("::", ".") : n;
+        if (go) {
+            // Go names already carry their package ("main.botID"); when Ghidra also files the function under a
+            // "main" namespace, adding the namespace would print main.main.botID.
+            String n = f.getName();
+            return n.contains(".") ? n : f.getName(true).replace("::", ".");
+        }
+        return f.getName(true);
     }
 
     /** What kind of library a function belongs to, or "" for the program's own code (or names we can't tell). */

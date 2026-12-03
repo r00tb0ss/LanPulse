@@ -128,6 +128,20 @@ def _wordiness(b: bytes) -> float:
     return sum(1 for c in body if chr(c).isalnum() or c in b" ./:-_") / max(1, len(body))
 
 
+def _char_constants(c: str) -> list[str]:
+    """Hex constants in decompiled code that are printable ASCII (0x3a is ':', the host:port joiner), at most 12."""
+    out = []
+    for m in re.finditer(r"\b0x([2-7][0-9a-f])\b", c, re.I):
+        v = int(m.group(1), 16)
+        if 0x20 <= v < 0x7f:
+            label = f"0x{v:02x}={chr(v)!r}"
+            if label not in out:
+                out.append(label)
+        if len(out) >= 12:
+            break
+    return out
+
+
 # --------------------------------------------------------------------------- the workspace
 TOOLS = [
     ("list_functions", "query (text in the name, optional), own_code_only (default true), offset, limit (max 60)",
@@ -243,6 +257,10 @@ class Workspace:
                 lines.append(f"{label}: " + ", ".join(str(v) for v in vals))
         c = self.c.get(self._norm(f.get("address")))
         lines.append("decompiled C:\n" + c if c else "decompiled C: not available (only the most relevant functions were decompiled ahead of time)")
+        chars = _char_constants(c or "")
+        if chars:
+            lines.append("note: these constants are also printable characters, so in string building they are most likely "
+                         "characters, not numbers: " + ", ".join(chars))
         return "\n".join(lines)
 
     def callers(self, a: dict) -> str:

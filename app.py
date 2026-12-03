@@ -70,7 +70,7 @@ import snmpdisc
 from backup_ui import BACKUP_DIR, backup_archive_path, delete_backup_archive, list_backup_archives, prune_backups
 from runtime_telemetry import RuntimeTelemetry
 
-VERSION = "1.39.45"
+VERSION = "1.39.46"
 
 from concurrent.futures import ThreadPoolExecutor as _Pool
 ALERT_POOL = _Pool(max_workers=4, thread_name_prefix="lanpulse-alert")   # alerts can be raised from any thread, so they don't depend on the event loop
@@ -2985,7 +2985,7 @@ def build_app(nm: LanPulse) -> FastAPI:
 
     @app.get("/api/honeypot/sample/ai/investigate")
     async def honeypot_sample_investigation(sha: str):
-        return analyst.investigation(sha)
+        return await asyncio.to_thread(analyst.investigation, sha, nm)
 
     @app.get("/api/honeypot/sample/content")
     async def honeypot_sample_content(sha: str, offset: int = 0, mode: str = "auto"):

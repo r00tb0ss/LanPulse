@@ -119,6 +119,15 @@ class Tools(unittest.TestCase):
         self.assertIn("string_table early", analyst.INVESTIGATOR_SYSTEM_PROMPT)
         self.assertIn("self-label", analyst.INVESTIGATOR_SYSTEM_PROMPT)
 
+    def test_character_constants_are_pointed_out(self):
+        idx = ghidralook.clean_index({"functions": [{"name": "main.main", "address": "4ed5c0"}],
+                                      "decompiled": {"4ed5c0": "s = concat(ip, 0x3a, port); x = 0x3a; n = 0x1f90;"}})
+        out = ghidratools.Workspace({}, idx, b"").call("function", {"name_or_address": "main.main"})
+        self.assertIn("0x3a=':'", out)
+        self.assertNotIn("0x1f90", out.split("note:")[1])
+        self.assertEqual(out.count("0x3a=':'"), 1)
+        self.assertIn("0x3a is ':'", analyst.INVESTIGATOR_SYSTEM_PROMPT)
+
     def test_output_is_capped(self):
         idx = ghidralook.clean_index({"functions": [{"name": "FUN_%05x" % i, "address": "%x" % i, "why": ["x" * 150]}
                                                     for i in range(80)]})
@@ -219,6 +228,17 @@ class Loop(unittest.TestCase):
         self.assertEqual(j["state"], "done")
         j = self.run_with(['{"tool": "list_functions"}', "no json", "Plain answer."])
         self.assertEqual(j["answer"], "Plain answer.")
+
+    def test_a_finished_investigation_survives_a_restart(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            self.nm.ghidra.reports = pathlib.Path(d)
+            self.run_with(['{"final": "Done."}'])
+            analyst._jobs.clear()                                      # as after a restart
+            j = analyst.investigation(self.SHA, self.nm)
+            self.assertEqual((j["state"], j["answer"]), ("done", "Done."))
+            self.assertNotIn("stop", j)
+            self.assertEqual(analyst.investigation("../x", self.nm)["state"], "none")
 
     def test_refusals(self):
         self.nm.ghidra.result = lambda sha: {"status": "none"}

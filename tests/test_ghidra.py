@@ -300,6 +300,12 @@ class GoNames(unittest.TestCase):
         self.assertEqual(len(rep["go_notes"]), 4)
         self.assertLessEqual(len(rep["go_notes"][0]), 300)
 
+    def test_a_skipped_table_search_stays_skipped(self):
+        rep = ghidralook.clean_report(dict(REPORT, string_table_search=None, language="go"))
+        self.assertIsNone(rep["string_table_search"])          # no "not checked for this processor" note on Go
+        java = (ROOT / "tools" / "ghidra" / "LanPulseReport.java").read_text()
+        self.assertIn('return n.contains(".") ? n : f.getName(true)', java)   # no main.main.botID
+
     def test_command_line(self):
         with tempfile.TemporaryDirectory() as d:
             p = pathlib.Path(d) / "bot"
