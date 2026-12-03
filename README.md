@@ -493,11 +493,9 @@ switch on **Analyze new programs automatically** to queue every new capture. One
 work through the Ghidra results itself. It can list and open functions (callers, callees, strings, kernel calls and
 decompiled C), search strings, read raw bytes at an address, and try LanPulse's fixed decryptors (XOR, single-byte XOR
 search, RC4, base64 and the Mirai arm5 scheme). Every step shows what the model wanted to learn, the tool it picked and
-what came back, and the run ends with a formatted report: what the program does, the evidence, indicators, confidence
+what came back, and the run ends with a report: what the program does, the evidence, indicators, confidence
 and defensive actions. The investigator reads a decrypted Mirai string table first when there is one, labels each function
-by what it does (`FUN_00008218 (C2 connect loop)`), keeps high confidence for what it read directly, and gives a port
-only when it sees one used as a port. Finished investigations are saved with the Ghidra report, so they survive restarts
-and updates. The tools are read-only and fixed: the model only chooses which one to run and with what checked
+by what it does (`FUN_00008218 (C2 connect loop)`), keeps high confidence for what it read directly,. The tools are read-only and fixed: the model only chooses which one to run and with what checked
 arguments, and **it never runs the sample or any code the model writes**. A run stops after 14 steps, 15 minutes or about
 120,000 tokens, and you can stop it any time. It uses the AI provider and API key you set up for the analyst; hosted
 providers need the same cloud-evidence consent as the other AI features, and honeypot sessions and captured credentials
@@ -654,6 +652,21 @@ run with administrator rights. The web app itself can't change its own files: a 
 
 **From the terminal:** `unzip -o lanpulse.zip -d ~ && cd ~/lanpulse && chmod +x install.sh && sudo ./install.sh`
 (add `--upgrade` to skip all questions). Your devices, history, settings, login and certificates are kept either way.
+
+### GitLab mirror (for maintainers)
+
+GitHub is the main repository. After CI passes on `main`, the **Mirror to GitLab** workflow pushes `main` and the tags
+to [gitlab.com/r00tb0ss/lanpulse](https://gitlab.com/r00tb0ss/lanpulse), which rebuilds the GitLab Pages copy of the
+project page and publishes the release there too. It needs one secret:
+
+1. In GitLab, open your avatar > **Edit profile > Personal access tokens > Add new token**, give it only the
+   **write_repository** scope and an expiry date (note the date: the mirror stops when the token expires).
+2. In GitHub, open **Settings > Secrets and variables > Actions > New repository secret**, name it
+   `GITLAB_MIRROR_TOKEN` and paste the token.
+3. Run it once from **Actions > Mirror to GitLab > Run workflow**. After that it runs on its own.
+
+Without the secret the workflow only prints a warning. It never force-pushes, so a commit made directly on GitLab makes it
+stop with an error instead of being overwritten.
 
 ## Security
 
