@@ -83,6 +83,17 @@ class VmTopology(unittest.TestCase):
         n = {x["id"]: x for x in t.build()["nodes"]}  # and keeps remembering on later passes
         self.assertEqual(n["pc"]["parent"], "sw")
 
+    def test_snmp_bridge_children_make_a_host(self):
+        devs = self.base + [dev("pve", "AC:1F:6B:00:00:01", "DL360G7Proxmox", ip="192.168.0.115"),
+                            dev("vm1", "00:0C:29:00:00:01", "VMware")]
+        devs[-2]["ip"] = "192.168.0.115"
+        nm = SimpleNamespace(devices={d["id"]: d for d in devs}, label=lambda d: d.get("name") or d["ip"], net={})
+        t = Topology(nm, Path(self.tmp) / "t.json")
+        t.set_snmp({"192.168.0.115": {"lldp": [], "fdb": [{"mac": "00:0C:29:00:00:01", "port": "vmbr0"}]}}, {"configured": True, "ok": True})
+        n = {x["id"]: x for x in t.build()["nodes"]}
+        self.assertEqual(n["vm1"]["parent"], "pve")
+        self.assertEqual(n["pve"]["kind"], "host")
+
     def test_never_seen_device_still_hangs_off_gateway(self):
         _, n = build(self.base + [dev("x", "AC:1F:6B:00:00:07", "new")], [], tmp=self.tmp)
         self.assertEqual(n["x"]["parent"], "gw")
