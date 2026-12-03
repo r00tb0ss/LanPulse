@@ -4,15 +4,22 @@
 // LanPulse deep-analysis report. Run by analyzeHeadless as a post-script after Ghidra's auto-analysis:
 //   analyzeHeadless <proj> <name> -import <sample> -postScript LanPulseReport.java <out.json>
 //
-// Static only: reads the program Ghidra built from the file's bytes. Nothing is executed or emulated.
-// Every list is capped, because the input was written by an attacker.
+// Static only: reads the program Ghidra built from the file's bytes. Nothing is executed or emulated; a few
+// registers are followed through the p-code of single functions to learn constant arguments. Every list is
+// capped, because the input was written by an attacker.
+//
+// Besides functions, strings and decompiled code it reports:
+//  - kernel calls: the number in each direct system call (svc, syscall, int 0x80), named from syscalls.txt next to
+//    this script. Small functions that only wrap one call are renamed (sys_connect...) so the decompiled code reads.
+//  - a Mirai-style string table: a function that calls one helper many times with (id, buffer, length). The encrypted
+//    buffers and candidate key material are exported; LanPulse tries the known decryption schemes on them.
 //
 //@author LanPulse
 //@category LanPulse
 
+import java.io.File;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
-import java.nio.file.Paths;
 import java.util.*;
 
 import ghidra.app.decompiler.DecompInterface;
@@ -20,9 +27,14 @@ import ghidra.app.decompiler.DecompileResults;
 import ghidra.app.script.GhidraScript;
 import ghidra.program.model.address.Address;
 import ghidra.program.model.address.AddressIterator;
+import ghidra.program.model.lang.Register;
 import ghidra.program.model.listing.*;
 import ghidra.program.model.mem.MemoryBlock;
+import ghidra.program.model.pcode.PcodeOp;
+import ghidra.program.model.pcode.Varnode;
+import ghidra.program.model.scalar.Scalar;
 import ghidra.program.model.symbol.Reference;
+import ghidra.program.model.symbol.SourceType;
 
 public class LanPulseReport extends GhidraScript {
 
@@ -32,29 +44,38 @@ public class LanPulseReport extends GhidraScript {
     static final int MAX_DECOMPILED = 8;       // suspicious functions decompiled to C
     static final int MAX_C_CHARS = 8000;       // per decompiled function
     static final int DECOMPILE_SECONDS = 30;
+    static final int WRAPPER_BYTES = 96;       // a function this small with one kernel call is a libc wrapper
+    static final int TABLE_MIN_CALLS = 6;      // calls of one helper that make a string table
+    static final int MAX_TABLE_ENTRIES = 256;
+    static final int MAX_ENTRY_LEN = 2048;
+    static final int MAX_SEEDS = 64;
 
-    // Library calls that matter for bots and droppers. A hint, not proof of use.
-    static final Map<String, String> SUSPICIOUS = new LinkedHashMap<>();
-    static {
-        for (String s : new String[]{"socket", "connect", "bind", "listen", "accept", "send", "sendto", "recv", "recvfrom",
-                "inet_addr", "inet_aton", "gethostbyname", "getaddrinfo", "setsockopt"})
-            SUSPICIOUS.put(s, "network");
-        for (String s : new String[]{"fork", "execve", "execl", "execvp", "system", "popen", "setsid", "daemon", "prctl"})
-            SUSPICIOUS.put(s, "process");
-        for (String s : new String[]{"kill", "ptrace", "unlink", "remove", "chmod", "chdir", "ioctl", "readlink", "opendir"})
-            SUSPICIOUS.put(s, "system");
-    }
+    // Library and kernel calls that matter for bots and droppers. A hint, not proof of use.
+    static final Set<String> SUSPICIOUS = new LinkedHashSet<>(Arrays.asList(
+            "socket", "connect", "bind", "listen", "accept", "accept4", "send", "sendto", "recv", "recvfrom",
+            "setsockopt", "socketcall", "inet_addr", "inet_aton", "gethostbyname", "getaddrinfo",
+            "fork", "vfork", "clone", "execve", "execl", "execvp", "system", "popen", "setsid", "daemon", "prctl",
+            "kill", "ptrace", "unlink", "unlinkat", "remove", "rename", "chmod", "fchmod", "chdir", "chroot",
+            "ioctl", "readlink", "readlinkat", "opendir", "getdents", "getdents64", "reboot"));
 
     static final String[] TELL_TALE = {"/bin/", "/proc/", "/dev/watchdog", "/dev/misc/watchdog", "/tmp/", "/var/",
             "wget", "curl", "tftp", "busybox", "chmod", "http://", "https://", "user-agent", "/etc/", "iptables"};
 
     static class Fn {
         Function f;
-        int score, syscalls, xors;
+        int score, syscallInsns, xors;
+        List<Long> sysNums = new ArrayList<>();
+        int sysUnknown;
+        String wrapperFor;
         List<String> calls = new ArrayList<>();
         List<String> strings = new ArrayList<>();
         List<String> why = new ArrayList<>();
     }
+
+    String arch = "";                           // syscalls.txt table name
+    String sysReg = "";                         // register holding the call number
+    String[] argRegs = new String[0];           // first three argument registers
+    Map<Long, String> sysNames = new HashMap<>();
 
     @Override
     public void run() throws Exception {
@@ -62,16 +83,17 @@ public class LanPulseReport extends GhidraScript {
         String out = args.length > 0 ? args[0] : "lanpulse-report.json";
         Listing listing = currentProgram.getListing();
         FunctionManager fm = currentProgram.getFunctionManager();
-        Map<Function, Fn> info = new HashMap<>();
+        setupArch();
+        Map<Function, Fn> info = new LinkedHashMap<>();
 
-        // ---- imports (dynamic binaries) and thunks that lead to them
+        // ---- imports (dynamic binaries)
         List<String> imports = new ArrayList<>();
         for (Function ext : fm.getExternalFunctions()) {
             if (imports.size() >= 500) break;
             imports.add(ext.getName());
         }
 
-        // ---- per-function facts: calls, kernel calls, xor instructions
+        // ---- pass 1: per-function instruction facts
         int total = 0;
         for (Function f : fm.getFunctions(true)) {
             if (monitor.isCancelled()) break;
@@ -80,26 +102,59 @@ public class LanPulseReport extends GhidraScript {
             x.f = f;
             info.put(f, x);
             if (f.isThunk()) continue;
-            for (Function callee : f.getCalledFunctions(monitor)) {
-                Function real = callee.isThunk() ? callee.getThunkedFunction(true) : callee;
-                String name = real == null ? callee.getName() : real.getName();
-                if (SUSPICIOUS.containsKey(name) && !x.calls.contains(name) && x.calls.size() < 20)
-                    x.calls.add(name);
-            }
             InstructionIterator it = listing.getInstructions(f.getBody(), true);
             int seen = 0;
             while (it.hasNext() && seen++ < 20000) {
                 Instruction ins = it.next();
                 String m = ins.getMnemonicString().toLowerCase(Locale.ROOT);
-                if (m.equals("svc") || m.equals("swi") || m.equals("syscall") || m.equals("sc") || m.equals("trapa")
-                        || (m.equals("int") && ins.toString().toLowerCase(Locale.ROOT).contains("0x80")))
-                    x.syscalls++;
+                if (isSyscall(ins)) x.syscallInsns++;
                 if (m.startsWith("eor") || m.startsWith("xor")) {
                     // "xor eax,eax" style zeroing is not interesting; count xors of two different things
                     if (ins.getNumOperands() < 2 || !ins.getDefaultOperandRepresentation(0)
                             .equals(ins.getDefaultOperandRepresentation(ins.getNumOperands() - 1)))
                         x.xors++;
                 }
+            }
+        }
+
+        // ---- kernel call numbers, and names for the small wrapper functions around them
+        Map<String, Integer> kernelCalls = new TreeMap<>();
+        int renamed = 0;
+        for (Fn x : info.values()) {
+            if (x.syscallInsns == 0 || monitor.isCancelled()) continue;
+            Sim sim = new Sim(null);
+            sim.run(x.f);
+            x.sysNums.addAll(sim.syscalls);
+            x.sysUnknown = sim.syscallsUnknown;
+            for (Long n : sim.syscalls) kernelCalls.merge(sysName(n), 1, Integer::sum);
+            Set<Long> distinct = new LinkedHashSet<>(x.sysNums);
+            if (distinct.size() == 1 && x.sysUnknown == 0 && x.f.getBody().getNumAddresses() <= WRAPPER_BYTES) {
+                x.wrapperFor = sysName(distinct.iterator().next());
+                if (x.f.getSymbol().getSource() == SourceType.DEFAULT && renamed < 500) {
+                    String base = "sys_" + x.wrapperFor;
+                    for (int n = 0; n < 20; n++) {
+                        try {
+                            x.f.setName(n == 0 ? base : base + "_" + n, SourceType.ANALYSIS);
+                            renamed++;
+                            break;
+                        } catch (Exception e) {
+                            // name taken: try the next suffix
+                        }
+                    }
+                }
+            }
+        }
+
+        // ---- pass 2: calls (after renaming, so wrapper names count)
+        for (Fn x : info.values()) {
+            if (x.f.isThunk() || monitor.isCancelled()) continue;
+            for (Function callee : x.f.getCalledFunctions(monitor)) {
+                Function real = callee.isThunk() ? callee.getThunkedFunction(true) : callee;
+                if (real == null) real = callee;
+                Fn cx = info.get(real);
+                String name = cx != null && cx.wrapperFor != null ? cx.wrapperFor : real.getName();
+                if (SUSPICIOUS.contains(name) && !x.calls.contains(name) && x.calls.size() < 20)
+                    x.calls.add(name);
             }
         }
 
@@ -132,15 +187,31 @@ public class LanPulseReport extends GhidraScript {
             }
         }
 
+        // ---- a Mirai-style string table
+        Map<String, Object> table = findStringTable(info.keySet());
+        if (table != null) {
+            Fn tx = info.get(getFunctionAt(toAddr((Long) table.get("init_offset"))));
+            table.remove("init_offset");
+            if (tx != null) {
+                tx.score += 10;
+                tx.why.add("builds a table of " + ((List<?>) table.get("entries")).size() + " encrypted strings");
+            }
+        }
+
         // ---- score each function: the reasons are listed so the owner can check them
         for (Fn x : info.values()) {
             if (!x.calls.isEmpty()) {
                 x.score += 3 * x.calls.size();
                 x.why.add("calls " + String.join(", ", x.calls));
             }
-            if (x.syscalls > 0) {
-                x.score += 2 * Math.min(x.syscalls, 10);
-                x.why.add(x.syscalls + " direct kernel call(s)");
+            if (x.wrapperFor != null) {
+                x.why.add("wrapper for the " + x.wrapperFor + " kernel call");
+            } else if (x.syscallInsns > 0) {
+                x.score += 2 * Math.min(x.syscallInsns, 10);
+                List<String> names = new ArrayList<>();
+                for (Long n : new LinkedHashSet<>(x.sysNums)) names.add(sysName(n));
+                x.why.add(names.isEmpty() ? x.syscallInsns + " direct kernel call(s)"
+                        : "direct kernel calls: " + String.join(", ", names));
             }
             int tell = 0;
             for (String s : x.strings) {
@@ -172,18 +243,20 @@ public class LanPulseReport extends GhidraScript {
             m.put("score", x.score);
             m.put("why", x.why);
             m.put("callers", x.f.getCallingFunctions(monitor).size());
-            m.put("syscalls", x.syscalls);
+            m.put("syscalls", x.syscallInsns);
+            m.put("syscall_numbers", new ArrayList<>(new LinkedHashSet<>(x.sysNums)));
+            if (x.wrapperFor != null) m.put("wrapper_for", x.wrapperFor);
             functions.add(m);
         }
 
-        // ---- decompile the most suspicious functions
+        // ---- decompile the most suspicious functions (wrappers are left out: their names say it all)
         List<Map<String, Object>> decompiled = new ArrayList<>();
         DecompInterface ifc = new DecompInterface();
         try {
             if (ifc.openProgram(currentProgram)) {
                 for (Fn x : ranked) {
                     if (decompiled.size() >= MAX_DECOMPILED || monitor.isCancelled()) break;
-                    if (x.score <= 0 || x.f.isThunk() || x.f.isExternal()) continue;
+                    if (x.score <= 0 || x.f.isThunk() || x.f.isExternal() || x.wrapperFor != null) continue;
                     DecompileResults r = ifc.decompileFunction(x.f, DECOMPILE_SECONDS, monitor);
                     if (r == null || !r.decompileCompleted() || r.getDecompiledFunction() == null) continue;
                     String c = r.getDecompiledFunction().getC();
@@ -220,23 +293,312 @@ public class LanPulseReport extends GhidraScript {
         program.put("language", currentProgram.getLanguageID().getIdAsString());
         program.put("compiler", currentProgram.getCompilerSpec().getCompilerSpecID().getIdAsString());
         program.put("image_base", currentProgram.getImageBase().toString());
+        program.put("big_endian", currentProgram.getLanguage().isBigEndian());
         program.put("entry_points", entries);
         program.put("blocks", blocks);
 
         Map<String, Object> report = new LinkedHashMap<>();
-        report.put("schema", 1);
+        report.put("schema", 2);
         report.put("ghidra_version", getGhidraVersion());
         report.put("program", program);
         report.put("function_count", total);
+        report.put("syscall_table", arch);
+        report.put("kernel_calls", kernelCalls);
+        report.put("wrappers_named", renamed);
         report.put("imports", imports);
         report.put("functions", functions);
         report.put("strings", strings);
         report.put("decompiled", decompiled);
-        Files.write(Paths.get(out), json(report).getBytes(StandardCharsets.UTF_8));
+        report.put("string_table", table);
+        Files.write(new File(out).toPath(), json(report).getBytes(StandardCharsets.UTF_8));
         println("LanPulse report written: " + out);
     }
 
-    // ---- a small JSON writer, so the script needs nothing beyond Ghidra itself
+    // ---------------------------------------------------------------- architecture details
+    void setupArch() {
+        String lang = currentProgram.getLanguageID().getIdAsString();
+        String proc = lang.split(":")[0].toUpperCase(Locale.ROOT);
+        boolean b64 = lang.contains(":64:");
+        if (proc.equals("ARM")) { arch = "arm"; sysReg = "r7"; argRegs = new String[]{"r0", "r1", "r2"}; }
+        else if (proc.equals("AARCH64")) { arch = "aarch64"; sysReg = "x8"; argRegs = new String[]{"x0", "x1", "x2"}; }
+        else if (proc.equals("MIPS") && !b64) { arch = "mips"; sysReg = "v0"; argRegs = new String[]{"a0", "a1", "a2"}; }
+        else if (proc.equals("X86") && b64) { arch = "x86_64"; sysReg = "RAX"; argRegs = new String[]{"RDI", "RSI", "RDX"}; }
+        else if (proc.equals("X86")) { arch = "i386"; sysReg = "EAX"; }
+        else if (proc.startsWith("POWERPC")) argRegs = new String[]{"r3", "r4", "r5"};
+        else if (proc.startsWith("SUPERH")) argRegs = new String[]{"r4", "r5", "r6"};
+        else if (proc.equals("SPARC")) argRegs = new String[]{"o0", "o1", "o2"};
+        if (arch.isEmpty()) return;
+        try {
+            File table = new File(getSourceFile().getParentFile().getAbsolutePath(), "syscalls.txt");
+            for (String line : Files.readAllLines(table.toPath(), StandardCharsets.UTF_8)) {
+                String[] p = line.trim().split("\\s+");
+                if (p.length == 3 && p[0].equals(arch)) sysNames.put(Long.parseLong(p[1]), p[2]);
+            }
+        } catch (Exception e) {
+            println("syscalls.txt not read: " + e);
+        }
+    }
+
+    String sysName(long n) {
+        String s = sysNames.get(n);
+        return s != null ? s : "syscall_" + n;
+    }
+
+    static boolean isSyscall(Instruction ins) {
+        String m = ins.getMnemonicString().toLowerCase(Locale.ROOT);
+        return m.equals("svc") || m.equals("swi") || m.equals("syscall") || m.equals("sc") || m.equals("trapa")
+                || (m.equals("int") && ins.toString().toLowerCase(Locale.ROOT).contains("0x80"));
+    }
+
+    // ---------------------------------------------------------------- following constants through p-code
+    /** Walks one function's p-code in address order, keeping the registers whose values are constants.
+     *  Branches are ignored, so a value is a best guess; every use of it is checked or marked as such. */
+    class Sim {
+        final Map<String, Long> state = new HashMap<>();
+        final List<Long> syscalls = new ArrayList<>();
+        int syscallsUnknown;
+        final List<long[]> calls = new ArrayList<>();     // {target, arg0, arg1, arg2} (Long.MIN_VALUE = unknown)
+        final Set<Long> pointers;                        // constants seen that point into initialized data
+        final boolean big = currentProgram.getLanguage().isBigEndian();
+
+        Sim(Set<Long> pointers) { this.pointers = pointers; }
+
+        String key(int space, long offset) { return space + ":" + offset; }
+
+        String regKey(String name) {
+            Register r = currentProgram.getRegister(name);
+            if (r == null) return null;
+            return key(r.getAddress().getAddressSpace().getSpaceID(), r.getAddress().getOffset());
+        }
+
+        long mask(long v, int size) { return size >= 8 ? v : v & ((1L << (8 * size)) - 1); }
+
+        Long mem(long offset, int size) {
+            if (size < 1 || size > 8) return null;
+            try {
+                Address a = toAddr(offset);
+                MemoryBlock b = currentProgram.getMemory().getBlock(a);
+                if (b == null || !b.isInitialized()) return null;
+                byte[] buf = new byte[size];
+                if (currentProgram.getMemory().getBytes(a, buf) != size) return null;
+                long v = 0;
+                for (int i = 0; i < size; i++) {
+                    int byteVal = buf[big ? i : size - 1 - i] & 0xff;
+                    v = (v << 8) | byteVal;
+                }
+                return v;
+            } catch (Exception e) {
+                return null;
+            }
+        }
+
+        Long get(Varnode v) {
+            if (v.isConstant()) return mask(v.getOffset(), v.getSize());
+            if (v.isAddress()) return mem(v.getOffset(), v.getSize());
+            Long x = state.get(key(v.getSpace(), v.getOffset()));
+            return x == null ? null : mask(x, v.getSize());
+        }
+
+        Long reg(String name) {
+            String k = name == null ? null : regKey(name);
+            return k == null ? null : state.get(k);
+        }
+
+        void run(Function f) {
+            InstructionIterator it = currentProgram.getListing().getInstructions(f.getBody(), true);
+            int steps = 0;
+            while (it.hasNext() && steps++ < 20000) {
+                Instruction ins = it.next();
+                if (isSyscall(ins)) {
+                    Long n = null;
+                    if (arch.equals("arm")) {                       // OABI: svc 0x900000 + number
+                        Object[] ops = ins.getOpObjects(0);
+                        if (ops.length > 0 && ops[0] instanceof Scalar) {
+                            long imm = ((Scalar) ops[0]).getUnsignedValue();
+                            if (imm >= 0x900000 && imm < 0x9fffff) n = imm - 0x900000;
+                        }
+                    }
+                    if (n == null && !sysReg.isEmpty()) n = reg(sysReg);
+                    if (n != null && n >= 0 && n < 100000) syscalls.add(n); else syscallsUnknown++;
+                }
+                for (PcodeOp op : ins.getPcode()) step(op);
+            }
+        }
+
+        void step(PcodeOp op) {
+            int oc = op.getOpcode();
+            if (oc == PcodeOp.CALL || oc == PcodeOp.CALLIND) {
+                if (oc == PcodeOp.CALL && argRegs.length == 3) {
+                    long[] c = {op.getInput(0).getOffset(), Long.MIN_VALUE, Long.MIN_VALUE, Long.MIN_VALUE};
+                    for (int i = 0; i < 3; i++) {
+                        Long a = reg(argRegs[i]);
+                        if (a != null) c[i + 1] = a;
+                    }
+                    calls.add(c);
+                }
+                Map<String, Long> keep = new HashMap<>();
+                for (Map.Entry<String, Long> e : state.entrySet())       // temporaries survive, registers do not
+                    if (!e.getKey().startsWith(regSpace() + ":")) keep.put(e.getKey(), e.getValue());
+                state.clear();
+                state.putAll(keep);
+                return;
+            }
+            Varnode out = op.getOutput();
+            if (out == null) return;
+            Varnode[] in = op.getInputs();
+            Long a = in.length > 0 ? get(in[0]) : null;
+            Long b = in.length > 1 ? get(in[1]) : null;
+            Long val = null;
+            switch (oc) {
+                case PcodeOp.COPY: val = a; break;
+                case PcodeOp.LOAD: val = b == null ? null : mem(b, out.getSize()); break;
+                case PcodeOp.INT_ZEXT: val = a; break;
+                case PcodeOp.INT_SEXT:
+                    if (a != null) {
+                        int bits = in[0].getSize() * 8;
+                        val = bits < 64 && ((a >> (bits - 1)) & 1) == 1 ? a - (1L << bits) : a;
+                    }
+                    break;
+                case PcodeOp.INT_NEGATE: val = a == null ? null : ~a; break;
+                case PcodeOp.INT_2COMP: val = a == null ? null : -a; break;
+                default:
+                    if (a == null || b == null) break;
+                    switch (oc) {
+                        case PcodeOp.INT_ADD: val = a + b; break;
+                        case PcodeOp.INT_SUB: val = a - b; break;
+                        case PcodeOp.INT_AND: val = a & b; break;
+                        case PcodeOp.INT_OR: val = a | b; break;
+                        case PcodeOp.INT_XOR: val = a ^ b; break;
+                        case PcodeOp.INT_MULT: val = a * b; break;
+                        case PcodeOp.INT_LEFT: val = b < 64 ? a << b : 0L; break;
+                        case PcodeOp.INT_RIGHT: val = b < 64 ? a >>> b : 0L; break;
+                        case PcodeOp.SUBPIECE: val = b < 8 ? a >>> (8 * b) : 0L; break;
+                        case PcodeOp.PIECE: val = (a << (8 * in[1].getSize())) | b; break;
+                        default: break;
+                    }
+            }
+            String k = key(out.getSpace(), out.getOffset());
+            if (val == null) {
+                state.remove(k);
+                return;
+            }
+            val = mask(val, out.getSize());
+            state.put(k, val);
+            if (pointers != null && pointers.size() < 4096 && val > 0x100 && isData(val)) pointers.add(val);
+        }
+
+        int regSpaceId = Integer.MIN_VALUE;
+
+        int regSpace() {
+            if (regSpaceId == Integer.MIN_VALUE) {
+                Register sp = currentProgram.getCompilerSpec().getStackPointer();
+                regSpaceId = sp == null ? -1 : sp.getAddress().getAddressSpace().getSpaceID();
+            }
+            return regSpaceId;
+        }
+    }
+
+    boolean isData(long offset) {
+        try {
+            Address a = toAddr(offset);
+            MemoryBlock b = currentProgram.getMemory().getBlock(a);
+            // Without section headers, read-only data shares the executable segment: accept it when no code is there.
+            return b != null && b.isInitialized() && (!b.isExecute() || currentProgram.getListing().getInstructionAt(a) == null);
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    byte[] bytes(long offset, int n) {
+        try {
+            Address a = toAddr(offset);
+            MemoryBlock b = currentProgram.getMemory().getBlock(a);
+            if (b == null || !b.isInitialized()) return null;
+            byte[] buf = new byte[n];
+            return currentProgram.getMemory().getBytes(a, buf) == n ? buf : null;
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    static String hex(byte[] b) {
+        StringBuilder sb = new StringBuilder();
+        for (byte x : b) sb.append(String.format("%02x", x & 0xff));
+        return sb.toString();
+    }
+
+    // ---------------------------------------------------------------- the string table
+    /** Mirai keeps its strings encrypted and registers each with a helper: add_entry(id, buffer, length), called
+     *  once per string from table_init. Find the function that calls one helper most often with a small id, a
+     *  buffer in the file's data and a sane length, and export those buffers and nearby key material. */
+    Map<String, Object> findStringTable(Collection<Function> functions) {
+        if (argRegs.length != 3) return null;
+        List<Object[]> candidates = new ArrayList<>();   // {function, target, count}
+        for (Function f : functions) {
+            if (f.isThunk() || f.isExternal() || monitor.isCancelled()) continue;
+            Map<Long, Integer> counts = new HashMap<>();
+            InstructionIterator it = currentProgram.getListing().getInstructions(f.getBody(), true);
+            int steps = 0;
+            while (it.hasNext() && steps++ < 20000) {
+                for (PcodeOp op : it.next().getPcode())
+                    if (op.getOpcode() == PcodeOp.CALL) counts.merge(op.getInput(0).getOffset(), 1, Integer::sum);
+            }
+            for (Map.Entry<Long, Integer> e : counts.entrySet())
+                if (e.getValue() >= TABLE_MIN_CALLS) candidates.add(new Object[]{f, e.getKey(), e.getValue()});
+        }
+        candidates.sort((x, y) -> Integer.compare((Integer) y[2], (Integer) x[2]));
+        Map<String, Object> best = null;
+        int bestCount = 0;
+        for (int i = 0; i < Math.min(candidates.size(), 6); i++) {
+            Function f = (Function) candidates.get(i)[0];
+            long target = (Long) candidates.get(i)[1];
+            Set<Long> pointers = new LinkedHashSet<>();
+            Sim sim = new Sim(pointers);
+            sim.run(f);
+            List<Map<String, Object>> entries = new ArrayList<>();
+            Set<Long> buffers = new HashSet<>();
+            for (long[] c : sim.calls) {
+                if (c[0] != target || entries.size() >= MAX_TABLE_ENTRIES) continue;
+                long id = c[1], buf = c[2], len = c[3];
+                if (id == Long.MIN_VALUE || buf == Long.MIN_VALUE || len == Long.MIN_VALUE) continue;
+                if (id < 0 || id > 0xffff || len < 1 || len > MAX_ENTRY_LEN || !isData(buf)) continue;
+                byte[] enc = bytes(buf, (int) len);
+                if (enc == null) continue;
+                Map<String, Object> m = new LinkedHashMap<>();
+                m.put("id", id);
+                m.put("address", toAddr(buf).toString());
+                m.put("len", len);
+                m.put("hex", hex(enc));
+                entries.add(m);
+                buffers.add(buf);
+            }
+            if (entries.size() < TABLE_MIN_CALLS || entries.size() <= bestCount) continue;
+            // Key material: every other constant address the function touched, 16 bytes each (a seed, a key
+            // array, or the 4-byte key of classic Mirai at its start).
+            List<Map<String, Object>> seeds = new ArrayList<>();
+            for (Long p : pointers) {
+                if (seeds.size() >= MAX_SEEDS) break;
+                if (buffers.contains(p)) continue;
+                byte[] s = bytes(p, 16);
+                if (s == null) continue;
+                Map<String, Object> m = new LinkedHashMap<>();
+                m.put("address", toAddr(p).toString());
+                m.put("hex", hex(s));
+                seeds.add(m);
+            }
+            best = new LinkedHashMap<>();
+            best.put("init_offset", f.getEntryPoint().getOffset());
+            best.put("init", f.getEntryPoint().toString());
+            best.put("init_name", f.getName());
+            best.put("adder", toAddr(target).toString());
+            best.put("entries", entries);
+            best.put("key_candidates", seeds);
+            bestCount = entries.size();
+        }
+        return best;
+    }
+
+    // ---------------------------------------------------------------- a small JSON writer, so the script needs nothing beyond Ghidra
     static String json(Object o) {
         StringBuilder sb = new StringBuilder();
         write(sb, o);

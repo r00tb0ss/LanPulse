@@ -70,6 +70,7 @@ def clean_report(raw) -> dict:
         raise ValueError("report is not a JSON object")
     prog = raw.get("program") if isinstance(raw.get("program"), dict) else {}
     program = {
+        "big_endian": bool(prog.get("big_endian")),
         "format": _text(prog.get("format"), 80), "language": _text(prog.get("language"), 80),
         "compiler": _text(prog.get("compiler"), 40), "image_base": _text(prog.get("image_base"), 40),
         "entry_points": [_text(x, 40) for x in _list(prog.get("entry_points"))[:20]],
@@ -78,7 +79,9 @@ def clean_report(raw) -> dict:
     }
     functions = [{"name": _text(f.get("name"), 120), "address": _text(f.get("address"), 40), "size": _int(f.get("size")),
                   "score": _int(f.get("score")), "why": [_text(w, 200) for w in _list(f.get("why"))[:6]],
-                  "callers": _int(f.get("callers")), "syscalls": _int(f.get("syscalls"))}
+                  "callers": _int(f.get("callers")), "syscalls": _int(f.get("syscalls")),
+                  "syscall_numbers": [_int(n) for n in _list(f.get("syscall_numbers"))[:20]],
+                  "wrapper_for": _text(f.get("wrapper_for"), 40)}
                  for f in _list(raw.get("functions"))[:CAPS["functions"]] if isinstance(f, dict)]
     strings = [{"address": _text(s.get("address"), 40), "value": _text(s.get("value"), 300),
                 "used_by": [_text(u, 120) for u in _list(s.get("used_by"))[:8]]}
@@ -87,18 +90,176 @@ def clean_report(raw) -> dict:
                    "why": [_text(w, 200) for w in _list(d.get("why"))[:6]], "truncated": bool(d.get("truncated")),
                    "c": _text(d.get("c"), 8000)}
                   for d in _list(raw.get("decompiled"))[:CAPS["decompiled"]] if isinstance(d, dict)]
+    kc = raw.get("kernel_calls") if isinstance(raw.get("kernel_calls"), dict) else {}
+    kernel_calls = {_text(k, 40): _int(v) for k, v in list(kc.items())[:120]}
     return {"schema": _int(raw.get("schema")), "ghidra_version": _text(raw.get("ghidra_version"), 40), "program": program,
-            "function_count": _int(raw.get("function_count")),
+            "function_count": _int(raw.get("function_count")), "syscall_table": _text(raw.get("syscall_table"), 20),
+            "kernel_calls": kernel_calls, "wrappers_named": _int(raw.get("wrappers_named")),
+            "string_table": _clean_table(raw.get("string_table")),
             "imports": [_text(i, 120) for i in _list(raw.get("imports"))[:CAPS["imports"]]],
             "functions": functions, "strings": strings, "decompiled": decompiled}
 
 
+_HEX = re.compile(r"^(?:[0-9a-f]{2})*$")
+
+
+def _clean_table(t) -> dict | None:
+    """The encrypted string table the report script found, if any: entries as raw bytes in hex, plus key material."""
+    if not isinstance(t, dict):
+        return None
+    entries = []
+    for e in _list(t.get("entries"))[:256]:
+        h = str(e.get("hex") or "").lower() if isinstance(e, dict) else ""
+        if _HEX.match(h) and 2 <= len(h) <= 4096:
+            entries.append({"id": _int(e.get("id")), "address": _text(e.get("address"), 40), "hex": h})
+    keys = []
+    for k in _list(t.get("key_candidates"))[:64]:
+        h = str(k.get("hex") or "").lower() if isinstance(k, dict) else ""
+        if _HEX.match(h) and len(h) == 32:
+            keys.append({"address": _text(k.get("address"), 40), "hex": h})
+    if not entries:
+        return None
+    return {"init": _text(t.get("init"), 40), "init_name": _text(t.get("init_name"), 120), "adder": _text(t.get("adder"), 40),
+            "entries": entries, "key_candidates": keys}
+
+
+# ---- Mirai string tables. Mirai stores its strings (C2 domain, ports, shell commands, process names to kill)
+# encrypted, and decrypts them at run time. Two schemes are known here:
+#   xor:   classic Mirai XORs every byte with the four bytes of a 32-bit key, which is one XOR byte in effect.
+#   arm5:  the variant decrypted by hand from the cozykoala.st sample (2026-12): an RC4-like generator keyed from
+#          16 seed bytes, ported from MiraiTableDecrypt.py. The seed is found among the table builder's constants.
+ARM5_LCG_SEED = 0xE0A4CBD6
+ARM5_LFSR_POLY = 0x00D800A4
+_TABLE_WORDS = (b"/proc/", b"watchdog", b"busybox", b"shell", b"enable", b"/dev/", b"/bin/", b"/tmp/",
+                b"system", b"ncorrect", b"assword", b"ogin", b".", b"/")
+
+
+def arm5_build_key(seed16: bytes) -> list[int]:
+    w = [int.from_bytes(seed16[4 * k:4 * k + 4], "little") for k in range(4)]
+    s = [(0x0D - 0x59 * k) & 0xFF for k in range(256)]
+    j = 0
+    for i in range(256):
+        b = s[i]
+        j = (j + b + (w[i & 3] >> (i & 31))) & 0xFF
+        s[i] = s[j]
+        s[j] = b
+    lcg = ARM5_LCG_SEED
+    for rnd in range(5):
+        k = rnd
+        for p in range(256):
+            b = s[p]
+            lcg = (lcg * 0x41C64E6D + 0x3039) & 0xFFFFFFFF
+            v = b ^ lcg ^ w[k & 3]
+            b3 = v & 0xFF
+            s[p] = b3
+            j = (j + (((lcg * b) & 0xFFFFFFFF) >> 24) + (v & 0xFF)) & 0xFF
+            s[p] = s[j]
+            s[j] = b3
+            k += 1
+    return s
+
+
+def arm5_decrypt(key: list[int], data: bytes) -> bytes:
+    s = list(key)
+    i = j = u11 = 0
+    lfsr = 1
+    out = bytearray()
+    for c in data:
+        i = (i + 1) & 0xFF
+        b = s[i]
+        j = (j + b) & 0xFF
+        t = (i + j) & 0xFF
+        u11 = (u11 + s[t]) & 0xFF
+        v5 = (j + u11) & 0xFF
+        s[i] = s[j]
+        s[j] = b
+        top = lfsr >> 31
+        lfsr = ((lfsr << 1) | top) & 0xFFFFFFFF
+        if top:
+            lfsr ^= ARM5_LFSR_POLY
+        v = (s[(s[t] + s[v5]) & 0xFF] ^ lfsr) & 0xFF
+        out.append(c ^ (((((v >> 5) | (v << 3)) & 0xFF) ^ ((v >> 4) & 0xFF))))
+    return bytes(out)
+
+
+def _readable(b: bytes) -> bool:
+    body = b.rstrip(b"\0")
+    if len(body) < 2:
+        return False
+    good = sum(1 for c in body if 32 <= c < 127 or c in (9, 10, 13) or c == 0)
+    return good / len(body) >= 0.9 and sum(1 for c in body if c == 0) <= len(body) // 4
+
+
+def _show(b: bytes) -> str:
+    return "".join(chr(c) if 32 <= c < 127 else "\\0" if c == 0 else "\\x%02x" % c for c in b)
+
+
+def _score(plain: list[bytes]) -> float:
+    texts = [p for p in plain if len(p) > 4] or plain
+    readable = sum(1 for p in texts if _readable(p))
+    words = sum(1 for p in texts for w in _TABLE_WORDS if w in p.lower())
+    return readable / len(texts) + min(words, 50) / 1000
+
+
+_TABLE_DOMAIN = re.compile(r"\b(?:[a-z0-9][a-z0-9-]{0,62}\.)+[a-z]{2,24}\b", re.I)
+_NOT_TLD = {"sh", "so", "txt", "log", "pid", "conf", "bin", "exe", "elf", "tmp", "lock", "out", "arm", "mips", "x86",
+            "arm5", "arm6", "arm7", "mpsl", "ppc", "sh4", "spc", "m68k", "dbg", "py", "pl", "js", "html", "php"}
+
+
+def decrypt_table(table: dict | None) -> dict | None:
+    """Tries the known schemes on an exported string table. Reports the one under which most strings read as text,
+    only when that is most of them; otherwise says the scheme is unknown."""
+    if not table or not table.get("entries"):
+        return None
+    enc = [bytes.fromhex(e["hex"]) for e in table["entries"]]
+    trials = [("xor", f"single-byte XOR 0x{k:02x}" + (" (classic Mirai)" if k == 0x22 else ""), None, k) for k in range(256)]
+    trials += [("arm5", f"seeded generator, seed at {c['address']}", c, None) for c in table.get("key_candidates", [])]
+    best, best_score, best_plain = None, -1.0, None
+    for method, label, cand, k in trials:
+        if method == "xor":
+            plain = [bytes(c ^ k for c in e) for e in enc]
+        else:
+            key = arm5_build_key(bytes.fromhex(cand["hex"]))
+            plain = [arm5_decrypt(key, e) for e in enc]
+        sc = _score(plain)
+        if sc > best_score:
+            best, best_score, best_plain = (method, label), sc, plain
+    base = {"init": table.get("init"), "init_name": table.get("init_name"), "adder": table.get("adder"),
+            "total": len(enc), "tried": len(trials)}
+    if best_score < 0.6:
+        return {**base, "decrypted": False,
+                "note": "A Mirai-style string table was found, but none of the known schemes turned it into text."}
+    entries, text = [], []
+    for e, p in zip(table["entries"], best_plain):
+        row = {"id": e["id"], "address": e["address"], "len": len(p), "text": _show(p)[:600]}
+        if len(p) == 2:
+            row["as_port"] = int.from_bytes(p, "big")
+        if len(p) == 4:
+            row["as_ipv4"] = ".".join(str(c) for c in p)
+        entries.append(row)
+        if _readable(p):
+            text.append(p.rstrip(b"\0").replace(b"\0", b" ").decode("latin-1"))
+    blob = "\n".join(text)
+    domains = sorted({m.group().lower() for m in _TABLE_DOMAIN.finditer(blob)
+                      if m.group().rsplit(".", 1)[-1].lower() not in _NOT_TLD and not re.fullmatch(r"[\d.]+", m.group())})
+    return {**base, "decrypted": True, "method": best[0], "key": best[1],
+            "readable": sum(1 for p in best_plain if _readable(p)), "entries": entries, "domains": domains[:40]}
+
+
 def report_iocs(report: dict) -> dict:
     """Indicators in the strings Ghidra found, through the same finder the rest of the sample view uses."""
-    from honeyanalysis import find_iocs           # late import: honeyanalysis imports this module
+    from honeyanalysis import defang, find_iocs   # late import: honeyanalysis imports this module
     text = "\n".join(s["value"] for s in report.get("strings", []))
+    table = report.get("mirai_table") or {}
+    if table.get("decrypted"):
+        text += "\n" + "\n".join(e["text"].replace("\\0", " ") for e in table.get("entries", []))
     found = find_iocs(text)
-    return {k: found.get(k, []) for k in ("urls", "ips", "domains")}
+    out = {k: found.get(k, []) for k in ("urls", "ips", "domains")}
+    known = {d["value"] for d in out["domains"]} | {re.sub(r"^\w+://([^/:]+).*", r"\1", u["value"]) for u in out["urls"]}
+    for d in table.get("domains", []) if table.get("decrypted") else []:
+        if d not in known:
+            out["domains"].append({"value": d, "defanged": defang(d), "source": "decrypted string table"})
+    return out
 
 
 class Ghidra:
@@ -216,6 +377,8 @@ class Ghidra:
                 "function_count": rep.get("function_count"), "imports": rep.get("imports", [])[:80],
                 "suspicious_functions": [f for f in rep.get("functions", []) if f.get("score")][:25],
                 "strings_used_by_code": [s for s in rep.get("strings", []) if s.get("used_by")][:150],
+                "kernel_calls": rep.get("kernel_calls", {}),
+                "decrypted_string_table": {k: v for k, v in (rep.get("mirai_table") or {}).items() if k != "tried"} or None,
                 "decompiled": rep.get("decompiled", [])[:4], "iocs": r.get("iocs", {})}
 
     # ---- queue
@@ -307,6 +470,11 @@ class Ghidra:
             if path.is_symlink() or path.stat().st_size > MAX_REPORT:
                 raise ValueError("the report is missing or too large")
             report = clean_report(json.loads(path.read_text(encoding="utf-8", errors="replace")))
+            try:
+                report["mirai_table"] = decrypt_table(report.get("string_table"))
+            except Exception:
+                log.warning("string table decryption failed", exc_info=True)
+                report["mirai_table"] = None
             return {"status": "done", "report": report, "iocs": report_iocs(report),
                     "seconds": round(time.time() - self.started, 1)}
         return {"status": "failed", "error": "Ghidra did not finish in time."}

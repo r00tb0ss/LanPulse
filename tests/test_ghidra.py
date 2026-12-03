@@ -105,13 +105,85 @@ class CleanReport(unittest.TestCase):
 
     def test_bad_field_types_do_not_crash(self):
         out = ghidralook.clean_report({"program": "x", "functions": [None, {"score": "lots"}], "strings": {}})
-        self.assertEqual(out["functions"], [{"name": "", "address": "", "size": 0, "score": 0, "why": [], "callers": 0, "syscalls": 0}])
+        self.assertEqual(out["functions"], [{"name": "", "address": "", "size": 0, "score": 0, "why": [], "callers": 0, "syscalls": 0,
+                                             "syscall_numbers": [], "wrapper_for": ""}])
         self.assertEqual(out["strings"], [])
 
     def test_iocs_come_from_strings(self):
         iocs = ghidralook.report_iocs(ghidralook.clean_report(REPORT))
         self.assertEqual([u["value"] for u in iocs["urls"]], ["http://203.0.113.9/bins/arm5"])
         self.assertIn("8.8.4.4", [i["value"] for i in iocs["ips"]])
+
+
+MIRAI_STRINGS = [b"cnc.example-bot.st\0", b"\x00\x17", b"/proc/\0", b"/exe\0", b"/dev/watchdog\0", b"/bin/busybox ECCHI\0",
+                 b"shell\0", b"enable\0", b"system\0", b"ncorrect\0", b"/proc/net/tcp\0", b"assword\0"]
+
+
+def table_of(plain, encrypt, keys=()):
+    return {"init": "00012088", "init_name": "FUN_00012088", "adder": "00012028",
+            "entries": [{"id": i + 1, "address": f"{0x1af88 + 16 * i:08x}", "hex": encrypt(p).hex()} for i, p in enumerate(plain)],
+            "key_candidates": list(keys)}
+
+
+class StringTable(unittest.TestCase):
+    def test_classic_mirai_xor(self):
+        out = ghidralook.decrypt_table(table_of(MIRAI_STRINGS, lambda p: bytes(c ^ 0x22 for c in p),
+                                                [{"address": "0001b524", "hex": "00" * 16}]))
+        self.assertTrue(out["decrypted"])
+        self.assertEqual(out["method"], "xor")
+        self.assertIn("0x22", out["key"])
+        self.assertEqual(out["entries"][0]["text"], "cnc.example-bot.st\\0")
+        self.assertEqual(out["entries"][1]["as_port"], 23)
+        self.assertEqual(out["domains"], ["cnc.example-bot.st"])
+
+    def test_arm5_scheme_finds_its_seed_among_decoys(self):
+        seed = bytes(range(7, 23))
+        key = ghidralook.arm5_build_key(seed)
+        decoys = [{"address": f"0001b{n:03x}", "hex": bytes((n * 37 + i) & 0xFF for i in range(16)).hex()} for n in range(10)]
+        out = ghidralook.decrypt_table(table_of(MIRAI_STRINGS, lambda p: ghidralook.arm5_decrypt(key, p),
+                                                decoys + [{"address": "0001b524", "hex": seed.hex()}]))
+        self.assertTrue(out["decrypted"], out)
+        self.assertEqual(out["method"], "arm5")
+        self.assertIn("0001b524", out["key"])
+        self.assertIn("cnc.example-bot.st", out["domains"])
+
+    def test_unknown_scheme_is_not_dressed_up(self):
+        import random
+        rnd = random.Random(5)
+        noise = [bytes(rnd.randrange(256) for _ in range(len(p))) for p in MIRAI_STRINGS]
+        out = ghidralook.decrypt_table(table_of(noise, lambda p: p))
+        self.assertFalse(out["decrypted"])
+        self.assertNotIn("entries", out)
+
+    def test_file_names_are_not_domains(self):
+        plain = [b"dvrHelper.arm7\0", b"/tmp/.x.sh\0", b"bot.example.st\0"] + MIRAI_STRINGS[2:]
+        out = ghidralook.decrypt_table(table_of(plain, lambda p: bytes(c ^ 0x22 for c in p)))
+        self.assertEqual(out["domains"], ["bot.example.st"])
+
+    def test_cleaning_drops_bad_entries(self):
+        t = ghidralook._clean_table({"entries": [{"id": 1, "hex": "zz"}, {"id": 2, "hex": "414243"}, "x"],
+                                     "key_candidates": [{"hex": "00"}, {"address": "1", "hex": "ab" * 16}]})
+        self.assertEqual([e["id"] for e in t["entries"]], [2])
+        self.assertEqual(len(t["key_candidates"]), 1)
+        self.assertIsNone(ghidralook._clean_table({"entries": []}))
+
+    def test_table_domains_become_iocs(self):
+        rep = ghidralook.clean_report(REPORT)
+        rep["mirai_table"] = ghidralook.decrypt_table(table_of(MIRAI_STRINGS, lambda p: bytes(c ^ 0x22 for c in p)))
+        doms = ghidralook.report_iocs(rep)["domains"]
+        self.assertIn("cnc.example-bot.st", [d["value"] for d in doms])
+        self.assertEqual([d for d in doms if d["value"] == "cnc.example-bot.st"][0]["source"], "decrypted string table")
+
+    def test_syscall_table_file(self):
+        rows = [ln.split() for ln in (ROOT / "tools" / "ghidra" / "syscalls.txt").read_text().splitlines()
+                if ln and not ln.startswith("#")]
+        table = {(a, int(n)): name for a, n, name in rows}
+        self.assertEqual(len(table), len(rows))                      # no number listed twice for one table
+        self.assertEqual(table[("arm", 283)], "connect")
+        self.assertEqual(table[("mips", 4183)], "socket")
+        self.assertEqual(table[("x86_64", 42)], "connect")
+        self.assertEqual(table[("aarch64", 203)], "connect")
+        self.assertEqual(table[("i386", 102)], "socketcall")
 
 
 class Queue(unittest.TestCase):
