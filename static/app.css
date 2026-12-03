@@ -2462,3 +2462,6 @@ body[data-theme="light"] .res.allowed,body[data-theme="light"] .res.logged,body[
 #potView #potMalDetail .sx-top .btn{flex:none}
 .sx-deep-row .tagchip{align-self:flex-start}
 #potMalDetail .sx-card textarea{width:100%;display:block;margin-bottom:8px}
+.sx-pill.dim{opacity:.7}
+.sx-badges{background:none;border:0;padding:0;margin-top:2px;cursor:pointer;font:inherit;text-align:left}
+.sx-badges:hover .sx-pill{border-color:var(--accent2)}

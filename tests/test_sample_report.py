@@ -144,6 +144,17 @@ class Frontend(unittest.TestCase):
         self.assertNotIn("data-sha=", view)
         self.assertIn("/api/ghidra/list", js)
 
+    def test_captured_files_rows_show_ghidra_and_ai_status(self):
+        js = (ROOT / "static" / "malwareview.js").read_text()
+        badges = js.split("function potAnalysisBadges", 1)[1].split("\nfunction ", 1)[0]
+        self.assertIn("data-deep-sha=", badges)          # opens Deep analysis, not the file report
+        self.assertIn("Ghidra ✓", badges)
+        self.assertIn("AI ✓", badges)
+        self.assertIn("data-sample-analysis", js)
+        app = (ROOT / "app.py").read_text()
+        route = app.split('@app.get("/api/honeypot/samples")', 1)[1].split("@app.", 1)[0]
+        self.assertIn("nm.ghidra.listing()", route)
+
 
 if __name__ == "__main__":
     unittest.main()

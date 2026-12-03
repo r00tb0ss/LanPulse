@@ -70,7 +70,7 @@ import snmpdisc
 from backup_ui import BACKUP_DIR, backup_archive_path, delete_backup_archive, list_backup_archives, prune_backups
 from runtime_telemetry import RuntimeTelemetry
 
-VERSION = "1.39.48"
+VERSION = "1.39.49"
 
 from concurrent.futures import ThreadPoolExecutor as _Pool
 ALERT_POOL = _Pool(max_workers=4, thread_name_prefix="lanpulse-alert")   # alerts can be raised from any thread, so they don't depend on the event loop
@@ -2765,7 +2765,16 @@ def build_app(nm: LanPulse) -> FastAPI:
 
     @app.get("/api/honeypot/samples")
     async def honeypot_samples(limit: int = 100):
-        return await asyncio.to_thread(nm.honeyan.samples, max(1, min(limit, 2000)))
+        def build():
+            out = nm.honeyan.samples(max(1, min(limit, 2000)))
+            # Ghidra and AI analyst status for each row, so Captured files shows what has been analyzed.
+            deep = {r["sha256"]: r for r in nm.ghidra.listing()} if getattr(nm, "ghidra", None) else {}
+            for row in out.get("samples", []):
+                d = deep.get(row["sha256"])
+                row["ghidra"] = d["status"] if d else ("none" if row.get("kind") in ("elf", "pe") else "")
+                row["ai"] = bool(d and d.get("ai"))
+            return out
+        return await asyncio.to_thread(build)
 
     @app.get("/api/honeypot/yara/status")
     async def honeypot_yara_status():
