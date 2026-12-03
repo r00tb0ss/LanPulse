@@ -70,7 +70,7 @@ import snmpdisc
 from backup_ui import BACKUP_DIR, backup_archive_path, delete_backup_archive, list_backup_archives, prune_backups
 from runtime_telemetry import RuntimeTelemetry
 
-VERSION = "1.39.37"
+VERSION = "1.39.38"
 
 from concurrent.futures import ThreadPoolExecutor as _Pool
 ALERT_POOL = _Pool(max_workers=4, thread_name_prefix="lanpulse-alert")   # alerts can be raised from any thread, so they don't depend on the event loop
@@ -1306,6 +1306,8 @@ def build_app(nm: LanPulse) -> FastAPI:
         tasks.append(asyncio.create_task(nm.honeypot.run()))
         tasks.append(asyncio.create_task(topology_loop()))
         tasks.append(asyncio.create_task(nm.openvas.run()))
+        # Precompute the per-session evidence behind Campaigns and C2 so the Honeypot tab opens quickly
+        threading.Thread(target=nm.honeyan.warm_intel, daemon=True, name="honeypot-evidence").start()
         if nm.args.demo:
             tasks.append(asyncio.create_task(nm.flows.demo_loop()))
         yield
