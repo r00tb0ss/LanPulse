@@ -78,7 +78,7 @@ def _decompress(fmt: str, data: bytes, limit: int) -> tuple[bytes, bool, str, in
     A stream that does not reach its format's end marker is rejected as incomplete;
     partial bytes are never passed to malware analysis as though they were complete.
     """
-    magic = {"gzip": b"\\x1f\\x8b", "bzip2": b"BZh", "xz": b"\\xfd7zXZ\\x00"}[fmt]
+    magic = {"gzip": b"\x1f\x8b", "bzip2": b"BZh", "xz": b"\xfd7zXZ\x00"}[fmt]
     out = bytearray()
     pending = data
     used = 0
@@ -87,7 +87,7 @@ def _decompress(fmt: str, data: bytes, limit: int) -> tuple[bytes, bool, str, in
             if not pending.startswith(magic):
                 # Gzip permits zero padding after its final member. Other trailing
                 # bytes are not another stream and must not be silently discarded.
-                if fmt == "gzip" and not pending.strip(b"\\x00"):
+                if fmt == "gzip" and not pending.strip(b"\x00"):
                     used += len(pending)
                     break
                 return bytes(out), False, "has trailing data that is not another compressed stream", used
