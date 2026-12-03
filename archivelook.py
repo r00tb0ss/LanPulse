@@ -102,11 +102,11 @@ def _decompress(fmt: str, data: bytes, limit: int) -> tuple[bytes, bool, str, in
                 part = d.decompress(pending, max_length=limit + 1 - len(out))
             out.extend(part)
             if len(out) > limit:
-                consumed = len(pending) - len(getattr(d, "unused_data", b""))
+                consumed = len(pending) - len(getattr(d, "unused_data", b"")) - len(getattr(d, "unconsumed_tail", b""))
                 used += max(0, consumed)
                 return bytes(out[:limit]), True, "", used
             if not d.eof:
-                consumed = len(pending) - len(getattr(d, "unused_data", b""))
+                consumed = len(pending) - len(getattr(d, "unused_data", b"")) - len(getattr(d, "unconsumed_tail", b""))
                 used += max(0, consumed)
                 return bytes(out), False, "is incomplete (truncated compressed stream)", used
             unused = d.unused_data
