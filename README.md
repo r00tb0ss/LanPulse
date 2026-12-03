@@ -42,7 +42,7 @@ Licensed under **GPL-2.0-or-later**. Runs on Ubuntu, Debian or a 64-bit Raspberr
 - **Honeypot investigation intelligence**: grouped credential analytics, captured-file hash intelligence (SHA-256, SHA-1 and MD5), static malware analysis, SSH HASSH client-fingerprint summaries, related-session navigation, score-band filters and sorting for captured sessions and samples, and compact recent-results lists with in-panel View all expansion. HASSH groups SSH client handshakes; it is not proof of a unique identity.
 - **Dedicated YARA scanner and persistent results**: the Honeypot > YARA view reports engine health, loaded rule files, detection-rule count and captured-file scan results. Each sample exposes scan status, rules scanned, match count and scan time; expandable details show matching rule names and descriptions when present. Scan status, match count, timestamp and active ruleset fingerprint are persisted. Results are reused while the ruleset is unchanged and refreshed when it changes.
 - **Automated YARA malware matching**: installs YARA with LanPulse, provisions the curated YARA Forge Core rules, verifies and validates each package before activation, checks for updates weekly, preserves your custom rules separately and keeps the last working package if an update fails. Captured files are scanned as bytes and never executed; a match is an investigation lead, not proof of malware. No YARA match does not prove a sample is safe.
-- **Optional Ghidra deep analysis** (off by default): install Ghidra from **Settings > Ghidra** and LanPulse can run its headless analyzer on captured Linux and Windows programs, one at a time or automatically for each new capture. The sample view gains a Deep analysis section with the processor, function count, functions worth a look (scored on the network and process calls, direct kernel calls, telling strings and XOR decoding they contain), decompiled C for the most suspicious ones, the text the code uses, and indicators found in it. Direct kernel calls in static binaries are named (full tables for ARM, AArch64, MIPS, x86, x86-64, PowerPC, SPARC and RISC-V). UPX-packed files are unpacked first, stripped Go programs get their function names back from the Go runtime's own table (even when a bot has altered its header to hide it), and standard-library code (Go, Rust, C++ runtime) is left out of the flagged list so the author's code stands out. Windows API calls typical of droppers and injectors are flagged too. A Mirai-style encrypted string table is found and decrypted when it uses a known scheme (classic Mirai XOR, or the seeded generator of the 2026 arm5 variant), so C2 domains hidden there show up as indicators. The AI malware analyst sees the same report, and its **Investigate step by step** mode lets the model browse Ghidra's results itself with read-only tools (functions, callers, strings, raw bytes, and LanPulse's fixed XOR, RC4, base64 and Mirai decryptors), with every step shown; it never runs the sample or code the model writes, and it stops after 14 steps or 15 minutes. Ghidra only reads the file; each run is a sandboxed systemd service with no network, no root powers, a 3 GB memory cap and a 20-minute limit, and the download is checked against a pinned SHA-256. Needs about 4 GB of memory, so it is not offered on small boards.
+- **Optional Ghidra deep analysis** (off by default): install Ghidra from **Settings > Ghidra** and LanPulse can run its headless analyzer on captured Linux and Windows programs, one at a time or automatically for each new capture. Results live in **Honeypot > Artifacts > Deep analysis**, with Ghidra and AI analyst tabs and a printable per-file report: the processor, function count, functions worth a look (scored on the network and process calls, direct kernel calls, telling strings and XOR decoding they contain), decompiled C for the most suspicious ones, the text the code uses, and indicators found in it. Direct kernel calls in static binaries are named (full tables for ARM, AArch64, MIPS, x86, x86-64, PowerPC, SPARC and RISC-V). UPX-packed files are unpacked first, stripped Go programs get their function names back from the Go runtime's own table (even when a bot has altered its header to hide it), and standard-library code (Go, Rust, C++ runtime) is left out of the flagged list so the author's code stands out. Windows API calls typical of droppers and injectors are flagged too. A Mirai-style encrypted string table is found and decrypted when it uses a known scheme (classic Mirai XOR, or the seeded generator of the 2026 arm5 variant), so C2 domains hidden there show up as indicators. The AI malware analyst sees the same report, and its **Investigate step by step** mode lets the model browse Ghidra's results itself with read-only tools (functions, callers, strings, raw bytes, and LanPulse's fixed XOR, RC4, base64 and Mirai decryptors), with every step shown; it never runs the sample or code the model writes, and it stops after 14 steps or 15 minutes. Ghidra only reads the file; each run is a sandboxed systemd service with no network, no root powers, a 3 GB memory cap and a 20-minute limit, and the download is checked against a pinned SHA-256. Needs about 4 GB of memory, so it is not offered on small boards.
 - **AI Attack Intelligence**: adds a separate behavioral assessment to detailed honeypot sessions, distinguishing automation signals from AI-related text indicators, with a score, confidence and evidence. AI-related text is not treated as proof that an attacker used AI; it does not change the existing danger score or automatically block anyone. Requires command/session telemetry such as Cowrie.
 - **Shell-script and archive analysis**: obfuscated shell scripts (and typed honeypot commands) are rewritten by reading alone, undoing joined variables, per-processor loops, base64, hex, escapes, reversed or ROT13 text, `${IFS}` and quoted command names, and LanPulse lists what each script downloads and the program names it fetches for each processor. Captured zip, tar, gzip, bzip2 and xz archives are unpacked in memory (zip-bomb safe: 200 files, 64 MB, three levels and 15 seconds at most) and every file inside is analysed and kept as its own sample, so it gets YARA and Ghidra too. Nothing is ever run or written to disk.
 - **Honeypot intelligence workspace**: the Honeypot tab is organized into Overview, Activity, Sessions, Attackers, Campaigns, Artifacts and Sensors. Attacker profiles summarize each source IP with its full session history, campaign correlation links sources that share observable evidence (a captured file, an SSH client fingerprint, an SSH key or a file-transfer host), session timelines are reconstructed from the recorded evidence, and captured shell scripts get static behavior findings with the source lines behind them. All of it describes observed evidence, not who is behind an address.
@@ -282,6 +282,11 @@ python3 -m venv venv && ./venv/bin/pip install -r requirements.txt
 ./venv/bin/python app.py --demo --port 8080 --data-dir ./demo-data
 ```
 
+Demo mode fills every view with made-up sample data, including captured files: a Mirai-style ARM bot with a finished
+Ghidra analysis and step-by-step AI investigation, an obfuscated dropper script and an uploaded archive. Nothing in it is
+real malware, and every name and address in it is a reserved documentation value. The screenshots in this README come
+from demo mode.
+
 ## How it works
 
 - **Presence**: ARP sweep with Scapy (finds devices that block ping).
@@ -459,6 +464,8 @@ the disk, so member names such as `../../etc/cron.d/x` can't land anywhere. Arch
 stops at 200 files, 20 MB per file, 64 MB in total, three levels and 15 seconds, and decompression bombs are flagged.
 Password-protected members are listed, not opened.
 
+![A captured dropper script rewritten, with each hiding trick undone and the builds it downloads for each processor](docs/images/dropper_script.png)
+
 ### Ghidra deep analysis (optional)
 
 YARA and static analysis tell you what a captured file looks like. [Ghidra](https://ghidra-sre.org/), the NSA's open-source
@@ -476,6 +483,8 @@ one to see its **Ghidra** and **AI analyst** tabs. A file's own report under **C
 **Indicators** and **File** tabs and links to its deep analysis at the bottom. Every file has a **Report** button that opens
 a printable analysis report (PDF too, when the server can make one) with the static triage, indicators, Ghidra results,
 the AI investigation and the decompiled code; it is also in the Reports menu while the file is open.
+
+![Honeypot > Artifacts > Deep analysis: the list of analyzed programs and a Mirai bot's Ghidra tab](docs/images/deep_analysis.png)
 
 **What the report shows.** Each program's **Ghidra** tab shows:
 
@@ -496,23 +505,31 @@ the AI investigation and the decompiled code; it is also in the Reports menu whi
   CreateRemoteThread, URLDownloadToFile, registry and service persistence);
 - the text the code uses, imported functions and the indicators found in them.
 
+![Functions worth a look with Ghidra's decompiled C, and the decrypted Mirai string table with its C2 domains](docs/images/ghidra_report.png)
+
 **Investigate step by step.** Next to **Analyze with AI** in a program's **AI analyst** tab, this button lets your configured AI model
 work through the Ghidra results itself. It can list and open functions (callers, callees, strings, kernel calls and
 decompiled C), search strings, read raw bytes at an address, and try LanPulse's fixed decryptors (XOR, single-byte XOR
 search, RC4, base64 and the Mirai arm5 scheme). Every step shows what the model wanted to learn, the tool it picked and
 what came back, and the run ends with a report: what the program does, the evidence, indicators, confidence
 and defensive actions. The investigator reads a decrypted Mirai string table first when there is one, labels each function
-by what it does (`FUN_00008218 (C2 connect loop)`), keeps high confidence for what it read directly,. The tools are read-only and fixed: the model only chooses which one to run and with what checked
+by what it does (`FUN_00008218 (C2 connect loop)`), keeps high confidence for what it read directly, and gives a
+port only when it sees one used as a port. The report is shown formatted, with the steps folded underneath, and finished
+investigations are saved with the Ghidra report, so they survive restarts and updates. The tools are read-only and fixed: the model only chooses which one to run and with what checked
 arguments, and **it never runs the sample or any code the model writes**. A run stops after 14 steps, 15 minutes or about
 120,000 tokens, and you can stop it any time. It uses the AI provider and API key you set up for the analyst; hosted
 providers need the same cloud-evidence consent as the other AI features, and honeypot sessions and captured credentials
 are not sent in this mode.
+
+![The AI analyst tab: an Investigate step by step report with its six tool steps folded underneath](docs/images/ai_investigation.png)
 
 **Safety.** Ghidra only reads the file; nothing is executed or emulated. The web process never runs Ghidra itself. Each
 analysis is a sandboxed systemd service with no network, no root powers, a read-only system, only its own job folder
 visible, a 3 GB memory cap and a 20-minute limit. Values in the report come from an attacker's file, so they are capped
 and stripped of control characters before they are stored or shown. After upgrading to a newer LanPulse, press
 **Analyze again** on a sample to get the newest report.
+
+![A file's printable analysis report](docs/images/sample_report.png)
 
 ![Honeypot](docs/images/honeypot.png)
 
