@@ -72,25 +72,35 @@ def _clean_name(name: str) -> str:
     return name[:200] or "(no name)"
 
 
-def _decompress(fmt: str, data: bytes, limit: int) -> tuple[bytes, bool, str, int]:
+def _decompress(fmt: str, data: bytes, limit: int) -> tuple[bytes, bool, str, int, str]:
     """Decompress complete, concatenated streams up to limit bytes.
+    Returns (bytes, cut_short, error, packed bytes used, warning).
 
-    A stream that does not reach its format's end marker is rejected as incomplete;
-    partial bytes are never passed to malware analysis as though they were complete.
+    A stream that stops before its format's end marker, is damaged partway, or is followed by bytes that are
+    not another stream still gives back what could be unpacked, with a warning, so the caller can analyse it
+    and mark it as partial. Captured downloads are often cut off; the beginning of a payload is still evidence.
+    error is set only when nothing at all could be unpacked.
     """
     magic = {"gzip": b"\x1f\x8b", "bzip2": b"BZh", "xz": b"\xfd7zXZ\x00"}[fmt]
     out = bytearray()
     pending = data
     used = 0
-    try:
-        while pending:
-            if not pending.startswith(magic):
-                # Gzip permits zero padding after its final member. Other trailing
-                # bytes are not another stream and must not be silently discarded.
-                if fmt == "gzip" and not pending.strip(b"\x00"):
-                    used += len(pending)
-                    break
-                return bytes(out), False, "has trailing data that is not another compressed stream", used
+
+    def partial(why: str):
+        if out:
+            return bytes(out), False, "", used, why
+        return b"", False, why, used, ""
+
+    while pending:
+        if not pending.startswith(magic):
+            # Gzip permits zero padding after its final member. Other trailing bytes are not another stream:
+            # keep what was unpacked and say the rest was left alone.
+            if fmt == "gzip" and not pending.strip(b"\x00"):
+                used += len(pending)
+                break
+            return bytes(out), False, "", used, \
+                f"has {len(pending):,} bytes of trailing data after the compressed data; those were not unpacked"
+        try:
             if fmt == "gzip":
                 d = zlib.decompressobj(16 + zlib.MAX_WBITS)
                 part = d.decompress(pending, limit + 1 - len(out))
@@ -100,21 +110,21 @@ def _decompress(fmt: str, data: bytes, limit: int) -> tuple[bytes, bool, str, in
             else:
                 d = lzma.LZMADecompressor()
                 part = d.decompress(pending, max_length=limit + 1 - len(out))
-            out.extend(part)
-            if len(out) > limit:
-                consumed = len(pending) - len(getattr(d, "unused_data", b"")) - len(getattr(d, "unconsumed_tail", b""))
-                used += max(0, consumed)
-                return bytes(out[:limit]), True, "", used
-            if not d.eof:
-                consumed = len(pending) - len(getattr(d, "unused_data", b"")) - len(getattr(d, "unconsumed_tail", b""))
-                used += max(0, consumed)
-                return bytes(out), False, "is incomplete (truncated compressed stream)", used
-            unused = d.unused_data
-            used += len(pending) - len(unused)
-            pending = unused
-        return bytes(out), False, "", used
-    except (zlib.error, OSError, EOFError, lzma.LZMAError, ValueError) as e:
-        return b"", False, f"could not be decompressed ({str(e)[:80]})", used
+        except (zlib.error, OSError, EOFError, lzma.LZMAError, ValueError) as e:
+            return partial(f"could not be decompressed past byte {used:,} ({str(e)[:80]})" if out
+                           else f"could not be decompressed ({str(e)[:80]})")
+        out.extend(part)
+        consumed = len(pending) - len(getattr(d, "unused_data", b"")) - len(getattr(d, "unconsumed_tail", b""))
+        if len(out) > limit:
+            used += max(0, consumed)
+            return bytes(out[:limit]), True, "", used, ""
+        if not d.eof:
+            used += max(0, consumed)
+            return partial("is incomplete (the compressed data stops early)")
+        unused = d.unused_data
+        used += len(pending) - len(unused)
+        pending = unused
+    return bytes(out), False, "", used, ""
 
 
 def _gzip_name(data: bytes) -> str:
@@ -154,18 +164,20 @@ def unpack(data: bytes) -> dict:
         return {"format": "", "members": [], "files": [], "total": 0, "ratio": 0, "bomb": False,
                 "notes": ["Not an archive LanPulse can open."]}
 
-    def member(path: str, blob: bytes, packed: int, truncated: bool, depth: int, note: str = ""):
+    def member(path: str, blob: bytes, packed: int, truncated: bool, depth: int, note: str = "",
+               partial: bool = False):
         if b.members >= MAX_MEMBERS:
             b.stop(f"Only the first {MAX_MEMBERS} files were listed.")
             return
         b.members += 1
         inner = kind(blob)
         row = {"path": path, "size": len(blob), "packed": packed, "sha256": hashlib.sha256(blob).hexdigest(),
-               "truncated": truncated, "note": note, "depth": depth, "container": inner}
+               "truncated": truncated or partial, "partial": partial, "note": note, "depth": depth,
+               "container": inner}
         members.append(row)
         if truncated:
             row["note"] = (note + " " if note else "") + "Cut short at the size limit, so only the beginning was analysed."
-        if inner and not truncated:
+        if inner and not truncated and not partial:
             if depth >= MAX_DEPTH:
                 row["note"] = (row["note"] + " " if row["note"] else "") + \
                     f"Another archive, nested deeper than {MAX_DEPTH} levels; not opened."
@@ -181,10 +193,13 @@ def unpack(data: bytes) -> dict:
         f = kind(blob)
         if f in ("gzip", "bzip2", "xz"):
             limit = min(MAX_MEMBER, b.left)
-            out, cut, err, used = _decompress(f, blob, limit)
+            out, cut, err, used, warn = _decompress(f, blob, limit)
             if err:
                 b.notes.append(f"{where or 'The file'} {err}.")
                 return
+            if warn:
+                b.notes.append(f"{where or 'The file'} {warn}. The {len(out):,} bytes that could be unpacked "
+                               "were analysed as a partial file.")
             b.left -= len(out)
             if cut:
                 b.bomb = b.bomb or len(out) > MAX_RATIO * max(1, used)
@@ -194,10 +209,11 @@ def unpack(data: bytes) -> dict:
             name = _gzip_name(blob) if f == "gzip" else ""
             inner_path = (where + "/" if where else "") + (name or {"gzip": "(gunzipped)", "bzip2": "(bunzipped)",
                                                                    "xz": "(unxz)"}[f])
-            if kind(out) == "tar" and not cut:
+            if kind(out) == "tar" and not cut and not warn:
                 walk(out, where, depth)                    # .tar.gz: list the tar's own files, not the tar itself
             else:
-                member(_clean_name(inner_path), out, len(blob), cut, depth)
+                member(_clean_name(inner_path), out, len(blob), cut, depth,
+                       note="Partial: only what could be unpacked was analysed." if warn else "", partial=bool(warn))
         elif f == "tar":
             try:
                 tf = tarfile.open(fileobj=io.BytesIO(blob), mode="r:")
