@@ -32,6 +32,8 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
+import archivelook
+import scriptlook
 import staticlook
 import yaralook
 
@@ -326,7 +328,7 @@ def analyze_commands(cmds: list[str]) -> dict:
 # Campaigns and C2 both need the same per-session evidence (behavior tags and indicators pulled from the
 # typed commands). Running ~30 regexes over every command of 20,000 sessions took close to a minute, so the
 # result is kept per session in the session_intel table and reused until the commands or these rules change.
-INTEL_VERSION = hashlib.sha1(("session-intel-1\n" + "\n".join(p for *_, p in CMD_RULES)).encode()).hexdigest()[:12]
+INTEL_VERSION = hashlib.sha1(("session-intel-2\n" + "\n".join(p for *_, p in CMD_RULES)).encode()).hexdigest()[:12]
 
 
 def session_intel(commands) -> dict:
@@ -351,7 +353,27 @@ def session_intel(commands) -> dict:
         picked = {f: v for f, v in picked.items() if v}
         if picked:
             c2.append([text[:240], picked])
+    joined_text = "\n".join(str(c) for c in commands[:MAX_CMDS])
+    if _MAYBE_OBFUSCATED.search(joined_text):               # indicators that only appear once the commands are rewritten
+        d = scriptlook.deobfuscate(joined_text[:scriptlook.MAX_INPUT])
+        if d["changed"]:
+            seen = {json.dumps(x[1], sort_keys=True) for x in c2}
+            for line in d["text"].split("\n")[:MAX_CMDS]:
+                found = find_iocs(line[:MAX_CMD_LEN])
+                picked = {f: [x["value"] if isinstance(x, dict) else x for x in found.get(f, []) or []]
+                          for f in ("urls", "ips", "domains", "irc_servers")}
+                picked = {f: v for f, v in picked.items() if v}
+                if picked and json.dumps(picked, sort_keys=True) not in seen and len(c2) < MAX_CMDS:
+                    seen.add(json.dumps(picked, sort_keys=True))
+                    c2.append([("[deobfuscated] " + line)[:240], picked])
+                    for f, k in (("ips", "ips"), ("domains", "domains")):
+                        for v in picked.get(f, []):
+                            if v not in iocs[k]:
+                                iocs[k].append(v)
     return {"behavior": behavior, "iocs": {k: v for k, v in iocs.items() if v}, "c2": c2}
+
+
+_MAYBE_OBFUSCATED = re.compile(r"\$\{?[A-Za-z_]|base64|\\x[0-9a-fA-F]|\$'|\brev\b|\bxxd\b|\bfor\s+\w+\s+in\b|\w['\"]{1,2}\w")
 
 
 def _loads_list(raw):
@@ -581,8 +603,69 @@ def malwarebazaar_lookup(sha256: str, api_key: str, timeout: int = 8) -> dict:
             "message": f"MalwareBazaar query status: {qstatus or 'unknown'}."}
 
 
-def analyze_sample(data: bytes) -> dict:
-    """Static look at one captured file. Never runs it."""
+MAX_CHILD_FILES = 60          # files unpacked from one archive (or decoded from one script) that are kept as samples
+DEOB_TEXT_KEPT = 30_000       # characters of a rewritten script stored with its analysis
+ARCHIVE_EVIDENCE_MEMBERS = 10 # files inside an archive whose full analysis is given to the AI analyst
+
+
+def _merge_iocs(into: dict, other: dict, limit: int = 80):
+    """Add one IOC dict to another (same shape as find_iocs), keeping each list unique and bounded."""
+    for k, v in (other or {}).items():
+        if not isinstance(v, list):
+            continue
+        have = into.setdefault(k, [])
+        keys = {json.dumps(x, sort_keys=True) for x in have}
+        for x in v:
+            key = json.dumps(x, sort_keys=True)
+            if key not in keys and len(have) < limit:
+                keys.add(key)
+                have.append(x)
+    return into
+
+
+def deobfuscation_view(text: str) -> dict:
+    """A shell script (or typed commands) rewritten the way the shell reads it, with what was undone and what it
+    downloads. Text processing only; see scriptlook."""
+    d = scriptlook.deobfuscate(text)
+    view = {k: d[k] for k in ("changed", "passes", "techniques", "downloads", "arch_binaries")}
+    view["text"] = inert_text(d["text"][:DEOB_TEXT_KEPT].encode("utf-8", "replace")) if d["changed"] else ""
+    view["truncated"] = d["changed"] and len(d["text"]) > DEOB_TEXT_KEPT
+    view["_full"] = d["text"]
+    return view
+
+
+def _archive_summary(data: bytes, children: list | None) -> tuple[dict, list]:
+    """Unpack an archive in memory and analyse every file in it. Returns (summary, [(path, bytes, analysis)])."""
+    u = archivelook.unpack(data)
+    analysed = []
+    by_sha = {}
+    for path, blob in u["files"]:
+        if not blob:
+            continue
+        a = by_sha.get(hashlib.sha256(blob).hexdigest())
+        if a is None:
+            a = analyze_sample(blob, nested=True)
+            by_sha[a["sha256"]] = a
+        analysed.append((path, blob, a))
+    rows = []
+    for m in u["members"]:
+        a = by_sha.get(m["sha256"]) if m["size"] else None
+        rows.append({**m, "kind": a["kind"] if a else ("archive" if m["container"] else ""),
+                     "type": a["type"] if a else (m["container"] + " archive" if m["container"] else ""),
+                     "score": a["score"] if a else 0, "families": a["families"] if a else [],
+                     "tags": a["tags"] if a else [], "arch": a.get("arch", "") if a else ""})
+    if children is not None:
+        children.extend(analysed[:MAX_CHILD_FILES])
+    summary = {"format": u["format"], "total": u["total"], "ratio": u["ratio"], "bomb": u["bomb"],
+               "notes": u["notes"], "members": rows, "file_count": len(u["files"])}
+    return summary, analysed
+
+
+def analyze_sample(data: bytes, nested: bool = False, children: list | None = None) -> dict:
+    """Static look at one captured file. Never runs it. An archive is unpacked in memory and each file in it analysed
+    (not when nested, which is how its members are analysed); a shell script is also deobfuscated. When children is
+    a list, files found inside (archive members, programs decoded from a script) are appended to it as
+    (path, bytes, analysis) so the caller can keep them as samples of their own."""
     h = hashes(data)
     ident = identify(data)
     ent = entropy(data)
@@ -600,13 +683,37 @@ def analyze_sample(data: bytes) -> dict:
     for lab, rx in _FAMILY:
         if rx.search(blob):
             families.append(lab)
-    script_tags, script_analysis = {}, {}
+    script_tags, script_analysis, deob, archive, archive_files = {}, {}, None, None, []
     if ident["kind"] in ("script", "text", "web"):
         text = data[:200_000].decode("latin-1", "replace")
-        lines = [ln for ln in text.splitlines() if ln.strip() and not ln.strip().startswith("#")][:MAX_CMDS]
+        deob = deobfuscation_view(data[:scriptlook.MAX_INPUT].decode("latin-1", "replace"))
+        plain = deob.pop("_full")
+        readable = plain if deob["changed"] else text
+        lines = [ln for ln in readable.splitlines() if ln.strip() and not ln.strip().startswith("#")][:MAX_CMDS]
         ca = analyze_commands(lines)
         script_tags = {"tags": ca["tags"], "score": ca["score"]}
         script_analysis = analyze_script(data)
+        if deob["changed"]:
+            # What the rewritten script does, beside what the original lines show. Line numbers of findings that only
+            # appear after rewriting refer to the rewritten text.
+            after = analyze_script(plain[:200_000].encode("latin-1", "replace"))
+            known = {b["id"] for b in script_analysis["behaviors"]}
+            for b in after["behaviors"]:
+                if b["id"] not in known:
+                    script_analysis["behaviors"].append({**b, "deobfuscated": True})
+            script_analysis["behavior_score"] = min(100, script_analysis["behavior_score"] + sum(
+                {"high": 25, "medium": 15, "low": 5}.get(b["confidence"], 0) for b in after["behaviors"] if b["id"] not in known))
+            _merge_iocs(script_analysis["iocs"], after["iocs"])
+        script_analysis["iocs"]["payload_names"] = [f"{b['name']} ({b['arch']})" for b in deob["arch_binaries"]][:40]
+        if not deob["changed"] and not deob["downloads"] and not deob["arch_binaries"]:
+            deob = None
+        if children is not None:                            # programs and archives hidden in the script as base64 or \x
+            for hidden in staticlook.decode_blobs(data[:400_000].decode("latin-1", "replace")):
+                if hidden["data"][:4] == b"\x7fELF" or hidden["data"][:2] == b"MZ" or archivelook.kind(hidden["data"]):
+                    children.append((f"decoded from line {hidden['line']} ({hidden['how']})", hidden["data"],
+                                     analyze_sample(hidden["data"], nested=not archivelook.kind(hidden["data"]))))
+    elif ident["kind"] == "archive" and not nested:
+        archive, archive_files = _archive_summary(data, children)
     tags = list(script_tags.get("tags", []))
     if "Cryptocurrency miner" in families and script_analysis:
         if not any(x["id"] == "miner-execution" for x in script_analysis.get("behaviors", [])):
@@ -629,16 +736,70 @@ def analyze_sample(data: bytes) -> dict:
                          "confidence": "heuristic", "source": "text inside the file",
                          "explanation": "Text in the file resembles a known family. A hint, not a verdict."})
         score = min(100, score + 25)
-    if ent >= 7.2:
+    if deob and deob["techniques"]:
+        evidence.append({"label": "Obfuscated script", "points": min(10, 100 - min(score, 100)), "confidence": "heuristic",
+                         "source": "script deobfuscation",
+                         "explanation": "Hides its commands with " + ", ".join(t["how"] for t in deob["techniques"][:4])
+                                        + ". LanPulse rewrote it by reading alone (T1027)."})
+        score = min(100, score + 10)
+    if deob and len({b["arch"] for b in deob["arch_binaries"]}) >= 3:
+        arches = sorted({b["arch"] for b in deob["arch_binaries"]})
+        notes.append(f"Fetches or names builds for {len(arches)} processor types ({', '.join(arches[:8])}), "
+                     "the way IoT botnet loaders pick the build that runs on the device.")
+        evidence.append({"label": "Multi-architecture loader", "points": min(15, 100 - min(score, 100)),
+                         "confidence": "heuristic", "source": "script deobfuscation",
+                         "explanation": "Names programs built for several processors, typical of IoT botnet droppers."})
+        score = min(100, score + 15)
+    if archive:
+        for path, _blob, a in archive_files:
+            for fam in a["families"]:
+                if fam not in families:
+                    families.append(fam)
+            for t in a["tags"]:
+                if t not in tags:
+                    tags.append(t)
+        worst = max(archive_files, key=lambda x: x[2]["score"], default=None)
+        if worst and worst[2]["score"] > score:
+            evidence.append({"label": "Contains " + worst[2]["type"], "points": worst[2]["score"] - score,
+                             "confidence": "heuristic", "source": "archive contents",
+                             "explanation": f"The highest-scoring file inside is {worst[0]} ({worst[2]['score']})."})
+            score = worst[2]["score"]
+        if archive["bomb"]:
+            evidence.append({"label": "Decompression bomb", "points": min(20, 100 - min(score, 100)),
+                             "confidence": "heuristic", "source": "archive structure",
+                             "explanation": f"Expands about {archive['ratio']} times its own size; built to exhaust "
+                                            "the disk or memory of whatever unpacks it."})
+            score = min(100, score + 20)
+        notes.append(f"{archive['format']} archive with {len(archive['members'])} file"
+                     f"{'' if len(archive['members']) == 1 else 's'} inside, unpacked in memory and analysed one by one.")
+    if ent >= 7.2 and ident["kind"] != "archive":       # compressed data is always high-entropy
         evidence.append({"label": "High entropy", "points": min(10, 100 - min(score, 100)), "confidence": "heuristic",
                          "source": "byte statistics", "explanation": f"Entropy {ent}: possibly packed or encrypted."})
         score = min(100, score + 10)
-    return {**h, "size": len(data), "kind": ident["kind"], "type": ident["detail"], "arch": ident.get("arch", ""),
-            "entropy": ent, "families": families, "notes": notes, "tags": tags, "score": score,
-            "score_evidence": evidence,
-            "score_explanation": "Static triage indicators add up to this score (capped at 100). It is not a probability or a malware verdict.",
-            "iocs": script_analysis.get("iocs", find_iocs(blob)), "script_analysis": script_analysis,
-            "strings": strs[:150]}
+    if archive:
+        iocs = {}
+        for _path, _blob, a in archive_files:
+            _merge_iocs(iocs, a["iocs"])
+    else:
+        iocs = script_analysis.get("iocs", find_iocs(blob))
+    out = {**h, "size": len(data), "kind": ident["kind"], "type": ident["detail"], "arch": ident.get("arch", ""),
+           "entropy": ent, "families": families, "notes": notes, "tags": tags, "score": score,
+           "score_evidence": evidence,
+           "score_explanation": "Static triage indicators add up to this score (capped at 100). It is not a probability or a malware verdict.",
+           "iocs": iocs, "script_analysis": script_analysis,
+           "strings": [] if archive else strs[:150]}
+    if deob:
+        out["deobfuscation"] = deob
+    if archive:
+        out["archive"] = archive
+    return out
+
+
+def _session_deobfuscation(cmds: list[str]) -> dict | None:
+    """Typed commands rewritten the way the shell reads them, when that reveals anything."""
+    view = deobfuscation_view("\n".join(str(c) for c in cmds)[:scriptlook.MAX_INPUT])
+    view.pop("_full", None)
+    return view if view["changed"] and view["techniques"] else None
 
 
 def decoded_view(text: str) -> list[dict]:
@@ -1007,14 +1168,20 @@ class HoneyAnalysis:
             return {"available": False, "files": 0, "matches": [], "errors": [str(exc)[:160]],
                     "rules_fingerprint": "", "scanned_at": time.time(), "scan_status": "unavailable"}
 
-    def add_sample(self, data: bytes, meta: dict, quiet: bool = False) -> tuple[bool, str]:
+    def add_sample(self, data: bytes, meta: dict, quiet: bool = False, _analysis: dict | None = None,
+                   _parent: dict | None = None) -> tuple[bool, str]:
         if not data:
             return False, "empty"
         if len(data) > MAX_SAMPLE:
             return False, "too large"
         if not quiet and not self._allow("sample"):
             return False, "rate limited"
-        a = analyze_sample(data)
+        children: list = []
+        # Files inside an archive, and programs decoded from a script, become samples of their own (YARA, Ghidra,
+        # their own view). They are analysed here once; a child is never unpacked again, so nesting can't loop.
+        a = _analysis if _analysis is not None else analyze_sample(data, children=children)
+        if _parent:
+            a["from_archives"] = [_parent]
         # Persist static YARA results immediately so the dashboard and analyst share the same evidence.
         if len(data) <= YARA_INGEST_MAX:      # larger files are scanned the first time they are opened, so an upload is never held up
             a["yara"] = self._scan_yara(data)
@@ -1041,6 +1208,17 @@ class HoneyAnalysis:
         with self.lock:
             row = self.db.execute("SELECT seen, ips, urls, names, first_seen FROM samples WHERE sha256=?", (sha,)).fetchone()
             if row:
+                prev = self.db.execute("SELECT analysis FROM samples WHERE sha256=?", (sha,)).fetchone()
+                try:
+                    prev_from = json.loads(prev[0] or "{}").get("from_archives") or []
+                except (TypeError, ValueError, AttributeError):
+                    prev_from = []
+                merged = [p for p in prev_from if isinstance(p, dict)]
+                for p in a.get("from_archives") or []:
+                    if p not in merged:
+                        merged.append(p)
+                if merged:
+                    a["from_archives"] = merged[:20]
                 seen = row[0] + 1
                 ips = sorted(set(json.loads(row[1] or "[]")) | ({ip} if ip else set()))[:30]
                 urls = sorted(set(json.loads(row[2] or "[]")) | ({url} if url else set()))[:30]
@@ -1063,6 +1241,15 @@ class HoneyAnalysis:
             ghidra = getattr(self.nm, "ghidra", None)
             if ghidra is not None:
                 ghidra.maybe_auto(sha, a["kind"])
+        label = name or (url.rsplit("/", 1)[-1] if url else "") or sha[:12]
+        for path, blob, child in children[:MAX_CHILD_FILES]:
+            if child["sha256"] == sha:
+                continue                                    # an archive that contains itself
+            try:
+                self.add_sample(blob, {"ip": ip, "url": "", "name": f"{path[-80:]} (inside {label[:40]})"}, quiet=True,
+                                _analysis=child, _parent={"sha256": sha, "path": path[:200]})
+            except Exception:
+                log.warning("could not keep a file found inside a captured sample", exc_info=True)
         self._prune_files()
         return True, sha
 
@@ -1679,6 +1866,7 @@ class HoneyAnalysis:
                 "logins": logins_data, "commands": ca["commands"], "iocs": ca["iocs"],
                 "ai_attack_intelligence": intelligence, "timeline": timeline,
                 "decoded": decoded_view("\n".join(cmds)),
+                "deobfuscation": _session_deobfuscation(cmds),
                 "timeline_note": "Sequence is reconstructed from available session fields; exact cross-event ordering and per-command timestamps were not supplied.",
                 "files": files, "tags": json.loads(tags or "[]"), "score": score, "tag_info": TAG_INFO,
                 **{k: v for k, v in self.hp._geo(ip).items() if k in ("iso", "country", "city", "org", "asn")}}
@@ -1885,6 +2073,14 @@ class HoneyAnalysis:
         a["malwarebazaar"] = cached_mb or {"status": "not_configured"}
         ghidra = getattr(self.nm, "ghidra", None)
         a["ghidra"] = ghidra.evidence(sha) if ghidra is not None else None
+        if isinstance(a.get("archive"), dict):              # members kept as samples of their own can be opened
+            for m in a["archive"].get("members") or []:
+                m["in_store"] = bool(m.get("size")) and self.sample_exists(m.get("sha256"))
+        for p in a.get("from_archives") or []:
+            if isinstance(p, dict):
+                with self.lock:
+                    r2 = self.db.execute("SELECT type FROM samples WHERE sha256=?", (str(p.get("sha256") or ""),)).fetchone()
+                p["type"], p["in_store"] = (r2[0], True) if r2 else ("", False)
         urls = json.loads(urls or "[]")
         return {**a, "first_seen": first, "last_seen": last, "seen": seen, "ips": json.loads(ips or "[]"),
                 "urls": [{"value": u, "defanged": defang(u)} for u in urls], "names": json.loads(names or "[]"),
@@ -1923,8 +2119,29 @@ class HoneyAnalysis:
             ]
         except Exception:
             log.debug("sample campaign evidence unavailable", exc_info=True)
+        # An archive's evidence includes the files inside it (with their YARA and Ghidra results), and a file that
+        # came out of an archive or script carries what is known about where it came from.
+        members = []
+        archive = sample.get("archive") if isinstance(sample.get("archive"), dict) else {}
+        order = sorted((m for m in archive.get("members") or [] if m.get("in_store")),
+                       key=lambda m: (m.get("kind") not in ("elf", "pe"), -int(m.get("score") or 0)))
+        for m in order[:ARCHIVE_EVIDENCE_MEMBERS]:
+            child = self.sample(m["sha256"], scan_yara=False)
+            if child:
+                child = {k: v for k, v in child.items() if k not in ("strings", "sessions", "vt_link")}
+                members.append({"path": m.get("path"), **child})
+        parents = []
+        for p in sample.get("from_archives") or []:
+            if isinstance(p, dict) and p.get("in_store"):
+                parent = self.sample(str(p.get("sha256")), scan_yara=False) or {}
+                parents.append({"path": p.get("path"), "sha256": p.get("sha256"), "type": parent.get("type"),
+                                "names": parent.get("names"), "urls": parent.get("urls"),
+                                "deobfuscation": {k: v for k, v in (parent.get("deobfuscation") or {}).items()
+                                                  if k in ("techniques", "downloads", "arch_binaries")},
+                                "archive_notes": (parent.get("archive") or {}).get("notes")})
         return {"sample": sample, "session_records": sessions, "session_count": len(sessions),
-                "runtime_events": runtime, "related_campaigns": related_campaigns}
+                "runtime_events": runtime, "related_campaigns": related_campaigns,
+                "archive_members": members, "came_from": parents[:5]}
 
     def _closer_look(self, sha: str, kind, scan_yara: bool = True) -> dict:
         """Extra read-only detail worked out from the stored file each time it is opened, so it also covers files
@@ -1943,6 +2160,8 @@ class HoneyAnalysis:
                 analysis["yara"] = cached
             if isinstance(previous.get("malwarebazaar"), dict):
                 analysis["malwarebazaar"] = previous["malwarebazaar"]
+            if isinstance(previous.get("from_archives"), list):
+                analysis["from_archives"] = previous["from_archives"]
             if kind == "elf":
                 out["elf"] = staticlook.elf_details(data)
             elif kind in ("script", "text", "web"):

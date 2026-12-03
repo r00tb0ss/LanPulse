@@ -2369,3 +2369,9 @@ body[data-theme="light"] .res.allowed,body[data-theme="light"] .res.logged,body[
 
 .public-scan .ps-find{padding:3px 0;overflow-wrap:anywhere;word-break:break-word;min-width:0}
 .public-scan .ps-findings{max-width:100%;overflow-wrap:anywhere}
+/* small tables inside a sample view: what a script downloads, the files inside an archive */
+.pot-mini-wrap{overflow-x:auto;margin:6px 0 10px}
+.pot-mini{width:100%;border-collapse:collapse;font-size:12px}
+.pot-mini th{text-align:left;font-weight:600;color:var(--muted,#8b9bb6);padding:4px 8px;border-bottom:1px solid var(--line,#2a3858)}
+.pot-mini td{padding:5px 8px;border-bottom:1px solid var(--line,#2a3858);vertical-align:top}
+.pot-mini td.mono{font-family:var(--mono,monospace);font-size:11px}
