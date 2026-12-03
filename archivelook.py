@@ -73,22 +73,48 @@ def _clean_name(name: str) -> str:
 
 
 def _decompress(fmt: str, data: bytes, limit: int) -> tuple[bytes, bool, str, int]:
-    """One compressed stream, decompressed up to limit bytes. Returns (bytes, cut_short, error, packed bytes used)."""
-    used = len(data)
+    """Decompress complete, concatenated streams up to limit bytes.
+
+    A stream that does not reach its format's end marker is rejected as incomplete;
+    partial bytes are never passed to malware analysis as though they were complete.
+    """
+    magic = {"gzip": b"\\x1f\\x8b", "bzip2": b"BZh", "xz": b"\\xfd7zXZ\\x00"}[fmt]
+    out = bytearray()
+    pending = data
+    used = 0
     try:
-        if fmt == "gzip":
-            d = zlib.decompressobj(16 + zlib.MAX_WBITS)
-            out = d.decompress(data, limit + 1)
-            used = len(data) - len(d.unconsumed_tail)
-        elif fmt == "bzip2":
-            d = bz2.BZ2Decompressor()
-            out = d.decompress(data, max_length=limit + 1)
-        else:
-            d = lzma.LZMADecompressor()
-            out = d.decompress(data, max_length=limit + 1)
+        while pending:
+            if not pending.startswith(magic):
+                # Gzip permits zero padding after its final member. Other trailing
+                # bytes are not another stream and must not be silently discarded.
+                if fmt == "gzip" and not pending.strip(b"\\x00"):
+                    used += len(pending)
+                    break
+                return bytes(out), False, "has trailing data that is not another compressed stream", used
+            if fmt == "gzip":
+                d = zlib.decompressobj(16 + zlib.MAX_WBITS)
+                part = d.decompress(pending, limit + 1 - len(out))
+            elif fmt == "bzip2":
+                d = bz2.BZ2Decompressor()
+                part = d.decompress(pending, max_length=limit + 1 - len(out))
+            else:
+                d = lzma.LZMADecompressor()
+                part = d.decompress(pending, max_length=limit + 1 - len(out))
+            out.extend(part)
+            if len(out) > limit:
+                consumed = len(pending) - len(getattr(d, "unused_data", b""))
+                used += max(0, consumed)
+                return bytes(out[:limit]), True, "", used
+            if not d.eof:
+                consumed = len(pending) - len(getattr(d, "unused_data", b""))
+                used += max(0, consumed)
+                return bytes(out), False, "is incomplete (truncated compressed stream)", used
+            unused = d.unused_data
+            used += len(pending) - len(unused)
+            pending = unused
+        return bytes(out), False, "", used
     except (zlib.error, OSError, EOFError, lzma.LZMAError, ValueError) as e:
         return b"", False, f"could not be decompressed ({str(e)[:80]})", used
-    return out[:limit], len(out) > limit, "", used
 
 
 def _gzip_name(data: bytes) -> str:
