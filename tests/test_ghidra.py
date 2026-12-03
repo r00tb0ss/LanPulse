@@ -184,6 +184,16 @@ class StringTable(unittest.TestCase):
         self.assertEqual(table[("x86_64", 42)], "connect")
         self.assertEqual(table[("aarch64", 203)], "connect")
         self.assertEqual(table[("i386", 102)], "socketcall")
+        # numbers seen unnamed on a real MIPS bot (1.39.37)
+        for n, name in ((4015, "chmod"), (4024, "getuid"), (4106, "stat"), (4162, "sched_yield"), (4201, "pwrite64")):
+            self.assertEqual(table[("mips", n)], name)
+
+    def test_search_notes_are_kept_and_capped(self):
+        rep = ghidralook.clean_report(dict(REPORT, string_table_search={"supported": True, "candidates": 3,
+                                                                         "tried": ["FUN_1 calls 00401000 9x, 0 with readable arguments"] * 20}))
+        self.assertEqual(rep["string_table_search"]["candidates"], 3)
+        self.assertEqual(len(rep["string_table_search"]["tried"]), 6)
+        self.assertIsNone(rep["string_table"])
 
 
 class Queue(unittest.TestCase):

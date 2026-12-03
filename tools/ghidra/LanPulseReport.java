@@ -76,6 +76,7 @@ public class LanPulseReport extends GhidraScript {
     String sysReg = "";                         // register holding the call number
     String[] argRegs = new String[0];           // first three argument registers
     Map<Long, String> sysNames = new HashMap<>();
+    Map<String, Object> tableSearch = new LinkedHashMap<>();   // why a string table was or wasn't found
 
     @Override
     public void run() throws Exception {
@@ -310,6 +311,7 @@ public class LanPulseReport extends GhidraScript {
         report.put("strings", strings);
         report.put("decompiled", decompiled);
         report.put("string_table", table);
+        report.put("string_table_search", tableSearch);
         Files.write(new File(out).toPath(), json(report).getBytes(StandardCharsets.UTF_8));
         println("LanPulse report written: " + out);
     }
@@ -337,6 +339,13 @@ public class LanPulseReport extends GhidraScript {
         } catch (Exception e) {
             println("syscalls.txt not read: " + e);
         }
+    }
+
+    /** Numbers outside the architecture's range mean the walker picked up a value from another path. */
+    boolean validSyscall(long n) {
+        if (arch.equals("mips")) return n >= 4000 && n < 5000;          // o32 numbers start at 4000
+        if (arch.equals("arm")) return (n >= 0 && n < 1000) || (n >= 0xf0000 && n < 0xf0100);
+        return n >= 0 && n < 1000;
     }
 
     String sysName(long n) {
@@ -404,7 +413,19 @@ public class LanPulseReport extends GhidraScript {
             return k == null ? null : state.get(k);
         }
 
+        Long curCallRef;
+
         void run(Function f) {
+            // MIPS position-independent code reaches data through gp; Ghidra knows its value at each function.
+            Register gp = arch.equals("mips") ? currentProgram.getRegister("gp") : null;
+            if (gp != null) {
+                try {
+                    java.math.BigInteger v = currentProgram.getProgramContext().getValue(gp, f.getEntryPoint(), false);
+                    if (v != null) state.put(regKey("gp"), v.longValue());
+                } catch (Exception e) {
+                    // no known gp: PIC data addresses stay unresolved
+                }
+            }
             InstructionIterator it = currentProgram.getListing().getInstructions(f.getBody(), true);
             int steps = 0;
             while (it.hasNext() && steps++ < 20000) {
@@ -419,8 +440,9 @@ public class LanPulseReport extends GhidraScript {
                         }
                     }
                     if (n == null && !sysReg.isEmpty()) n = reg(sysReg);
-                    if (n != null && n >= 0 && n < 100000) syscalls.add(n); else syscallsUnknown++;
+                    if (n != null && validSyscall(n)) syscalls.add(n); else syscallsUnknown++;
                 }
+                curCallRef = callRef(ins);
                 for (PcodeOp op : ins.getPcode()) step(op);
             }
         }
@@ -428,8 +450,10 @@ public class LanPulseReport extends GhidraScript {
         void step(PcodeOp op) {
             int oc = op.getOpcode();
             if (oc == PcodeOp.CALL || oc == PcodeOp.CALLIND) {
-                if (oc == PcodeOp.CALL && argRegs.length == 3) {
-                    long[] c = {op.getInput(0).getOffset(), Long.MIN_VALUE, Long.MIN_VALUE, Long.MIN_VALUE};
+                Long target = oc == PcodeOp.CALL ? Long.valueOf(op.getInput(0).getOffset()) : get(op.getInput(0));
+                if (target == null) target = curCallRef;
+                if (target != null && argRegs.length == 3) {
+                    long[] c = {target, Long.MIN_VALUE, Long.MIN_VALUE, Long.MIN_VALUE};
                     for (int i = 0; i < 3; i++) {
                         Long a = reg(argRegs[i]);
                         if (a != null) c[i + 1] = a;
@@ -521,6 +545,13 @@ public class LanPulseReport extends GhidraScript {
         }
     }
 
+    /** The target Ghidra worked out for a call made through a register (from the GOT, for example). */
+    static Long callRef(Instruction ins) {
+        for (Reference r : ins.getReferencesFrom())
+            if (r.getReferenceType().isCall()) return r.getToAddress().getOffset();
+        return null;
+    }
+
     static String hex(byte[] b) {
         StringBuilder sb = new StringBuilder();
         for (byte x : b) sb.append(String.format("%02x", x & 0xff));
@@ -532,6 +563,7 @@ public class LanPulseReport extends GhidraScript {
      *  once per string from table_init. Find the function that calls one helper most often with a small id, a
      *  buffer in the file's data and a sane length, and export those buffers and nearby key material. */
     Map<String, Object> findStringTable(Collection<Function> functions) {
+        tableSearch.put("supported", argRegs.length == 3);
         if (argRegs.length != 3) return null;
         List<Object[]> candidates = new ArrayList<>();   // {function, target, count}
         for (Function f : functions) {
@@ -540,13 +572,22 @@ public class LanPulseReport extends GhidraScript {
             InstructionIterator it = currentProgram.getListing().getInstructions(f.getBody(), true);
             int steps = 0;
             while (it.hasNext() && steps++ < 20000) {
-                for (PcodeOp op : it.next().getPcode())
-                    if (op.getOpcode() == PcodeOp.CALL) counts.merge(op.getInput(0).getOffset(), 1, Integer::sum);
+                Instruction ins = it.next();
+                boolean direct = false;
+                for (PcodeOp op : ins.getPcode())
+                    if (op.getOpcode() == PcodeOp.CALL) { counts.merge(op.getInput(0).getOffset(), 1, Integer::sum); direct = true; }
+                if (!direct) {                                   // jalr t9 and other calls through a register
+                    Long t = callRef(ins);
+                    if (t != null) counts.merge(t, 1, Integer::sum);
+                }
             }
             for (Map.Entry<Long, Integer> e : counts.entrySet())
                 if (e.getValue() >= TABLE_MIN_CALLS) candidates.add(new Object[]{f, e.getKey(), e.getValue()});
         }
         candidates.sort((x, y) -> Integer.compare((Integer) y[2], (Integer) x[2]));
+        tableSearch.put("candidates", candidates.size());
+        List<String> tried = new ArrayList<>();
+        tableSearch.put("tried", tried);
         Map<String, Object> best = null;
         int bestCount = 0;
         for (int i = 0; i < Math.min(candidates.size(), 6); i++) {
@@ -572,6 +613,8 @@ public class LanPulseReport extends GhidraScript {
                 entries.add(m);
                 buffers.add(buf);
             }
+            if (tried.size() < 6)
+                tried.add(f.getName() + " calls " + toAddr(target) + " " + candidates.get(i)[2] + "x, " + entries.size() + " with readable arguments");
             if (entries.size() < TABLE_MIN_CALLS || entries.size() <= bestCount) continue;
             // Key material: every other constant address the function touched, 16 bytes each (a seed, a key
             // array, or the 4-byte key of classic Mirai at its start).

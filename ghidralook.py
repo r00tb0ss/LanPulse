@@ -95,12 +95,18 @@ def clean_report(raw) -> dict:
     return {"schema": _int(raw.get("schema")), "ghidra_version": _text(raw.get("ghidra_version"), 40), "program": program,
             "function_count": _int(raw.get("function_count")), "syscall_table": _text(raw.get("syscall_table"), 20),
             "kernel_calls": kernel_calls, "wrappers_named": _int(raw.get("wrappers_named")),
-            "string_table": _clean_table(raw.get("string_table")),
+            "string_table": _clean_table(raw.get("string_table")), "string_table_search": _clean_search(raw.get("string_table_search")),
             "imports": [_text(i, 120) for i in _list(raw.get("imports"))[:CAPS["imports"]]],
             "functions": functions, "strings": strings, "decompiled": decompiled}
 
 
 _HEX = re.compile(r"^(?:[0-9a-f]{2})*$")
+
+
+def _clean_search(t) -> dict:
+    t = t if isinstance(t, dict) else {}
+    return {"supported": bool(t.get("supported")), "candidates": _int(t.get("candidates")),
+            "tried": [_text(x, 200) for x in _list(t.get("tried"))[:6]]}
 
 
 def _clean_table(t) -> dict | None:
