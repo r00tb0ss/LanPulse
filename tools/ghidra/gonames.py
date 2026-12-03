@@ -7,10 +7,12 @@ Go binaries are usually stripped of symbols, but the runtime needs every functio
 reads it only for the Go versions it knows; this reader handles the table layouts of Go 1.2 to 1.26 itself.
 
 Usage: gonames.py <file>   prints "<hex address> <name>" lines, or nothing when the file is not a Go program.
+Lines starting with "# note:" explain what was found when it is worth telling the owner.
 Reads bytes only; every offset is bounds-checked because the file was written by an attacker.
 """
 from __future__ import annotations
 
+import re
 import struct
 import sys
 
@@ -24,10 +26,9 @@ class Bad(Exception):
 
 
 class Table:
-    def __init__(self, data: bytes, start: int, little: bool):
+    def __init__(self, data: bytes, start: int, little: bool, version: str = ""):
         self.d, self.s, self.e = data, start, "<" if little else ">"
-        magic = self.u32(0)
-        self.version = MAGICS.get(magic)
+        self.version = version or MAGICS.get(self.u32(0))
         if not self.version or data[start + 4:start + 6] != b"\0\0":
             raise Bad("not a pclntab")
         self.quantum, self.ptr = data[start + 6], data[start + 7]
@@ -97,6 +98,33 @@ class Table:
         return out
 
 
+def _plausible(funcs: list[tuple[int, str]]) -> bool:
+    return (len(funcs) >= 4 and any(n.startswith("runtime.") for _, n in funcs)
+            and sum(1 for _, n in funcs if "." in n) * 2 >= len(funcs))
+
+
+def find_damaged(data: bytes, limit: int = 20000) -> list[tuple[int, str]]:
+    """Some bots overwrite the table's magic number so that tools don't recognize it. The rest of the header is
+    still intact (the runtime needs it), so look for that shape and try each layout on it."""
+    tries = 0
+    for m in re.finditer(rb"\x00\x00[\x01\x02\x04][\x04\x08]", data):
+        start = m.start() - 4
+        if start < 0 or start % 4:
+            continue
+        tries += 1
+        if tries > limit:
+            break
+        for version in ("1.20", "1.16", "1.2"):
+            for little in (True, False):
+                try:
+                    funcs = Table(data, start, little, version).functions()
+                    if _plausible(funcs):
+                        return funcs
+                except Bad:
+                    pass
+    return []
+
+
 def find(data: bytes) -> list[tuple[int, str]]:
     """Every place that starts like a pclntab is tried; the first one that parses completely wins."""
     for magic in MAGICS:
@@ -108,7 +136,7 @@ def find(data: bytes) -> list[tuple[int, str]]:
                 tries += 1
                 try:
                     funcs = Table(data, pos, little).functions()
-                    if len(funcs) >= 4 and any(n.startswith("runtime.") for _, n in funcs):
+                    if _plausible(funcs):
                         return funcs
                 except Bad:
                     pass
@@ -122,8 +150,17 @@ def main(argv: list[str]) -> int:
         return 2
     with open(argv[1], "rb") as f:
         data = f.read(64 * 1024 * 1024)
-    for addr, name in find(data):
+    funcs = find(data)
+    if not funcs:
+        funcs = find_damaged(data)
+        if funcs:
+            print("# note: the Go function table's header had been altered (a trick to hide it from analysis tools); "
+                  "names were read from it anyway")
+    for addr, name in funcs:
         print(f"{addr:x} {name}")
+    if not funcs and (b"runtime.morestack" in data or b"Go buildinf:" in data or b"runtime.goexit" in data):
+        print("# note: this looks like a Go program, but its function table could not be read, so functions keep "
+              "Ghidra's FUN_ names")
     return 0
 
 

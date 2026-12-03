@@ -57,8 +57,10 @@ if python3 -I -c 'import sys; d=open(sys.argv[1],"rb").read(); sys.exit(0 if b"U
   fi
 fi
 # Go programs keep every function's name in their pclntab even when stripped: read them for the report script.
-timeout 120 python3 -I "$SCRIPTS/gonames.py" "$W/$SHA" > "$W/gonames.txt" 2>> "$W/run.log" || : > "$W/gonames.txt"
-[[ -s "$W/gonames.txt" ]] && echo "Go function names recovered: $(wc -l < "$W/gonames.txt")" >> "$W/run.log"
+timeout 120 python3 -I "$SCRIPTS/gonames.py" "$W/$SHA" > "$W/gonames.txt" 2>> "$W/run.log" \
+  || echo "# note: the Go name reader stopped with an error (see the log)" > "$W/gonames.txt"
+echo "Go function names recovered: $(grep -vc '^#' "$W/gonames.txt" || true)" >> "$W/run.log"
+grep '^# note:' "$W/gonames.txt" >> "$W/run.log" || true
 JAVA=$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1])).get("java",""))' "$INSTALL/lanpulse-installed.json")
 # Java takes the home folder from the user database (/root), not from $HOME, and /root is hidden and read-only here.
 # Point Ghidra's settings, cache and Java's user.home at this run's private folder instead.

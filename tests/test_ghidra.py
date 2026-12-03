@@ -267,6 +267,39 @@ class GoNames(unittest.TestCase):
         no_runtime = _pclntab("1.20", ["a.a", "b.b", "c.c", "d.d"])        # parses, but isn't a Go runtime
         self.assertEqual(gonames.find(no_runtime), [])
 
+    def test_a_damaged_header_is_still_read(self):
+        table = bytearray(_pclntab("1.20", GO_NAMES))
+        table[0:4] = b"\0\0\0\0"                                      # magic wiped, as some bots do
+        blob = b"\x7fELF" + bytes(300) + bytes(table)
+        self.assertEqual(gonames.find(blob), [])
+        self.assertEqual([n for _, n in gonames.find_damaged(blob)], GO_NAMES)
+        with tempfile.TemporaryDirectory() as d:
+            p = pathlib.Path(d) / "bot"
+            p.write_bytes(blob)
+            out = io.StringIO()
+            with mock.patch("sys.stdout", out):
+                gonames.main(["gonames.py", str(p)])
+            lines = out.getvalue().splitlines()
+            self.assertTrue(lines[0].startswith("# note: the Go function table's header had been altered"))
+            self.assertIn("401020 main.attack", lines)
+
+    def test_a_go_program_without_a_readable_table_says_so(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = pathlib.Path(d) / "bot"
+            p.write_bytes(b"\x7fELF" + bytes(64) + b"runtime.morestack\0runtime.goexit\0")
+            out = io.StringIO()
+            with mock.patch("sys.stdout", out):
+                gonames.main(["gonames.py", str(p)])
+            self.assertTrue(out.getvalue().startswith("# note: this looks like a Go program"))
+            p.write_bytes(ELF)
+            out = io.StringIO()
+            with mock.patch("sys.stdout", out):
+                gonames.main(["gonames.py", str(p)])
+            self.assertEqual(out.getvalue(), "")
+        rep = ghidralook.clean_report(dict(REPORT, go_notes=["n" * 500] * 9))
+        self.assertEqual(len(rep["go_notes"]), 4)
+        self.assertLessEqual(len(rep["go_notes"][0]), 300)
+
     def test_command_line(self):
         with tempfile.TemporaryDirectory() as d:
             p = pathlib.Path(d) / "bot"
