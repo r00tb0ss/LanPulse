@@ -436,6 +436,29 @@ reputation separately from local YARA matches and observed honeypot behavior. A 
 of health. The shared key remains masked in settings. All provider credentials now live in one place: **Settings > API Keys**. This includes the separate **AbuseIPDB** reputation key, the shared **abuse.ch** key, the optional NVD key, cloud AI provider keys and the UniFi API key. Existing saved credentials are migrated automatically; there is no need to enter them again. AbuseIPDB and abuse.ch are different services and require different keys.
 
 
+### Shell scripts and archives
+
+Most attacks on a honeypot end with a dropper script that fetches the real bot. Attackers hide what those scripts do,
+so LanPulse rewrites every captured script, and the commands typed in each session, by reading the text alone. It undoes
+variables glued together (`a=ht; b=tp; $a$b://...`), loops that write out one download per processor, base64, hex
+(`xxd -r -p`), `\x` and octal escapes, `$'...'` strings, reversed and ROT13 text handed to `sh` or `eval`, `${IFS}` in
+place of spaces, and quotes or backslashes inside command names (`w'g'et`), following nested layers. The sample view
+shows a **Deobfuscated script** section with each trick that was undone (with a before and after example), the rewritten
+script, a table of **what it downloads** (wget, curl, tftp, ftpget and `/dev/tcp`, with the file name it saves to) and the
+**program names built for each processor** (`sora.arm7`, `mirai.mpsl`…).
+
+Captured **zip, tar, gzip, bzip2 and xz** archives, including combinations such as `.tar.gz` or a zip inside a zip up to
+three levels, are unpacked in memory. Every file inside is listed with its type, family hint and score, and is kept as a
+sample of its own, so it gets YARA, its own view and Ghidra deep analysis when automatic analysis is on. A file that came
+out of an archive, or a program decoded from base64 inside a script, links back to where it was found.
+
+Download URLs, addresses and domains found this way go into the file's indicators, the C2 candidates and the IOC export,
+and the AI malware analyst sees the rewritten script, its downloads and the archive's contents. **Nothing is executed.**
+Command output that can only be known by running something (`$(...)`, backticks) is left as written. Archives never touch
+the disk, so member names such as `../../etc/cron.d/x` can't land anywhere. Archive size fields are not trusted: unpacking
+stops at 200 files, 20 MB per file, 64 MB in total, three levels and 15 seconds, and decompression bombs are flagged.
+Password-protected members are listed, not opened.
+
 ### Ghidra deep analysis (optional)
 
 YARA and static analysis tell you what a captured file looks like. [Ghidra](https://ghidra-sre.org/), the NSA's open-source
@@ -457,8 +480,9 @@ switch on **Analyze new programs automatically** to queue every new capture. One
   table uses a known scheme (classic Mirai XOR, or the seeded generator of the 2026 arm5 variant), and the domains are
   listed as indicators. When no known scheme fits, the report says why instead of guessing;
 - **Go and Rust programs made readable**: stripped Go binaries get their function names back from the Go runtime's own
-  table (so you see `main.attack`, not 3,000 `FUN_` entries), and Go, Rust and C++ library code is left out of the
-  flagged list so the author's own code stands out;
+  table (so you see `main.attack`, not 3,000 `FUN_` entries), even when a bot overwrites the table's marker to hide it
+  from analysis tools. Go's back-to-back strings are split at the addresses and lengths the code uses, and Go, Rust and
+  C++ library code is left out of the flagged list so the author's own code stands out;
 - **UPX unpacking** before analysis, so Ghidra reads the real program and not the unpacking stub (if a bot has damaged
   its UPX header, the packed file is analyzed as it is and the report says so);
 - **Windows API flagging** for calls typical of droppers and injectors (VirtualAllocEx, WriteProcessMemory,
@@ -469,8 +493,11 @@ switch on **Analyze new programs automatically** to queue every new capture. One
 work through the Ghidra results itself. It can list and open functions (callers, callees, strings, kernel calls and
 decompiled C), search strings, read raw bytes at an address, and try LanPulse's fixed decryptors (XOR, single-byte XOR
 search, RC4, base64 and the Mirai arm5 scheme). Every step shows what the model wanted to learn, the tool it picked and
-what came back, and the run ends with a report: what the program does, the evidence, indicators, confidence and
-defensive actions. The tools are read-only and fixed: the model only chooses which one to run and with what checked
+what came back, and the run ends with a formatted report: what the program does, the evidence, indicators, confidence
+and defensive actions. The investigator reads a decrypted Mirai string table first when there is one, labels each function
+by what it does (`FUN_00008218 (C2 connect loop)`), keeps high confidence for what it read directly, and gives a port
+only when it sees one used as a port. Finished investigations are saved with the Ghidra report, so they survive restarts
+and updates. The tools are read-only and fixed: the model only chooses which one to run and with what checked
 arguments, and **it never runs the sample or any code the model writes**. A run stops after 14 steps, 15 minutes or about
 120,000 tokens, and you can stop it any time. It uses the AI provider and API key you set up for the analyst; hosted
 providers need the same cloud-evidence consent as the other AI features, and honeypot sessions and captured credentials
