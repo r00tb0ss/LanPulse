@@ -266,19 +266,35 @@
         <li><b>Investigation intelligence</b> groups credential analytics and adds captured-file hash intelligence (SHA-256, SHA-1 and MD5), static analysis, metadata, entropy, related sessions and VirusTotal lookup.</li>
         <li><b>Dedicated YARA scanner</b> — the Honeypot → YARA view reports engine health, loaded rule files, detection-rule count and captured-file scan results. Each captured sample shows whether scanning completed, how many rules were checked, the match count and scan time; expandable details show matching rule names and descriptions when present.</li>
         <li><b>Automated YARA malware matching</b> — YARA Forge Core rules are installed with LanPulse, verified and compiled before activation, then checked for updates weekly. Add your own rules separately; failed updates preserve the last working managed package. Captured files are scanned as data and never executed. A match is an investigation lead, not proof of malware.</li>
-        <li><b>Optional Ghidra deep analysis</b> — install Ghidra from Settings → Ghidra (needs about 4 GB of memory; Java is installed if missing) and captured Linux and Windows programs are reverse-engineered: the functions worth a look with decompiled C, named kernel calls on every Linux processor, decrypted Mirai string tables with their C2 domains, Go function names recovered from stripped binaries (even when a bot hides the table), Go/Rust/C++ library code filtered out, UPX-packed files unpacked first, and Windows injection and download APIs flagged. Ghidra only reads the file, inside a sandbox with no network.</li>
         <li><b>Persistent scan evidence</b> — scan status, match count, timestamp and active ruleset fingerprint are stored with each sample. Results are reused while the ruleset is unchanged and refreshed when it changes; a missing match is not a clean bill of health.</li>
         <li><b>SSH HASSH summaries</b> group client handshakes with first/last seen, session counts, source context, client software and related-session navigation. A fingerprint is not proof of a unique identity.</li>
         <li>Long investigation lists stay compact by default, with <b>View all</b> expansion inside bounded, scrollable panels.</li>
         <li><b>Intelligence workspace</b> — Overview, Activity, Sessions, Attackers, Campaigns, Artifacts and Sensors each have their own section, with attack-type filters and the hosts behind every decoy hit. The tab opens in seconds even with months of history, and slower panels fill in on their own.</li>
         <li><b>Attacker profiles and campaigns</b> — one profile per source IP with its full session history, and correlation of sources that share a captured file, SSH fingerprint, SSH key or transfer host. Shared evidence is shown with a confidence level; it is not attribution.</li>
-        <li><b>Dropper scripts decoded</b> — obfuscated shell scripts and typed commands are rewritten by reading alone (joined variables, per-processor loops, base64, hex, escapes, reversed or ROT13 text, <code>${IFS}</code>, <code>w'g'et</code>), with each trick shown, what the script downloads and the bot names it fetches for each processor. Nothing is run.</li>
-        <li><b>Archives unpacked safely</b> — zip, tar, gzip, bzip2 and xz (nested up to three levels) are opened in memory with hard limits and bomb detection; every file inside becomes its own sample with YARA and Ghidra.</li>
         <li><b>Static behavior findings</b> — captured shell scripts are explained with the source lines behind each finding, and sessions get a reconstructed attack timeline.</li>
         <li><b>Score-band filters</b> — filter captured sessions and malware samples into Low (0–19), Guarded (20–39), Elevated (40–59), High (60–79) and Critical (80–100), then sort newest, highest or lowest. Scores support triage; they are not proof of compromise.</li>
       </ul>
     </div>
     <figure class="shot"><img src="images/honeypot.png" alt="Honeypot view showing hits from inside the network, decoys hit and credentials tried"></figure>
+  </div>
+
+  <div class="feature">
+    <div class="ftext">
+      <span class="tag">MALWARE ANALYSIS</span>
+      <h3>See what a captured bot actually does</h3>
+      <p>Every file an attacker drops is analysed without ever being run. Scripts are decoded, archives are opened, and
+        with Ghidra installed, programs are reverse-engineered, all in <b>Honeypot → Artifacts → Deep analysis</b>.</p>
+      <ul>
+        <li><b>Optional Ghidra deep analysis</b>: install it from Settings → Ghidra. It needs about 4 GB of memory, and Java is installed if missing. You get the functions worth a look with their decompiled C, kernel calls named on every Linux processor, and Windows injection and download APIs flagged.</li>
+        <li><b>Mirai string tables decrypted</b>: the C2 domain, ports and kill list hidden in the bot are recovered and listed as indicators.</li>
+        <li><b>Go and Rust made readable</b>: function names are recovered from stripped Go binaries, even when a bot hides the table. Library code is filtered out, and UPX-packed files are unpacked first.</li>
+        <li><b>Investigate step by step</b>: your own AI model works through the Ghidra results with read-only tools and shows every step. It never runs the sample or code it writes.</li>
+        <li><b>Dropper scripts decoded</b>: joined variables, base64, hex, escapes, reversed or ROT13 text and per-processor loops are undone by reading the text. You see what each script downloads and the bot builds it fetches for each processor.</li>
+        <li><b>Archives unpacked safely</b>: zip, tar, gzip, bzip2 and xz are opened in memory with hard limits and bomb detection. Every file inside becomes its own sample.</li>
+        <li><b>A printable report per file</b>: it covers triage, indicators, YARA, Ghidra and the AI findings, and downloads as a PDF.</li>
+      </ul>
+    </div>
+    <figure class="shot"><img src="images/ghidra_report.png" alt="Ghidra tab for a Mirai-style ARM bot: flagged functions with decompiled C, indicators and the decrypted string table"></figure>
   </div>
 
   <div class="feature">
