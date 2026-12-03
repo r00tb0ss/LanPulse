@@ -67,12 +67,16 @@ export JAVA_TOOL_OPTIONS="-Duser.home=$W/home -Djava.io.tmpdir=$W/tmp"
 mkdir -p "$HOME" "$XDG_CONFIG_HOME" "$XDG_CACHE_HOME" "$W/tmp" "$W/proj"
 set +e
 timeout --kill-after=30 20m "$INSTALL/app/support/analyzeHeadless" "$W/proj" lanpulse \
-  -import "$W/$SHA" -scriptPath "$SCRIPTS" -postScript LanPulseReport.java "$W/report.json" "$W/gonames.txt" "$UNPACKED" \
+  -import "$W/$SHA" -scriptPath "$SCRIPTS" -postScript LanPulseReport.java "$W/report.json" "$W/gonames.txt" "$UNPACKED" "$W/index.json" \
   -deleteProject -analysisTimeoutPerFile 900 -max-cpu 2 >> "$W/run.log" 2>&1
 rc=$?
 set -e
 [[ $rc -eq 124 || $rc -eq 137 ]] && fail "Ghidra ran out of time (20 minutes)."
 [[ -s "$W/report.json" ]] || fail "Ghidra could not analyze this file (exit code $rc). See the log."
+# The index and (for an unpacked file) the bytes Ghidra read are what the AI investigator browses later.
+rm -f "$J/index.json" "$J/analyzed.bin"
+[[ -s "$W/index.json" ]] && cp "$W/index.json" "$J/index.json.tmp" && mv -f "$J/index.json.tmp" "$J/index.json"
+[[ $UNPACKED == upx ]] && cp "$W/$SHA" "$J/analyzed.bin.tmp" && mv -f "$J/analyzed.bin.tmp" "$J/analyzed.bin"
 cp "$W/report.json" "$J/report.json.tmp" && mv -f "$J/report.json.tmp" "$J/report.json"
 finish_log
 state done "Analysis finished."
