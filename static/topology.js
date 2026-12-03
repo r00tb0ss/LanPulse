@@ -14,7 +14,8 @@ const topoSavePos = () => { try { localStorage.setItem("nm_topo_pos", JSON.strin
 TOPO.flip = (() => { try { return localStorage.getItem("lp_topo_flip") === "1"; } catch (_) { return false; } })();
 const TOPO_DN = "#38bdf8", TOPO_UP = "#a78bfa", TOPO_GLOW = "#3b82f6";   // download, upload and the busy-cable glow, as in the UniFi topology
 const TOPO_FAR = 0.6;   // zoomed out further than this, the map shows names only; the detail text (class tp-d) fades out
-const TOPO_INFRA = new Set(["gateway", "switch", "ap"]);
+const TOPO_INFRA = new Set(["gateway", "switch", "ap", "host"]);   // a VM host gets a card of its own, its VMs beneath it
+const topoIsDev = (n) => n.kind === "client" || n.kind === "host";      // has traffic of its own, like any device
 const TOPO_SIZE = {hw: 224, hh: 74, cw: 164, ch: 46, gap: 10, pad: 12, vgap: 54, hgap: 28, maxChips: 24};
 const TOPO_COLORS = [["plain", "Single color (UniFi style)"], ["type", "Device type"], ["status", "Status"], ["risk", "Security risk"], ["zone", "Zone / VLAN"],
   ["signal", "Wi-Fi signal"], ["age", "New devices"]];
@@ -76,8 +77,8 @@ function topoTraffic(data) {
   topoSmooth(data);
   // Real throughput from UniFi when it supplies it; otherwise connection counts from the router logs
   // ...but only when several devices report a speed; a lone reading would leave the rest of the map still
-  const live = data.nodes.filter((n) => n.kind === "client" && n.rate > 0).length;
-  const infraLive = data.nodes.some((n) => n.kind !== "client" && n.uplink_rate > 0);
+  const live = data.nodes.filter((n) => topoIsDev(n) && n.rate > 0).length;
+  const infraLive = data.nodes.some((n) => !topoIsDev(n) && n.uplink_rate > 0);
   const snmpMonitored = data.nodes.some((n) => n.traffic_source === "snmp-if-mib");
   const snmpLive = data.nodes.some((n) => n.traffic_source === "snmp-if-mib" && n.rate > 0);
   const unifiRates = !!(data.sources && data.sources.rates);
@@ -97,13 +98,13 @@ function topoTraffic(data) {
     const walk = (n, depth) => {
       let v = sub.get(n.id) || 0;
       if (depth < 20) for (const k of kids.get(n.id) || []) v = Math.max(v, walk(k, depth + 1));
-      if (n.kind !== "client" && n.uplink_rate > 0) v = Math.max(v, n.uplink_rate);
+      if (!topoIsDev(n) && n.uplink_rate > 0) v = Math.max(v, n.uplink_rate);
       if (v > 0) sub.set(n.id, v);
       return v;
     };
     for (const n of data.nodes) if (n.parent === "__internet" || !byId.has(n.parent)) walk(n, 0);
   }
-  const max = Math.max(1, ...data.nodes.filter((n) => n.kind === "client").map((n) => own.get(n.id) || 0));
+  const max = Math.max(1, ...data.nodes.filter(topoIsDev).map((n) => own.get(n.id) || 0));
   const maxSub = Math.max(1, ...data.nodes.filter((n) => n.kind !== "gateway").map((n) => sub.get(n.id) || 0));
   const lg = (c, m) => (c > 0 ? Math.max(0.08, Math.log1p(c) / Math.log1p(m)) : 0);   // log scale: a busy device doesn't flatten the rest
   const fmt = rates ? topoBps : (c) => c.toLocaleString() + " conn/h";
@@ -144,7 +145,7 @@ function topoDirs(n) {
     const pd = n.rate_dn || 0, pu = n.rate_up || 0;
     return pd > 0 || pu > 0 ? {dn: pd, up: pu} : null;
   }
-  const infra = n.kind !== "client";
+  const infra = !topoIsDev(n);
   const a = infra ? n.uplink_tx : n.rate_tx, b = infra ? n.uplink_rx : n.rate_rx;      // UniFi's tx and rx
   if (!(a > 0) && !(b > 0)) return null;
   let up = infra ? a : b, dn = infra ? b : a;
@@ -260,6 +261,7 @@ function topoLinkLabel(n) {
   const l = n.link || {};
   if (l.medium === "wired") return [l.port ? `Port ${l.port}` : "", fmtSpeed(l.speed)].filter(Boolean).join(" · ");
   if (l.medium === "wifi") return l.mesh ? "Wireless uplink" : "Wi-Fi";
+  if (l.medium === "virtual") return l.platform ? `${l.platform} VM` : "Virtual machine";
   return "";
 }
 
@@ -272,6 +274,7 @@ function infraSummary(n) {
   const e = n.extra || {};
   if (n.kind === "ap") return [`${e.clients || 0} client${e.clients === 1 ? "" : "s"}`, (e.ssids || []).length ? `${e.ssids.length} SSID${e.ssids.length === 1 ? "" : "s"}` : ""].filter(Boolean).join(" · ");
   if (n.kind === "switch") return [e.ports_total ? `${e.ports_up}/${e.ports_total} ports up` : `${e.clients || 0} devices`, e.poe_watts ? `${e.poe_watts} W PoE` : ""].filter(Boolean).join(" · ");
+  if (n.kind === "host") return `${e.clients || 0} VM${e.clients === 1 ? "" : "s"}`;
   return `${e.clients || 0} connected`;
 }
 
@@ -392,7 +395,7 @@ function topoSvg(L, T, opts = {}) {
   if (focus) out.push(topoPathSvg(L, T));   // behind the cards, so the highlight runs between them
   // infrastructure cards (drawn last so links tuck underneath)
   for (const h of L.headers) {
-    const n = h.node, col = TOPO.color === "plain" ? T.accent : n.kind === "gateway" ? "#f59e0b" : n.kind === "ap" ? "#fbbf24" : "#fb923c", t = TYPES[n.kind === "ap" ? "ap" : n.kind === "switch" ? "switch" : "router"];
+    const n = h.node, col = TOPO.color === "plain" ? T.accent : n.kind === "gateway" ? "#f59e0b" : n.kind === "ap" ? "#fbbf24" : n.kind === "host" ? TYPES.server.color : "#fb923c", t = TYPES[n.kind === "ap" ? "ap" : n.kind === "switch" ? "switch" : n.kind === "host" ? "server" : "router"];
     const e = n.extra || {}, radios = (e.radios || []).slice(0, 3), act = TR && n.kind !== "gateway" ? TR.lg(TR.sub.get(n.id) || 0, TR.maxSub) : 0;
     out.push(`<g class="tp-head${TOPO.sel === n.id ? " tp-sel" : ""}" data-id="${esc(n.id)}" cursor="pointer"${focus && !focus.has(n.id) ? ' opacity=".22"' : ""}>
       <rect x="${h.x}" y="${h.y}" width="${S.hw}" height="${S.hh}" rx="14" fill="${T.panel}" stroke="${TOPO.sel === n.id ? T.accent : col}" stroke-width="${TOPO.sel === n.id ? 2.4 : 1.6}"/>
@@ -662,13 +665,14 @@ function renderTopoInfo() {
   const d = TOPO.data, n = d && d.nodes.find((x) => x.id === TOPO.sel), box = $("topoInfo");
   if (!n) { box.classList.add("hidden"); return; }
   const l = n.link || {}, e = n.extra || {}, par = d.nodes.find((x) => x.id === n.parent),
-    t = n.kind === "ap" ? TYPES.ap : n.kind === "switch" ? TYPES.switch : n.kind === "gateway" ? TYPES.router : TYPES[n.type] || TYPES.unknown;
+    t = n.kind === "ap" ? TYPES.ap : n.kind === "switch" ? TYPES.switch : n.kind === "gateway" ? TYPES.router : n.kind === "host" ? TYPES.server : TYPES[n.type] || TYPES.unknown;
   const rows = [];
   rows.push(["Address", [n.ip, n.mac].filter(Boolean).join(" · ")]);
   if (n.model) rows.push(["Model", n.model + (e.version ? ` · v${e.version}` : "")]);
   if (n.zone) { const z = d.zones.find((x) => x.name === n.zone); rows.push(["Zone", `${n.zone}${z && z.vlan ? ` (VLAN ${z.vlan})` : ""}`]); }
-  if (par && n.kind !== "gateway") rows.push(["Connected to", `${par.name}${n.source === "manual" ? " (set by you)" : n.source === "unifi" ? "" : n.source === "snmp" ? " (via SNMP)" : " (assumed)"}`]);
+  if (par && n.kind !== "gateway") rows.push(["Connected to", `${par.name}${n.source === "manual" ? " (set by you)" : n.source === "unifi" ? "" : n.source === "snmp" ? " (via SNMP)" : n.source === "vm" ? " (virtual machine on this host)" : n.source === "remembered" ? " (where UniFi last saw it)" : " (assumed)"}`]);
   if (l.medium === "wired") rows.push(["Link", ["Wired", l.port ? `port ${l.port}` : "", l.speed ? `${l.speed} Mbps` : "", l.shared > 1 ? `shared with ${l.shared - 1} other device${l.shared === 2 ? "" : "s"}` : ""].filter(Boolean).join(" · ")]);
+  if (l.medium === "virtual") rows.push(["Link", `${l.platform || "Virtual"} VM · ${l.how === "port" ? "shares its host's switch port" : "matched by its network card's address"}`]);
   if (l.medium === "wifi") {
     const wf = [l.ssid, l.band, l.channel ? `ch ${l.channel}` : ""].filter(Boolean).join(" · ") || (l.mesh ? "Wireless uplink" : "");
     rows.push(["Link", wf || "Wi-Fi (set by you)"]);
@@ -697,15 +701,15 @@ function renderTopoInfo() {
   }
   rows.push(["Status", n.online ? '<span style="color:#22c55e">online</span>' : "offline"]);
   const real = devices.has(n.id);
-  const opts = d.nodes.filter((x) => x.id !== n.id && (TOPO_INFRA.has(x.kind) || x.kind === "client" && false)).sort((a, b) => a.name.localeCompare(b.name));
+  const opts = d.nodes.filter((x) => x.id !== n.id && TOPO_INFRA.has(x.kind)).sort((a, b) => a.name.localeCompare(b.name));
   box.classList.remove("hidden");
   box.innerHTML = `<div class="ti-head"><span class="ic" style="color:${t.color}"><i class="${faClass(t)}"></i></span>
-      <div><b>${esc(n.name)}</b><span class="muted">${esc(t.label)}${n.kind !== "client" ? ` · ${n.kind === "ap" ? "access point" : n.kind}` : ""}</span></div>
+      <div><b>${esc(n.name)}</b><span class="muted">${esc(t.label)}${n.kind !== "client" ? ` · ${n.kind === "ap" ? "access point" : n.kind === "host" ? "VM host" : n.kind}` : ""}</span></div>
       <button class="x" id="tiClose" title="Close"><i class="fa-solid fa-xmark"></i></button></div>
     <div class="ti-rows">${rows.map(([k, v]) => `<div><span>${esc(k)}</span><span>${k === "Status" || k === "Signal" || k === "Client signal" ? v : esc(v)}</span></div>`).join("")}</div>
     ${real && n.kind !== "gateway" ? `<details class="ti-edit"><summary><i class="fa-solid fa-diagram-project"></i> Set connection</summary>
-      <label>Connected to<select id="tiParent"><option value="">Automatic</option>${opts.map((o) => `<option value="${esc(o.id)}" ${(n.source === "manual" && n.parent === o.id) ? "selected" : ""}>${esc(o.name)} (${o.kind === "ap" ? "access point" : o.kind})</option>`).join("")}</select></label>
-      <label>Role<select id="tiRole">${[["auto", "Automatic"], ["client", "Device"], ["ap", "Access point"], ["switch", "Switch"]].map(([v, nme]) => `<option value="${v}">${nme}</option>`).join("")}</select></label>
+      <label>Connected to<select id="tiParent"><option value="">Automatic</option>${opts.map((o) => `<option value="${esc(o.id)}" ${(n.source === "manual" && n.parent === o.id) ? "selected" : ""}>${esc(o.name)} (${o.kind === "ap" ? "access point" : o.kind === "host" ? "VM host" : o.kind})</option>`).join("")}</select></label>
+      <label>Role<select id="tiRole">${[["auto", "Automatic"], ["client", "Device"], ["ap", "Access point"], ["switch", "Switch"], ["host", "VM host"]].map(([v, nme]) => `<option value="${v}">${nme}</option>`).join("")}</select></label>
       <label>Connection<select id="tiMedium">${[["auto", "Automatic"], ["wired", "Wired"], ["wifi", "Wi-Fi"]].map(([v, nme]) => `<option value="${v}">${nme}</option>`).join("")}</select></label>
       <div class="btns"><button class="btn sm primary" id="tiSave">Save</button><button class="btn sm" id="tiReset">Reset to automatic</button></div></details>` : ""}
     <div class="btns" style="margin-top:8px">${real ? '<button class="btn sm" id="tiOpen"><i class="fa-solid fa-circle-info"></i>Open device</button>' : ""}

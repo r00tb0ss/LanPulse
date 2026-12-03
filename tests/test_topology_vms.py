@@ -1,0 +1,92 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""Topology: VMs hang under their host, and absent devices stay where UniFi last saw them."""
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+
+from topology import Topology, vm_platform, host_platforms
+
+SW, GW = "24:5A:4C:00:00:01", "24:5A:4C:00:00:FF"
+
+
+def dev(i, mac, name="", **kw):
+    return {"id": i, "mac": mac, "ip": f"192.168.0.{len(i) + 10}", "name": name, "online": True, **kw}
+
+
+def build(devices, clients, state=None, tmp=None):
+    nm = SimpleNamespace(devices={d["id"]: d for d in devices}, label=lambda d: d.get("name") or d["ip"], net={})
+    t = Topology(nm, Path(tmp) / "topo.json")
+    if state:
+        t.state.update(state)
+    t.set_unifi({"devices": [{"mac": GW, "type": "udm", "name": "UDM"},
+                             {"mac": SW, "type": "usw", "name": "Agg", "uplink": {"uplink_mac": GW}}],
+                 "clients": clients, "networks": []})
+    return t, {n["id"]: n for n in t.build()["nodes"]}
+
+
+def wired(mac, port):
+    return {"mac": mac, "is_wired": True, "sw_mac": SW, "sw_port": port}
+
+
+class VmTopology(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.base = [dev("gw", GW, "UDM", is_gateway=True), dev("sw", SW, "Agg")]
+
+    def test_platform_helpers(self):
+        self.assertEqual(vm_platform("bc:24:11:aa:bb:cc"), "Proxmox")
+        self.assertEqual(vm_platform("00:0c:29:01:02:03"), "VMware")
+        self.assertEqual(vm_platform("AC:1F:6B:11:22:33"), "")
+        self.assertIn("Proxmox", host_platforms({"name": "DL360G7Proxmox"}))
+        self.assertIn("Proxmox", host_platforms({"ports": [{"port": 8006}]}))
+        self.assertEqual(host_platforms({"name": "PLEXSERVER2022"}), set())
+
+    def test_vms_on_host_port_go_under_host(self):
+        devs = self.base + [dev("pve", "AC:1F:6B:00:00:01", "DL360G7Proxmox"), dev("vm1", "BC:24:11:00:00:01", "ubuntu"),
+                            dev("vm2", "BC:24:11:00:00:02", "pihole"), dev("plex", "AC:1F:6B:00:00:09", "PLEX")]
+        cl = [wired("AC:1F:6B:00:00:01", 3), wired("BC:24:11:00:00:01", 3), wired("BC:24:11:00:00:02", 3), wired("AC:1F:6B:00:00:09", 4)]
+        _, n = build(devs, cl, tmp=self.tmp)
+        self.assertEqual(n["pve"]["kind"], "host")
+        self.assertEqual(n["pve"]["parent"], "sw")
+        for v in ("vm1", "vm2"):
+            self.assertEqual(n[v]["parent"], "pve")
+            self.assertEqual(n[v]["link"]["medium"], "virtual")
+        self.assertEqual(n["pve"]["extra"]["clients"], 2)
+        self.assertEqual(n["plex"]["parent"], "sw")
+
+    def test_unplaced_vm_finds_its_only_proxmox_host(self):
+        devs = self.base + [dev("pve", "AC:1F:6B:00:00:01", "", hostname="pve", ports=[{"port": 8006}]),
+                            dev("vm1", "BC:24:11:00:00:01", "offline-vm", online=False)]
+        _, n = build(devs, [wired("AC:1F:6B:00:00:01", 3)], tmp=self.tmp)
+        self.assertEqual(n["vm1"]["parent"], "pve")
+
+    def test_no_guess_with_two_hosts(self):
+        devs = self.base + [dev("a", "AC:1F:6B:00:00:01", "proxmox-a"), dev("b", "AC:1F:6B:00:00:02", "proxmox-b"),
+                            dev("vm1", "BC:24:11:00:00:01", "vm")]
+        _, n = build(devs, [], tmp=self.tmp)
+        self.assertEqual(n["vm1"]["parent"], "gw")
+
+    def test_manual_parent_wins(self):
+        devs = self.base + [dev("pve", "AC:1F:6B:00:00:01", "pve-host"), dev("vm1", "BC:24:11:00:00:01", "vm")]
+        _, n = build(devs, [], state={"manual": {"vm1": {"parent": "sw", "role": "auto", "medium": "auto", "zone": ""}}}, tmp=self.tmp)
+        self.assertEqual(n["vm1"]["parent"], "sw")
+
+    def test_absent_device_stays_where_unifi_last_saw_it(self):
+        devs = self.base + [dev("pc", "AC:1F:6B:00:00:05", "MYPC")]
+        t, n = build(devs, [wired("AC:1F:6B:00:00:05", 6)], tmp=self.tmp)
+        self.assertEqual(n["pc"]["parent"], "sw")
+        t.set_unifi({**t.unifi, "clients": []})        # switched off: UniFi stops listing it
+        n = {x["id"]: x for x in t.build()["nodes"]}
+        self.assertEqual(n["pc"]["parent"], "sw")
+        self.assertEqual(n["pc"]["source"], "remembered")
+        n = {x["id"]: x for x in t.build()["nodes"]}  # and keeps remembering on later passes
+        self.assertEqual(n["pc"]["parent"], "sw")
+
+    def test_never_seen_device_still_hangs_off_gateway(self):
+        _, n = build(self.base + [dev("x", "AC:1F:6B:00:00:07", "new")], [], tmp=self.tmp)
+        self.assertEqual(n["x"]["parent"], "gw")
+
+
+if __name__ == "__main__":
+    unittest.main()
