@@ -1,0 +1,37 @@
+name: Mirror to GitLab
+# After CI passes on main, push main and tags to gitlab.com/r00tb0ss/lanpulse so the GitLab copy, its releases and the
+# GitLab Pages site (r00tb0ss.gitlab.io/lanpulse) stay current. Needs a GitLab personal access token with only the
+# write_repository scope saved as the GITLAB_MIRROR_TOKEN secret; without it the job says so and does nothing.
+on:
+  workflow_run:
+    workflows: ["CI"]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: gitlab-mirror
+  cancel-in-progress: false
+jobs:
+  mirror:
+    if: ${{ github.event_name == 'workflow_dispatch' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push') }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+      - name: Push main and tags to GitLab
+        env:
+          TOKEN: ${{ secrets.GITLAB_MIRROR_TOKEN }}
+          GITLAB_REPO: gitlab.com/r00tb0ss/lanpulse.git
+        run: |
+          if [ -z "$TOKEN" ]; then
+            echo "::warning::GITLAB_MIRROR_TOKEN is not set, so GitLab was not updated. See the README section 'GitLab mirror'."
+            exit 0
+          fi
+          git remote add gitlab "https://oauth2:${TOKEN}@${GITLAB_REPO}"
+          # A normal push: if someone committed on GitLab directly, this fails instead of overwriting their work.
+          git push gitlab HEAD:refs/heads/main
+          git push gitlab --tags
