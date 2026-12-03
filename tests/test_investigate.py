@@ -180,13 +180,14 @@ class Loop(unittest.TestCase):
                      ghidra=NS(result=lambda sha: {"status": "done", "report": {"function_count": 3}},
                                index=lambda sha: idx, analyzed_bytes=lambda sha: data),
                      honeyan=NS(sample_evidence=lambda sha, scan_yara=False: {"sample": {"sha256": sha}, "sessions": ["secret"]}))
-        self.calls = []
+        self.calls, self.kw = [], []
 
     def run_with(self, replies, **kw):
         it = iter(replies)
 
-        def chat(cfg, system, messages, timeout=120, max_tokens=1024):
+        def chat(cfg, system, messages, timeout=120, max_tokens=1024, **kw):
             self.calls.append((system, json.loads(json.dumps(messages)), max_tokens))
+            self.kw.append(kw)
             return next(it)
         with mock.patch.object(analyst, "call_chat", chat), mock.patch.object(analyst, "list_models", lambda c: []):
             r = analyst.start_investigation(self.nm, self.SHA, kw.get("question", ""))
@@ -201,9 +202,17 @@ class Loop(unittest.TestCase):
             '{"thought": "look at the flagged function", "tool": "function", "args": {"name_or_address": "FUN_00008100"}}',
             'Sure! ```json\n{"thought": "decode the bytes", "tool": "decrypt", "args": {"address": "8054", "length": 16, "method": "xor", "key": "22"}}\n```',
             '{"tool": "rm -rf", "args": {}}',
-            '{"final": "It connects to cnc.example.test."}'])
+            '{"final": {"claims": [{"text": "It decrypts the host cnc.example.test from its data.", "kind": "indicator", '
+            '"confidence": "confirmed", "evidence": ["FUN_00008100", "0x00008060"]}], '
+            '"not_enough_evidence": ["The port is unknown."], "defensive_actions": ["Block cnc.example.test."]}}',
+            '{"results": [{"n": 1, "verdict": "supported", "reason": "shown"}]}'])
         self.assertEqual(j["state"], "done")
-        self.assertEqual(j["answer"], "It connects to cnc.example.test.")
+        self.assertIn("**Confirmed** (indicator): It decrypts the host cnc.example.test", j["answer"])
+        self.assertIn("The port is unknown.", j["answer"])
+        self.assertEqual(j["checked"]["model_check"], "done")
+        self.assertEqual(self.kw[0]["temperature"], 0.0)                 # analysis runs near-deterministic
+        self.assertIn("evidence check", self.calls[-1][0])              # the last call is the verifier pass
+        self.calls.pop()
         self.assertEqual([s["tool"] for s in j["steps"]], ["function", "decrypt", "rm -rf"])
         self.assertIn("cnc.example.test", j["steps"][1]["result"])
         self.assertFalse(j["steps"][2]["ok"])
@@ -215,28 +224,33 @@ class Loop(unittest.TestCase):
 
     def test_the_step_cap_forces_a_final_answer(self):
         tool = '{"thought": "more", "tool": "list_functions", "args": {}}'
-        j = self.run_with([tool] * analyst.INVESTIGATE_MAX_STEPS + ["Final: a downloader."])
+        j = self.run_with([tool] * analyst.INVESTIGATE_MAX_STEPS + ["Final: a downloader.", "Still a downloader."])
         self.assertEqual(len(j["steps"]), analyst.INVESTIGATE_MAX_STEPS)
-        self.assertEqual(j["answer"], "Final: a downloader.")
+        self.assertTrue(j["answer"].startswith("**Unchecked:**"))      # prose twice: shown, but marked unchecked
+        self.assertIn("Still a downloader.", j["answer"])
+        self.assertIn("citing the function and string addresses", self.calls[-1][1][-1]["content"])
         _, messages, max_tokens = self.calls[-1]
         self.assertEqual(max_tokens, 4096)
         self.assertIn("Stop using tools now", messages[-1]["content"])
         self.assertEqual(messages[-1]["role"], "user")
 
     def test_prose_after_a_reminder_is_taken_as_the_answer(self):
-        j = self.run_with(["I think", "It is a Mirai variant, low confidence."])
+        j = self.run_with(["I think", "It is a Mirai variant, low confidence.", "Mirai."])
         self.assertEqual(j["state"], "done")
-        j = self.run_with(['{"tool": "list_functions"}', "no json", "Plain answer."])
-        self.assertEqual(j["answer"], "Plain answer.")
+        j = self.run_with(['{"tool": "list_functions"}', "no json", "Plain answer.", "Plain answer."])
+        self.assertIn("Plain answer.", j["answer"])
+        self.assertIn("Unchecked", j["answer"])
 
     def test_a_finished_investigation_survives_a_restart(self):
         import tempfile
         with tempfile.TemporaryDirectory() as d:
             self.nm.ghidra.reports = pathlib.Path(d)
-            self.run_with(['{"final": "Done."}'])
+            self.run_with(['{"final": "Done."}', '{"final": {"claims": [], "not_enough_evidence": ["Everything."], '
+                                                  '"defensive_actions": []}}'])
             analyst._jobs.clear()                                      # as after a restart
             j = analyst.investigation(self.SHA, self.nm)
-            self.assertEqual((j["state"], j["answer"]), ("done", "Done."))
+            self.assertEqual(j["state"], "done")
+            self.assertTrue(j["answer"].startswith("Not enough evidence"))
             self.assertNotIn("stop", j)
             self.assertEqual(analyst.investigation("../x", self.nm)["state"], "none")
 
