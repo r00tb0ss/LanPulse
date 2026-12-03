@@ -42,8 +42,11 @@ if hashlib.sha256(data).hexdigest()!=sys.argv[3]: sys.exit(1)
 open(sys.argv[2],"wb").write(data)
 PY
 JAVA=$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1])).get("java",""))' "$INSTALL/lanpulse-installed.json")
-export JAVA_HOME=$JAVA PATH="$JAVA/bin:$PATH" HOME="$W/home"
-mkdir -p "$HOME" "$W/proj"
+# Java takes the home folder from the user database (/root), not from $HOME, and /root is hidden and read-only here.
+# Point Ghidra's settings, cache and Java's user.home at this run's private folder instead.
+export JAVA_HOME=$JAVA PATH="$JAVA/bin:$PATH" HOME="$W/home" XDG_CONFIG_HOME="$W/home/.config" XDG_CACHE_HOME="$W/home/.cache"
+export JAVA_TOOL_OPTIONS="-Duser.home=$W/home -Djava.io.tmpdir=$W/tmp"
+mkdir -p "$HOME" "$XDG_CONFIG_HOME" "$XDG_CACHE_HOME" "$W/tmp" "$W/proj"
 set +e
 timeout --kill-after=30 20m "$INSTALL/app/support/analyzeHeadless" "$W/proj" lanpulse \
   -import "$W/$SHA" -scriptPath "$SCRIPTS" -postScript LanPulseReport.java "$W/report.json" \
