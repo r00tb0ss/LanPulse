@@ -22,6 +22,23 @@ The regular dashboard continues to use compact, bounded queries. Full evidence r
 
 Each captured sample has an AI analysis action. It supplies the sample's static analysis and YARA findings, every linked honeypot session, related campaign evidence, and available sample-linked runtime events. It can explain likely capabilities, indicators, confidence, unknowns, and defensive actions.
 
+#### Evidence-checked reports
+
+Both the one-time analysis and the step-by-step investigation return their findings as claims, not free prose. Each claim names the evidence it rests on (a Ghidra function or string address such as `0x00401200`, a decrypted string-table entry, a YARA rule, the MalwareBazaar record, a script line or a runtime event) and carries one of three labels: **confirmed** (read directly in the cited evidence), **likely** (a reasonable reading of it) or **speculative**. The model is told that "not enough evidence" is an acceptable answer, and those open questions get their own section.
+
+Before the report is shown, LanPulse checks every claim (`claimcheck.py`):
+
+- A claim that cites nothing LanPulse actually has is dropped.
+- A C2 claim needs an outbound `connect` in the cited code; code that only binds, listens or accepts is reported as a listener, not C2. Without a cited host it stays at likely.
+- A port must appear as a port in the cited evidence (`htons`, `sin_port` or a `host:port` string).
+- "Kills competing malware" needs process listing and `kill()`. Deleting files is not that, and when the deleted names also appear elsewhere in the sample the report says they are most likely its own copies.
+- A family name needs a YARA rule or a MalwareBazaar signature or tag (both for confirmed); a name written inside the file is a self-label and stays speculative.
+- Every other kind of behaviour has to be shown too: file encryption (a cipher call or ransom note), persistence (a cron, init, systemd, Run-key, scheduled-task or service location, or the call that writes it), process injection, keylogging, credential theft, crypto mining, DDoS, spreading, downloading, remote shells and anti-analysis. Each has a list of the calls and strings that count as proof.
+- Linux, Windows and Go spellings are treated alike: WinINet, WinHTTP and `net.Dial` count as outbound connections, `CreateToolhelp32Snapshot` and `Process32Next` as process listing, and `TerminateProcess` as kill. Script samples cite their line numbers.
+- Behavior read only from call names, with no decompiled code, is likely at best.
+
+Then the model checks each remaining claim against only the evidence it cites. Unsupported claims are dropped and partly supported ones are lowered one level; nothing is ever raised. Analysis calls use temperature 0, and Ollama is asked for the report's JSON shape directly (older Ollama versions fall back to the prompt alone). A model that answers in prose twice has its answer shown marked **Unchecked**.
+
 Captured files are never executed by this feature. A YARA match is a rule match, not automatic proof of maliciousness. A string embedded in a file is not proof of a network connection, and a command entered into a Cowrie decoy is not proof that it ran on a real machine.
 
 ### Threat investigation and active scans
