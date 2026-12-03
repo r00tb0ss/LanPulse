@@ -69,6 +69,12 @@ if [[ "$SRC" != "$DEST" ]]; then
     mkdir -p "$DEST/tools"
     install -m 755 "$SRC/tools/runtime_sensor.py" "$DEST/tools/"
   fi
+  if [[ -d "$SRC/tools/ghidra" ]]; then             # the report script the optional Ghidra deep analysis runs
+    mkdir -p "$DEST/tools"
+    rm -rf "$DEST/tools/ghidra"
+    cp -r "$SRC/tools/ghidra" "$DEST/tools/"
+    chmod -R go+rX "$DEST/tools/ghidra"
+  fi
 fi
 
 echo "==> Downloading map and icon libraries (so the dashboard works without internet)"
@@ -194,6 +200,88 @@ WantedBy=multi-user.target
 UNIT
 systemctl daemon-reload
 systemctl enable --now lanpulse-yara.path >/dev/null 2>&1 || true
+
+# ---- Settings > Ghidra: optional deep analysis of captured programs (off until the owner installs it).
+# Two root-owned helpers, each started by a path unit when the dashboard writes a request file:
+#   lanpulse-ghidra      installs or removes Ghidra and Java (needs the network, like the YARA helper)
+#   lanpulse-ghidra-run  analyzes one file, with no network, no root powers and a memory and time cap
+mkdir -p "$DEST/data/ghidra/job"
+chmod 700 "$DEST/data/ghidra" "$DEST/data/ghidra/job"
+install -m 755 "$DEST/ghidra-helper.sh" /usr/local/sbin/lanpulse-ghidra
+install -m 755 "$DEST/ghidra-run.sh" /usr/local/sbin/lanpulse-ghidra-run
+cat > /etc/systemd/system/lanpulse-ghidra.service <<UNIT
+[Unit]
+Description=LanPulse Ghidra installer
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/lanpulse-ghidra
+TimeoutStartSec=45min
+Nice=10
+UNIT
+cat > /etc/systemd/system/lanpulse-ghidra.path <<UNIT
+[Unit]
+Description=Watch for LanPulse Ghidra setup requests
+
+[Path]
+PathExists=$DEST/data/ghidra/request
+Unit=lanpulse-ghidra.service
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+cat > /etc/systemd/system/lanpulse-ghidra-run.service <<UNIT
+[Unit]
+Description=LanPulse Ghidra analysis of one captured file (sandboxed)
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/lanpulse-ghidra-run
+TimeoutStartSec=25min
+UMask=0077
+Nice=15
+IOSchedulingClass=idle
+MemoryMax=3G
+TasksMax=512
+PrivateNetwork=yes
+IPAddressDeny=any
+RestrictAddressFamilies=AF_UNIX
+CapabilityBoundingSet=
+AmbientCapabilities=
+NoNewPrivileges=yes
+ProtectSystem=strict
+# Only the job folder of the data directory is visible: no settings, passwords, databases or other samples.
+TemporaryFileSystem=$DEST/data:ro
+BindPaths=$DEST/data/ghidra/job
+InaccessiblePaths=-/var/backups/lanpulse
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+UNIT
+cat > /etc/systemd/system/lanpulse-ghidra-run.path <<UNIT
+[Unit]
+Description=Watch for LanPulse Ghidra analysis requests
+
+[Path]
+PathExists=$DEST/data/ghidra/job/request
+Unit=lanpulse-ghidra-run.service
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+systemctl daemon-reload
+systemctl enable --now lanpulse-ghidra.path lanpulse-ghidra-run.path >/dev/null 2>&1 || true
 
 echo "==> Creating Python environment"
 python3 -m venv "$DEST/venv"

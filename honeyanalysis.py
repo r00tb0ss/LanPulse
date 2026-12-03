@@ -1012,6 +1012,10 @@ class HoneyAnalysis:
                                      + (f", from {defang(url)}" if url else ""), 3)
             except Exception:
                 log.debug("sample alert failed", exc_info=True)
+        if not row and stored:
+            ghidra = getattr(self.nm, "ghidra", None)
+            if ghidra is not None:
+                ghidra.maybe_auto(sha, a["kind"])
         self._prune_files()
         return True, sha
 
@@ -1730,6 +1734,11 @@ class HoneyAnalysis:
         with self.lock:
             return self.db.execute("SELECT 1 FROM samples WHERE sha256=?", (sha,)).fetchone() is not None
 
+    def sample_kind(self, sha: str) -> str:
+        with self.lock:
+            row = self.db.execute("SELECT kind FROM samples WHERE sha256=?", (str(sha or "").lower(),)).fetchone()
+        return str(row[0] or "") if row else ""
+
     def samples(self, limit: int = 100) -> dict:
         with self.lock:
             rows = self.db.execute("SELECT sha256, size, kind, type, first_seen, last_seen, seen, analysis FROM samples "
@@ -1784,6 +1793,8 @@ class HoneyAnalysis:
                 self.db.execute("UPDATE samples SET analysis=? WHERE sha256=?", (json.dumps(a), sha))
                 self.db.commit()
         a["malwarebazaar"] = cached_mb or {"status": "not_configured"}
+        ghidra = getattr(self.nm, "ghidra", None)
+        a["ghidra"] = ghidra.evidence(sha) if ghidra is not None else None
         urls = json.loads(urls or "[]")
         return {**a, "first_seen": first, "last_seen": last, "seen": seen, "ips": json.loads(ips or "[]"),
                 "urls": [{"value": u, "defanged": defang(u)} for u in urls], "names": json.loads(names or "[]"),

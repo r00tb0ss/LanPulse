@@ -1,0 +1,235 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (C) 2026 The LanPulse authors
+"""Optional Ghidra deep analysis. Ghidra itself is not installed in tests: the root run helper is stood in for by a
+thread that answers the job request the way ghidra-run.sh does."""
+import hashlib
+import json
+import os
+import pathlib
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from types import SimpleNamespace as NS
+from unittest import mock
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+
+import ghidralook
+
+ELF = b"\x7fELF" + b"\x01\x01\x01" + b"\x00" * 200
+SHA = hashlib.sha256(ELF).hexdigest()
+
+REPORT = {
+    "schema": 1, "ghidra_version": "12.1.4",
+    "program": {"format": "Executable and Linking Format (ELF)", "language": "ARM:LE:32:v5", "compiler": "default",
+                "image_base": "00008000", "entry_points": ["00008190"], "blocks": [{"name": ".text", "start": "00008000", "size": 4096, "perm": "r-x"}]},
+    "function_count": 3, "imports": [],
+    "functions": [{"name": "FUN_00012088", "address": "00012088", "size": 400, "score": 14,
+                   "why": ["calls socket, connect", "2 direct kernel call(s)"], "callers": 1, "syscalls": 2}],
+    "strings": [{"address": "0001b000", "value": "http://203.0.113.9/bins/arm5", "used_by": ["FUN_00012088"]},
+                {"address": "0001b100", "value": "8.8.4.4 \x1b[31mred", "used_by": []}],
+    "decompiled": [{"name": "FUN_00012088", "address": "00012088", "score": 14, "why": ["calls socket"], "truncated": False,
+                    "c": "void FUN_00012088(void) { connect(); }"}],
+}
+
+
+class Box:
+    """A data folder, a sample folder, and an installed-looking Ghidra."""
+
+    def __init__(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        t = pathlib.Path(self.tmp.name)
+        self.samples = t / "samples"
+        self.samples.mkdir()
+        (self.samples / SHA).write_bytes(ELF)
+        self.install = t / "ghidra"
+        (self.install / "app" / "support").mkdir(parents=True)
+        (self.install / "app" / "support" / "analyzeHeadless").write_text("#!/bin/sh\n")
+        (self.install / "lanpulse-installed.json").write_text(json.dumps({"version": "12.1.4", "java": "/usr/lib/jvm/x"}))
+        self.unit = t / "unit.path"
+        self.unit.write_text("")
+        self.nm = NS(data_dir=t / "data", args=NS(demo=False), settings={}, auth=NS(enabled=True), saved=0)
+        self.nm.save_settings = lambda: setattr(self.nm, "saved", self.nm.saved + 1)
+        self.patches = [mock.patch.object(ghidralook, "INSTALL_DIR", self.install),
+                        mock.patch.object(ghidralook, "RUN_UNIT", self.unit),
+                        mock.patch.object(ghidralook, "SETUP_UNIT", self.unit)]
+        for p in self.patches:
+            p.start()
+        self.g = ghidralook.Ghidra(self.nm, self.samples)
+
+    def close(self):
+        for p in self.patches:
+            p.stop()
+        self.tmp.cleanup()
+
+
+def fake_helper(job: pathlib.Path, state="done", report=REPORT, timeout=10):
+    """Answers one job request like ghidra-run.sh: checks the copied file, writes the report and the status."""
+    def run():
+        end = time.time() + timeout
+        while time.time() < end:
+            req = job / "request"
+            if req.exists():
+                sha = json.loads(req.read_text())["sha256"]
+                req.unlink()
+                assert hashlib.sha256((job / "sample.bin").read_bytes()).hexdigest() == sha
+                if state == "done":
+                    (job / "report.json").write_text(json.dumps(report))
+                (job / "log.txt").write_text("INFO  analysis done")
+                (job / "status.json").write_text(json.dumps({"state": state, "message": "Ghidra ran out of time (20 minutes)." if state == "failed" else "ok", "sha256": sha}))
+                return
+            time.sleep(0.02)
+    t = threading.Thread(target=run, daemon=True)
+    t.start()
+    return t
+
+
+class CleanReport(unittest.TestCase):
+    def test_rejects_non_objects(self):
+        with self.assertRaises(ValueError):
+            ghidralook.clean_report([1, 2])
+
+    def test_strips_control_characters_and_caps_lists(self):
+        raw = dict(REPORT, strings=[{"address": "1", "value": "a\x1b[2Jb" * 200, "used_by": ["f"] * 50}] * 2000,
+                   decompiled=[{"name": "f", "c": "x" * 50000}] * 30)
+        out = ghidralook.clean_report(raw)
+        self.assertEqual(len(out["strings"]), ghidralook.CAPS["strings"])
+        self.assertNotIn("\x1b", out["strings"][0]["value"])
+        self.assertLessEqual(len(out["strings"][0]["value"]), 300)
+        self.assertEqual(len(out["strings"][0]["used_by"]), 8)
+        self.assertEqual(len(out["decompiled"]), ghidralook.CAPS["decompiled"])
+        self.assertEqual(len(out["decompiled"][0]["c"]), 8000)
+
+    def test_bad_field_types_do_not_crash(self):
+        out = ghidralook.clean_report({"program": "x", "functions": [None, {"score": "lots"}], "strings": {}})
+        self.assertEqual(out["functions"], [{"name": "", "address": "", "size": 0, "score": 0, "why": [], "callers": 0, "syscalls": 0}])
+        self.assertEqual(out["strings"], [])
+
+    def test_iocs_come_from_strings(self):
+        iocs = ghidralook.report_iocs(ghidralook.clean_report(REPORT))
+        self.assertEqual([u["value"] for u in iocs["urls"]], ["http://203.0.113.9/bins/arm5"])
+        self.assertIn("8.8.4.4", [i["value"] for i in iocs["ips"]])
+
+
+class Queue(unittest.TestCase):
+    def setUp(self):
+        self.box = Box()
+        self.g = self.box.g
+        self.g.poll = 0.02
+
+    def tearDown(self):
+        self.box.close()
+
+    def wait(self, sha=SHA, timeout=10):
+        end = time.time() + timeout
+        while time.time() < end:
+            r = self.g.result(sha)
+            if r["status"] in ("done", "failed"):
+                return r
+            time.sleep(0.05)
+        self.fail("analysis did not finish")
+
+    def test_refuses_scripts_bad_hashes_and_missing_files(self):
+        self.assertFalse(self.g.enqueue("nothex")[0])
+        ok, err = self.g.enqueue(SHA, "script")
+        self.assertFalse(ok)
+        self.assertIn("programs", err)
+        ok, err = self.g.enqueue("0" * 64, "elf")
+        self.assertFalse(ok)
+        self.assertIn("no longer stored", err)
+
+    def test_refuses_when_not_installed(self):
+        (self.box.install / "lanpulse-installed.json").unlink()
+        ok, err = self.g.enqueue(SHA, "elf")
+        self.assertFalse(ok)
+        self.assertIn("not installed", err)
+
+    def test_full_run_stores_a_clean_report(self):
+        fake_helper(self.g.job)
+        self.assertEqual(self.g.enqueue(SHA, "elf"), (True, ""))
+        r = self.wait()
+        self.assertEqual(r["status"], "done", r)
+        self.assertEqual(r["report"]["program"]["language"], "ARM:LE:32:v5")
+        self.assertEqual(r["iocs"]["urls"][0]["value"], "http://203.0.113.9/bins/arm5")
+        self.assertTrue((self.g.reports / (SHA + ".json")).exists())
+        ev = self.g.evidence(SHA)
+        self.assertEqual(ev["suspicious_functions"][0]["address"], "00012088")
+        self.assertEqual(len(ev["strings_used_by_code"]), 1)
+
+    def test_helper_failure_is_reported_with_its_log(self):
+        fake_helper(self.g.job, state="failed")
+        self.g.enqueue(SHA, "elf")
+        r = self.wait()
+        self.assertEqual(r["status"], "failed")
+        self.assertIn("out of time", r["error"])
+        self.assertIn("analysis done", r["log"])
+
+    def test_a_changed_file_is_not_analyzed(self):
+        (self.box.samples / SHA).write_bytes(ELF + b"tampered")
+        self.g.enqueue(SHA, "elf")
+        r = self.wait()
+        self.assertEqual(r["status"], "failed")
+        self.assertIn("no longer matches", r["error"])
+        self.assertFalse((self.g.job / "request").exists())
+
+    def test_auto_queues_only_programs_when_turned_on(self):
+        with mock.patch.object(self.g, "enqueue") as enq:
+            self.g.maybe_auto(SHA, "elf")
+            enq.assert_not_called()
+            self.g.set_auto(True)
+            self.assertEqual(self.box.nm.saved, 1)
+            self.g.maybe_auto(SHA, "script")
+            enq.assert_not_called()
+            self.g.maybe_auto(SHA, "elf")
+            enq.assert_called_once_with(SHA, "elf")
+
+    def test_setup_request_checks_memory_and_does_not_stack(self):
+        with mock.patch.object(ghidralook, "ram_mb", return_value=1800):
+            ok, err = self.g.request_setup("install")
+        self.assertFalse(ok)
+        self.assertIn("4 GB", err)
+        with mock.patch.object(ghidralook, "ram_mb", return_value=8000):
+            self.assertEqual(self.g.request_setup("install"), (True, ""))
+            self.assertEqual(json.loads((self.g.base / "request").read_text())["action"], "install")
+            ok, err = self.g.request_setup("remove")
+        self.assertFalse(ok)
+        self.assertIn("in progress", err)
+        self.assertFalse(self.g.request_setup("rm -rf /")[0])
+
+    def test_status_reports_install_and_memory(self):
+        with mock.patch.object(ghidralook, "ram_mb", return_value=3000):
+            st = self.g.status()
+        self.assertTrue(st["installed"])
+        self.assertEqual(st["version"], "12.1.4")
+        self.assertFalse(st["ram_ok"])
+        self.assertTrue(st["helper_installed"])
+
+
+class Install(unittest.TestCase):
+    def test_run_service_is_sandboxed(self):
+        text = (ROOT / "install.sh").read_text()
+        unit = text.split("lanpulse-ghidra-run.service <<UNIT", 1)[1].split("\nUNIT\n", 1)[0]
+        for line in ("PrivateNetwork=yes", "IPAddressDeny=any", "CapabilityBoundingSet=\n", "NoNewPrivileges=yes",
+                     "ProtectSystem=strict", "MemoryMax=", "TemporaryFileSystem=$DEST/data:ro", "BindPaths=$DEST/data/ghidra/job"):
+            self.assertIn(line, unit)
+        self.assertNotIn("ReadWritePaths=$DEST/data\n", unit)
+
+    def test_download_is_checked_against_a_pinned_hash(self):
+        text = (ROOT / "ghidra-helper.sh").read_text()
+        self.assertRegex(text, r"GHIDRA_SHA256=[0-9a-f]{64}\n")
+        self.assertIn('sha256sum -c - || fail', text)
+        self.assertIn("MIN_RAM_MB=3400", text)
+
+    def test_runner_never_follows_links_and_has_a_time_limit(self):
+        text = (ROOT / "ghidra-run.sh").read_text()
+        self.assertIn("O_NOFOLLOW", text)
+        self.assertIn("timeout --kill-after=30 20m", text)
+        self.assertIn("-postScript LanPulseReport.java", text)
+        self.assertTrue((ROOT / "tools" / "ghidra" / "LanPulseReport.java").exists())
+
+
+if __name__ == "__main__":
+    unittest.main()
