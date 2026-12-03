@@ -61,6 +61,7 @@ from openvas import OpenVAS
 from public_scans import PublicScans
 from services import ServiceMonitor
 from honeypot import Honeypot
+from ghidralook import Ghidra
 from honeyanalysis import HoneyAnalysis, MAX_SAMPLE, clean_base_url, cert_fingerprint, installer_script, install_command, sensor_options
 from discovery import Discovery, classify_from_hints
 from unifi import UniFi, UniFiError
@@ -69,7 +70,7 @@ import snmpdisc
 from backup_ui import BACKUP_DIR, backup_archive_path, delete_backup_archive, list_backup_archives, prune_backups
 from runtime_telemetry import RuntimeTelemetry
 
-VERSION = "1.39.34"
+VERSION = "1.39.35"
 
 from concurrent.futures import ThreadPoolExecutor as _Pool
 ALERT_POOL = _Pool(max_workers=4, thread_name_prefix="lanpulse-alert")   # alerts can be raised from any thread, so they don't depend on the event loop
@@ -764,6 +765,7 @@ class LanPulse:
         self.services = ServiceMonitor(self)
         self.honeypot = Honeypot(self)
         self.honeyan = HoneyAnalysis(self, self.honeypot)       # sessions and malware from optional Cowrie sensors; the built-in honeypot is untouched
+        self.ghidra = Ghidra(self, self.honeyan.dir)            # optional Ghidra deep analysis of captured programs; off until installed
         self.openvas = OpenVAS(self)
         self.topology = Topology(self, self.data_dir / "topology.json")
         self.snmp = snmpdisc.SnmpDiscovery()
@@ -2819,6 +2821,54 @@ def build_app(nm: LanPulse) -> FastAPI:
         os.replace(tmp, request_file)
         log.info("YARA %s requested from the dashboard", action)
         return {"ok": True}
+
+    # Ghidra deep analysis (optional). Install/remove go to a root helper like YARA; each analysis runs in a
+    # sandboxed systemd service. The web process only writes request files and reads reports back.
+    @app.get("/api/ghidra/status")
+    async def ghidra_status():
+        return await asyncio.to_thread(nm.ghidra.status)
+
+    @app.post("/api/ghidra/manage")
+    async def ghidra_manage(request: Request):
+        try:
+            body = await request.json()
+        except Exception:
+            body = None
+        action = body.get("action") if isinstance(body, dict) else ""
+        if action not in ("install", "remove", "auto_on", "auto_off"):
+            return JSONResponse({"error": "Unknown Ghidra action."}, 400)
+        if nm.args.demo:
+            return JSONResponse({"error": "Not available in demo mode."}, 400)
+        if action in ("auto_on", "auto_off"):
+            await asyncio.to_thread(nm.ghidra.set_auto, action == "auto_on")
+            return {"ok": True}
+        if not nm.auth.enabled:
+            return JSONResponse({"error": "Set a dashboard login first. Installing Ghidra adds system packages, so administrator authentication is required."}, 403)
+        if not nm.ghidra.status()["helper_installed"]:
+            return JSONResponse({"error": "The Ghidra helper isn't installed yet. Re-run install.sh --upgrade from the terminal once."}, 400)
+        ok, err = await asyncio.to_thread(nm.ghidra.request_setup, action)
+        if not ok:
+            return JSONResponse({"error": err}, 409 if "progress" in err else 400)
+        return {"ok": True}
+
+    @app.get("/api/honeypot/sample/ghidra")
+    async def honeypot_sample_ghidra(sha: str):
+        return await asyncio.to_thread(nm.ghidra.result, sha)
+
+    @app.post("/api/honeypot/sample/ghidra")
+    async def honeypot_sample_ghidra_run(request: Request):
+        try:
+            body = await request.json()
+        except Exception:
+            body = None
+        sha = str(body.get("sha256") or "").lower() if isinstance(body, dict) else ""
+        if not re.fullmatch(r"[0-9a-f]{64}", sha) or not await asyncio.to_thread(nm.honeyan.sample_exists, sha):
+            return JSONResponse({"error": "That captured file was not found."}, 404)
+        kind = await asyncio.to_thread(nm.honeyan.sample_kind, sha)
+        ok, err = await asyncio.to_thread(nm.ghidra.enqueue, sha, kind)
+        if not ok:
+            return JSONResponse({"error": err}, 400)
+        return await asyncio.to_thread(nm.ghidra.result, sha)
 
     @app.post("/api/threats/abuseipdb/test")
     async def threats_abuseipdb_test():

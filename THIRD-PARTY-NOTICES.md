@@ -21,6 +21,8 @@ The GeoIP database reader (`mmdb.py`) is LanPulse's own code, written from the p
 | Program | Used for | License |
 |---|---|---|
 | [Nmap](https://nmap.org) | Port scans and OS detection (run as a separate program; also reads its `nmap-mac-prefixes` vendor list) | Nmap Public Source License (NPSL) |
+| [Ghidra](https://github.com/NationalSecurityAgency/ghidra) | Optional deep analysis of captured programs (downloaded only when the owner installs it from Settings > Ghidra; run as a separate program) | Apache-2.0 |
+| [OpenJDK](https://openjdk.org) / [Eclipse Temurin](https://adoptium.net) | Java runtime for Ghidra (installed with Ghidra when the system has no Java 21) | GPL-2.0 with Classpath Exception |
 
 Nmap is installed from your operating system's packages. If you redistribute LanPulse bundled with Nmap,
 read the NPSL first: it places conditions on redistribution.

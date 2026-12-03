@@ -176,3 +176,69 @@ function drawYaraSettings(body, engine, task) {
     else clearInterval(yaraSettingsPoll);
   }, 5000);
 }
+
+/* Settings > Ghidra: optional deep analysis of captured programs. Off until installed here. */
+let ghidraSettingsPoll = null;
+function ghidraSettingsOpen() {
+  return !$("settings").classList.contains("hidden") && setTab === "ghidra";
+}
+async function renderGhidraSettings(body) {
+  clearInterval(ghidraSettingsPoll);
+  body.innerHTML = `<div class="loading-line"><i class="fa-solid fa-spinner fa-spin"></i>Checking Ghidra…</div>`;
+  const st = await api("/api/ghidra/status", "GET");
+  if (!ghidraSettingsOpen()) return;
+  if (!st) {
+    body.innerHTML = `<p class="hint">Couldn't retrieve Ghidra status. Check the LanPulse service and try again.</p>`;
+    return;
+  }
+  const task = st.task || {};
+  const running = ["queued", "installing"].includes(task.state);
+  const helper = !!st.helper_installed, login = !!st.login, installed = !!st.installed;
+  const gb = (mb) => (Number(mb || 0) / 1024).toFixed(1) + " GB";
+  const blocked = !helper || !login || running;
+  body.innerHTML = `
+    <div class="upd-head"><i class="fa-solid fa-microscope"></i><div><b>Ghidra deep analysis</b>
+      <span>${installed ? "installed · Ghidra " + esc(st.version || "") : "not installed"}${st.running ? " · analyzing a file now" : ""}${st.queue ? " · " + Number(st.queue) + " waiting" : ""}</span></div></div>
+    <p class="hint">Ghidra is the NSA's open-source reverse-engineering tool. LanPulse can run it on programs your honeypot captures to list
+      their functions, the text and addresses they use, direct kernel calls, and decompiled C for the most suspicious parts. It reads the file and never runs it.
+      Each analysis runs in a locked-down service with no network, a 3 GB memory cap and a 20-minute limit.</p>
+    <p class="hint">Installing downloads about 450 MB (Ghidra and, if needed, Java 21) and uses about 2 GB of disk. Ghidra needs about 4 GB of memory, so it is not offered on small boards like a Pi Zero.</p>
+    ${!helper ? `<div class="upd-note warn"><i class="fa-solid fa-circle-info"></i><div><b>Settings helper not installed.</b>
+      Run <code>sudo ./install.sh --upgrade</code> on the LanPulse server once.</div></div>` : ""}
+    ${!login ? `<div class="upd-note warn"><i class="fa-solid fa-lock"></i><div><b>Set a dashboard login first.</b>
+      Installing Ghidra adds system packages, so it is available only with a password-protected dashboard.</div></div>` : ""}
+    ${!st.ram_ok ? `<div class="upd-note warn"><i class="fa-solid fa-memory"></i><div><b>Not enough memory.</b>
+      This machine has ${gb(st.ram_mb)}; Ghidra needs about 4 GB.</div></div>` : ""}
+    ${task.message ? `<div class="upd-note ${task.state === "failed" ? "bad" : task.state === "done" ? "ok" : "busy"}"><i class="fa-solid fa-circle-info"></i><div><b>${esc(task.message)}</b></div></div>` : ""}
+    <div class="chan"><div class="chan-head"><i class="fa-solid fa-box-open ci"></i><div class="txt"><b>Ghidra</b>
+      <small>${installed ? "Ghidra " + esc(st.version) + " · Java at " + esc(st.java || "?") : "Not installed"} · ${gb(st.ram_mb)} memory</small></div></div>
+      <div class="btns">
+        ${installed
+          ? `<button class="btn" id="ghidraInstall" ${blocked ? "disabled" : ""}><i class="fa-solid fa-screwdriver-wrench"></i>Repair</button>
+             <button class="btn ghost" id="ghidraRemove" ${blocked ? "disabled" : ""}><i class="fa-solid fa-trash"></i>Remove Ghidra</button>`
+          : `<button class="btn primary" id="ghidraInstall" ${blocked || !st.ram_ok ? "disabled" : ""}><i class="fa-solid fa-download"></i>Install Ghidra</button>`}
+      </div>
+    </div>
+    <div class="chan"><div class="chan-head"><i class="fa-solid fa-robot ci"></i><div class="txt"><b>Analyze new programs automatically</b>
+      <small>When on, every new Linux or Windows program the honeypot captures is queued for Ghidra. One file is analyzed at a time.</small></div></div>
+      <div class="btns"><button class="btn" id="ghidraAuto" ${!installed ? "disabled" : ""}>${st.auto ? "Turn off" : "Turn on"}</button></div>
+    </div>
+    ${task.log ? `<details class="upd-log" ${task.state === "failed" ? "open" : ""}><summary>Ghidra setup log</summary><pre>${esc(task.log)}</pre></details>` : ""}
+  `;
+  const send = async (action, prompt) => {
+    if (prompt && !confirm(prompt)) return;
+    const result = await api("/api/ghidra/manage", "POST", {action});
+    if (result) {
+      toast(action.startsWith("auto") ? "Saved" : "Ghidra task queued");
+      renderGhidraSettings(body);
+    }
+  };
+  $("ghidraInstall")?.addEventListener("click", () => send("install",
+    "Download Ghidra (about 450 MB, checked against a pinned checksum) and Java 21 if needed, and install them on this server?"));
+  $("ghidraRemove")?.addEventListener("click", () => send("remove", "Remove Ghidra from this server? Saved reports are kept."));
+  $("ghidraAuto")?.addEventListener("click", () => send(st.auto ? "auto_off" : "auto_on"));
+  if (running) ghidraSettingsPoll = setInterval(() => {
+    if (ghidraSettingsOpen()) renderGhidraSettings(body);
+    else clearInterval(ghidraSettingsPoll);
+  }, 5000);
+}

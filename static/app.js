@@ -647,6 +647,8 @@ function renderSettings() {
     renderScanner(body);
   } else if (setTab === "yara") {
     renderYaraSettings(body);
+  } else if (setTab === "ghidra") {
+    renderGhidraSettings(body);
   } else if (setTab === "backup") {
     renderBackupSettings(body);
   } else if (setTab === "update") {
