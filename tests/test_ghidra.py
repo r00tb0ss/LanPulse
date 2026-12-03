@@ -228,7 +228,18 @@ class Install(unittest.TestCase):
         self.assertIn("O_NOFOLLOW", text)
         self.assertIn("timeout --kill-after=30 20m", text)
         self.assertIn("-postScript LanPulseReport.java", text)
+        # The launcher saves the JDK path under the user's config folder; /root is read-only in the sandbox.
+        self.assertIn('XDG_CONFIG_HOME="$W/home/.config"', text)
+        self.assertIn("-Duser.home=$W/home", text)
         self.assertTrue((ROOT / "tools" / "ghidra" / "LanPulseReport.java").exists())
+
+    def test_ghidra_box_does_not_reopen_the_sample_on_click(self):
+        # The sample view reloads the sample for any click inside an element with data-sha, which made the
+        # Log expander jump instead of opening.
+        js = (ROOT / "static" / "malwareview.js").read_text()
+        box = js.split("function potGhidraBox", 1)[1].split("\n}", 1)[0]
+        self.assertNotIn("data-sha=", box)
+        self.assertIn("data-ghidra-sha=", box)
 
 
 if __name__ == "__main__":
