@@ -320,8 +320,16 @@ class Workspace:
         if (r.get("go") or {}).get("main_functions"):
             lines.append("Go main package: " + ", ".join(r["go"]["main_functions"][:40]))
         t = r.get("mirai_table")
-        if t:
-            lines.append(f"Encrypted string table: {t.get('total')} entries, " + ("decrypted" if t.get("decrypted") else "not decrypted"))
+        if t and t.get("decrypted"):
+            lines.append(f"Encrypted string table: {t.get('total')} entries built in {t.get('init_name') or t.get('init')}, "
+                         f"decrypted by LanPulse ({t.get('key')}); call string_table to read it."
+                         + (" Domains inside: " + ", ".join(t.get("domains")[:20]) if t.get("domains") else ""))
+        elif t:
+            lines.append(f"Encrypted string table: {t.get('total')} entries built in {t.get('init_name') or t.get('init')}, "
+                         "not decrypted by the known schemes; its entries can be read with read_bytes and tried with decrypt.")
+        elif r.get("string_table_search") is not None:
+            lines.append("No Mirai-style encrypted string table was found, so the program's text is probably in plain "
+                         "strings (use search_strings).")
         lines.append("Highest-scoring functions:")
         lines += [self._line(f) for f in top]
         return "\n".join(lines)

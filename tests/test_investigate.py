@@ -108,6 +108,17 @@ class Tools(unittest.TestCase):
         self.assertIn("No encrypted string table", self.ws.call("string_table", {}))
         self.assertIn("Highest-scoring functions", self.ws.overview())
 
+    def test_overview_points_at_the_string_table(self):
+        table = {"total": 60, "init": "0001a000", "init_name": "FUN_0001a000", "decrypted": True,
+                 "key": "single-byte XOR 0x22 (classic Mirai)", "domains": ["c2.example.test"], "entries": []}
+        ws = ghidratools.Workspace({"mirai_table": table}, None, b"")
+        self.assertIn("call string_table", ws.overview())
+        self.assertIn("c2.example.test", ws.overview())
+        ws = ghidratools.Workspace({"string_table_search": {"supported": True}}, None, b"")
+        self.assertIn("plain strings", ws.overview())
+        self.assertIn("string_table early", analyst.INVESTIGATOR_SYSTEM_PROMPT)
+        self.assertIn("self-label", analyst.INVESTIGATOR_SYSTEM_PROMPT)
+
     def test_output_is_capped(self):
         idx = ghidralook.clean_index({"functions": [{"name": "FUN_%05x" % i, "address": "%x" % i, "why": ["x" * 150]}
                                                     for i in range(80)]})
