@@ -470,7 +470,14 @@ pinned SHA-256 before unpacking anything, and installs Java 21 if the system has
 so it is not offered on small boards such as a Raspberry Pi with less. Then press **Analyze with Ghidra** on a sample, or
 switch on **Analyze new programs automatically** to queue every new capture. One file is analyzed at a time.
 
-**What the report shows.** Each sample gets a **Deep analysis** section with:
+**Where to find it.** Open **Honeypot > Artifacts > Deep analysis**. It lists every program Ghidra has analyzed or has
+queued, with a search box and filters (score 60+, YARA match, AI report, decrypted string table, queued or failed). Pick
+one to see its **Ghidra** and **AI analyst** tabs. A file's own report under **Captured files** is split into **Summary**,
+**Indicators** and **File** tabs and links to its deep analysis at the bottom. Every file has a **Report** button that opens
+a printable analysis report (PDF too, when the server can make one) with the static triage, indicators, Ghidra results,
+the AI investigation and the decompiled code; it is also in the Reports menu while the file is open.
+
+**What the report shows.** Each program's **Ghidra** tab shows:
 
 - the processor, the function count and the **functions worth a look**, scored on the network and process calls, direct
   kernel calls, telling strings and XOR decoding they contain, with decompiled C for the most suspicious ones;
@@ -489,7 +496,7 @@ switch on **Analyze new programs automatically** to queue every new capture. One
   CreateRemoteThread, URLDownloadToFile, registry and service persistence);
 - the text the code uses, imported functions and the indicators found in them.
 
-**Investigate step by step.** Next to **Analyze with AI** in the sample view, this button lets your configured AI model
+**Investigate step by step.** Next to **Analyze with AI** in a program's **AI analyst** tab, this button lets your configured AI model
 work through the Ghidra results itself. It can list and open functions (callers, callees, strings, kernel calls and
 decompiled C), search strings, read raw bytes at an address, and try LanPulse's fixed decryptors (XOR, single-byte XOR
 search, RC4, base64 and the Mirai arm5 scheme). Every step shows what the model wanted to learn, the tool it picked and

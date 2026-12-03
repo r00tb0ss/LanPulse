@@ -23,6 +23,251 @@ MAX_SAMPLE_DETAILS = 25             # malware samples described in full
 MAX_SESSION_DETAILS = 8             # sessions with their attack timeline
 _CTRL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 
+_MD_CELL = re.compile(r"^\s*\|.*\|\s*$")
+
+
+def md_blocks(doc: Doc, text: str):
+    """An AI answer's Markdown (headings, bullets, pipe tables, bold, code) as report blocks. Only the structure is kept;
+    everything stays escaped text, and indicators are defanged like the rest of the report."""
+    para, bullets, table = [], [], []
+
+    def plain(t):
+        return inert(re.sub(r"\*\*([^*]+)\*\*|`([^`]+)`", lambda m: m.group(1) or m.group(2), t), 1200)
+
+    def flush():
+        if para:
+            doc.p(plain(" ".join(para)))
+            para.clear()
+        if bullets:
+            doc.bullets([plain(b) for b in bullets])
+            bullets.clear()
+        if table:
+            rows = [[plain(c) for c in r] for r in table if not all(re.fullmatch(r":?-{2,}:?", c) for c in r)]
+            if rows:
+                width = len(rows[0])
+                doc.table(rows[0], [(r + [""] * width)[:width] for r in rows[1:]])
+            table.clear()
+    for raw in str(text or "").splitlines():
+        line = raw.rstrip()
+        if _MD_CELL.match(line):
+            if not table:
+                flush()
+            table.append([c.strip() for c in line.strip()[1:-1].split("|")])
+            continue
+        if table:
+            flush()
+        h = re.match(r"^#{1,6}\s+(.*)$", line)
+        li = re.match(r"^\s*(?:[-*]|\d+[.)])\s+(.*)$", line)
+        if h:
+            flush()
+            doc.h3(plain(h.group(1)))
+        elif li:
+            if para:
+                doc.p(plain(" ".join(para)))
+                para.clear()
+            bullets.append(li.group(1))
+        elif line.strip():
+            if bullets:
+                flush()
+            para.append(line.strip())
+        else:
+            flush()
+    flush()
+
+
+def _ghidra_summary(g: dict) -> list[tuple]:
+    rep = g.get("report") or {}
+    prog = rep.get("program") or {}
+    sus = [f for f in rep.get("functions") or [] if isinstance(f, dict) and f.get("score")]
+    lang = {"go": "Go", "rust": "Rust"}.get(rep.get("language") or "", "")
+    go = rep.get("go") or {}
+    return [("Ghidra", f"{rep.get('ghidra_version') or ''}, analysed {when(g.get('analyzed_at'))}"
+             + (f", took {round(g.get('seconds'))} s" if g.get("seconds") else "")),
+            ("Processor", prog.get("language")), ("Format", prog.get("format")), ("Compiler", prog.get("compiler")),
+            ("Functions", f"{rep.get('function_count') or 0:,}"), ("Flagged", len(sus)),
+            ("Language", (lang + (f", {go.get('named'):,} function names recovered" if go.get("named") else "")) if lang else ""),
+            ("Unpacked", {"upx": "Unpacked from UPX before analysis", "upx-failed": "UPX-packed; could not unpack, so most code is hidden"}.get(rep.get("unpacked") or "", ""))]
+
+
+def build_sample(a: dict, g: dict | None, inv: dict | None, sessions_note: str = "") -> Doc:
+    """One captured file, everything LanPulse knows about it: static triage, indicators, Ghidra and the AI analyst."""
+    sha = a.get("sha256", "")
+    name = (a.get("names") or [""])[0].rstrip("/").rsplit("/", 1)[-1] if a.get("names") else ""
+    g = g if isinstance(g, dict) and g.get("status") == "done" else None
+    rep = (g or {}).get("report") or {}
+    inv = inv if isinstance(inv, dict) and inv.get("state") in ("done", "stopped", "failed") else None
+    iocs = a.get("iocs") or {}
+    y = a.get("yara") or {}
+    sus = [f for f in rep.get("functions") or [] if isinstance(f, dict) and f.get("score")]
+    ind_rows = []
+    for k, label in (("ips", "IP"), ("domains", "Domain"), ("urls", "URL")):
+        for x in iocs.get(k) or []:
+            if isinstance(x, dict):
+                ind_rows.append([label, inert(x.get("defanged") or x.get("value"), 300), "inside the file" + (f" ({x['source']})" if x.get("source") else "")])
+    for k, label in (("irc_servers", "IRC server"), ("irc_channels", "IRC channel"), ("emails", "Email"), ("wallets", "Wallet"), ("ssh_keys", "SSH key")):
+        for x in iocs.get(k) or []:
+            ind_rows.append([label, inert(x.get("value") if isinstance(x, dict) else x, 300), "inside the file"])
+    for k, label in (("ips", "IP"), ("domains", "Domain"), ("urls", "URL")):
+        for x in ((g or {}).get("iocs") or {}).get(k) or []:
+            v = inert(x.get("defanged") or x.get("value"), 300) if isinstance(x, dict) else inert(x, 300)
+            if not any(r[1] == v for r in ind_rows):
+                ind_rows.append([label, v, "found by Ghidra" + (f" ({x['source']})" if isinstance(x, dict) and x.get("source") else "")])
+    for ip in a.get("ips") or []:
+        ind_rows.append(["Source IP", inert(ip), "sent the file to the honeypot"])
+    for u in a.get("urls") or []:
+        ind_rows.append(["Download URL", inert(u.get("defanged") or u.get("value") if isinstance(u, dict) else u), "where the attacker fetched it from"])
+
+    doc = Doc(f"Sample analysis: {name or sha[:16]}", f"{a.get('type') or 'Captured file'}. Captured by the honeypot and analysed statically; it was never run.")
+    doc.kpi("Static score", f"{a.get('score', 0)} / 100", _tone(a.get("score", 0) >= 60, 1, 0))
+    doc.kpi("YARA matches", len(y.get("matches") or []), _tone(len(y.get("matches") or []), 1, 0))
+    doc.kpi("Flagged functions", len(sus) if g else "n/a")
+    doc.kpi("Indicators", len(ind_rows))
+
+    doc.h("Summary")
+    if a.get("families"):
+        doc.p("Looks like: " + ", ".join(a["families"]) + ". This is a hint from the text inside the file, not a verdict.")
+    if inv and inv.get("answer"):
+        first = next((ln.strip(" #*") for ln in str(inv["answer"]).splitlines() if ln.strip() and not ln.lstrip().startswith(("#", "|"))), "")
+        if first:
+            doc.p("AI analyst: " + inert(re.sub(r"\*\*([^*]+)\*\*|`([^`]+)`", lambda m: m.group(1) or m.group(2), first), 600))
+    doc.kv([("Name", name), ("SHA-256", sha), ("Type", a.get("type")), ("Size", f"{(a.get('size') or 0):,} bytes"),
+            ("Entropy", f"{a.get('entropy')} of 8" if a.get("entropy") is not None else ""),
+            ("First / last seen", f"{when(a.get('first_seen'))} / {when(a.get('last_seen'))}"), ("Times captured", a.get("seen")),
+            ("Behaviour tags", ", ".join(a.get("tags") or []))])
+    if a.get("score_evidence"):
+        doc.h("Why this score")
+        doc.table(["Indicator", "Points", "Confidence", "Source", "Explanation"],
+                  [[e.get("label"), f"+{e.get('points')}", e.get("confidence"), e.get("source"),
+                    inert((e.get("explanation") or "") + (f" Evidence: {e['evidence']}" if e.get("evidence") else ""), 500)] for e in a["score_evidence"]],
+                  [3, 1, 1.4, 2, 6])
+    for n in (a.get("notes") or [])[:10]:
+        doc.note(n)
+
+    beh = (a.get("script_analysis") or {}).get("behaviors") or []
+    deob = a.get("deobfuscation") or {}
+    arch = a.get("archive") or {}
+    if beh or deob or arch or a.get("decoded") or a.get("from_archives"):
+        doc.h("Script and archive analysis")
+        if a.get("from_archives"):
+            doc.bullets([f"Found as {inert(x.get('path'))} inside {x.get('type') or 'another capture'} ({str(x.get('sha256', ''))[:16]})" for x in a["from_archives"] if isinstance(x, dict)])
+        if beh:
+            doc.table(["Behaviour", "ATT&CK", "Confidence", "Evidence"], [[b.get("label"), b.get("attack"), b.get("confidence"),
+                      "; ".join(f"line {e.get('line')}: {inert(e.get('text'), 160)}" for e in (b.get("evidence") or [])[:3])] for b in beh], [3, 1.5, 1.3, 7])
+        if deob.get("techniques"):
+            doc.table(["Hiding trick undone", "Times"], [[t.get("how"), t.get("count")] for t in deob["techniques"]], [8, 1])
+        if deob.get("downloads"):
+            doc.table(["Tool", "From", "Saved as", "Built for"], [[d.get("tool"), inert(d.get("url")), inert(d.get("saved_as") or d.get("save_as") or ""),
+                      d.get("arch") or ""] for d in deob["downloads"]], [1.2, 6, 3, 1.6])
+        for d in (a.get("decoded") or [])[:6]:
+            doc.h3(f"Decoded {d.get('type')} ({d.get('how')}, line {d.get('line')})")
+            doc.code(inert(d.get("text"), 4000), 4000)
+        if arch.get("members"):
+            doc.table(["File in archive", "Type", "Size", "Score"], [[inert(m.get("path")), m.get("type"), f"{(m.get('size') or 0):,}", m.get("score", "")]
+                      for m in arch["members"]], [6, 4, 1.5, 1])
+
+    doc.h("Indicators (defanged)")
+    doc.table(["Kind", "Value", "Where it was found"], ind_rows, [1.5, 6, 3], empty="No network indicators were found in or around this file.")
+    extra = [("Ports referenced", ", ".join(str(p) for p in iocs.get("ports") or [])),
+             ("Program names for each processor", ", ".join(inert(x) for x in iocs.get("payload_names") or [])),
+             ("Embedded logins", ", ".join(f"{c.get('username') or '?'}:{c.get('password')} ({c.get('service')})" for c in iocs.get("credentials") or [] if isinstance(c, dict))),
+             ("Saved by the attacker as", ", ".join(inert(n) for n in a.get("names") or []))]
+    doc.kv(extra)
+    if a.get("sessions"):
+        doc.table(["Session that brought it", "From", "When"], [[s_.get("id"), inert(s_.get("ip")), when(s_.get("start"))] for s_ in a["sessions"]], [4, 3, 3])
+
+    doc.h("Rules and reputation")
+    if y.get("matches"):
+        doc.table(["YARA rule", "Rule file", "Tags", "Description"], [[m.get("rule"), m.get("file"), ", ".join(m.get("tags") or []), m.get("description")] for m in y["matches"]], [3, 3, 2, 6])
+    else:
+        doc.note(f"YARA: no rule matched ({y.get('scan_status') or 'not scanned'}). No match does not prove the file is safe.")
+    mb = a.get("malwarebazaar") or {}
+    if mb.get("status") == "found":
+        doc.kv([("MalwareBazaar", f"Exact SHA-256 match: {mb.get('signature') or 'malware sample'}"), ("File type", mb.get("file_type")),
+                ("First seen there", mb.get("first_seen")), ("Tags", ", ".join(mb.get("tags") or []))])
+    elif mb.get("status") == "not_found":
+        doc.note("MalwareBazaar has no entry for this hash. That does not mean the file is safe.")
+    elf = a.get("elf") or {}
+    if elf:
+        doc.kv([("ELF kind", f"{elf.get('bits')}-bit {elf.get('type')}"), ("Entry point", elf.get("entry")), ("Loader", elf.get("interp") or "none (static)"),
+                ("Libraries", ", ".join(elf.get("needed") or []))])
+
+    doc.h("Ghidra deep analysis")
+    if not g:
+        doc.p("Not analysed with Ghidra." if a.get("kind") in ("elf", "pe") else "Not applicable: Ghidra disassembles programs, and this file is not one.")
+    else:
+        doc.kv(_ghidra_summary(g))
+        for n in rep.get("go_notes") or []:
+            doc.note(n)
+        doc.h3("Functions worth a look")
+        doc.table(["Function", "Address", "Score", "Why it was flagged"], [[f.get("name"), f.get("address"), f.get("score"), "; ".join(f.get("why") or [])] for f in sus],
+                  [3, 2, 1, 7], empty="No function stood out.")
+        mains = (rep.get("go") or {}).get("main_functions") or []
+        if mains:
+            doc.h3(f"The author's own functions (Go main package, {len(mains)})")
+            doc.p(", ".join(str(m) for m in mains))
+        t = rep.get("mirai_table") or {}
+        if t.get("decrypted"):
+            doc.h3("Decrypted string table")
+            doc.kv([("Entries", f"{t.get('readable')} of {t.get('total')} read as text"), ("Key", t.get("key")), ("Built in", t.get("init_name") or t.get("init")),
+                    ("Domains inside", ", ".join(inert(d) for d in t.get("domains") or []))])
+            doc.table(["#", "Text", "Reads as"], [[e.get("id"), inert(e.get("text"), 200), (f"port {e['as_port']}?" if e.get("as_port") is not None else "") + (f" IPv4 {inert(e['as_ipv4'])}?" if e.get("as_ipv4") else "")]
+                      for e in t.get("entries") or []], [0.6, 7, 2.4])
+        elif t:
+            doc.note(f"Encrypted string table found in {t.get('init_name') or t.get('init')} ({t.get('total')} entries) but not decrypted. {t.get('note') or ''}")
+        kc = rep.get("kernel_calls") or {}
+        if kc:
+            doc.h3(f"Kernel calls it makes directly ({rep.get('syscall_table') or ''})")
+            doc.p(", ".join(f"{k}{' x' + str(v) if v > 1 else ''}" for k, v in sorted(kc.items(), key=lambda kv: -kv[1])))
+        used = [x for x in rep.get("strings") or [] if x.get("used_by")]
+        if used:
+            doc.h3("Text the code uses")
+            doc.table(["Address", "Text", "Used by"], [[x.get("address"), inert(x.get("value"), 300), ", ".join(x.get("used_by") or [])] for x in used], [1.6, 6, 3])
+        if rep.get("imports"):
+            doc.h3(f"Imported functions ({len(rep['imports'])})")
+            doc.p(", ".join(rep["imports"]))
+
+    doc.h("AI analyst")
+    if not inv:
+        doc.p("No step-by-step investigation has been run for this file. A one-time \"Analyze with AI\" answer is not stored, so it is not in this report.")
+    else:
+        doc.note(f"{'Local AI' if inv.get('local') else 'Cloud/provider AI'} · {inv.get('provider') or ''} · {inv.get('model') or ''} · "
+                 f"{len(inv.get('steps') or [])} read-only steps · {inv.get('state')}" + (f" · question: {inv['question']}" if inv.get("question") else ""))
+        if inv.get("error"):
+            doc.p("The investigation stopped with an error: " + clean(inv["error"], 400))
+        md_blocks(doc, inv.get("answer") or "")
+        if inv.get("steps"):
+            doc.h3("What the AI looked at")
+            doc.table(["#", "Step", "Tool call"], [[st.get("n"), inert(st.get("thought") or "", 300),
+                      f"{st.get('tool')}({', '.join(f'{k}={v}' for k, v in (st.get('args') or {}).items())})" + ("" if st.get("ok", True) else " · error")]
+                      for st in inv["steps"]], [0.5, 5, 5])
+
+    if rep.get("decompiled"):
+        doc.h("Appendix: decompiled code")
+        doc.note("Ghidra's C-like reconstruction of the most suspicious functions. Names and types are Ghidra's guesses.")
+        for d in rep["decompiled"]:
+            doc.h3(f"{d.get('name')} at {d.get('address')}" + (" (shortened)" if d.get("truncated") else ""))
+            doc.code(inert(d.get("c"), 12000))
+    if a.get("strings"):
+        doc.h("Appendix: readable text inside the file")
+        doc.code(inert("\n".join(a["strings"][:400]), 16000), 16000)
+    doc.note("Static analysis only. The file was never run. Findings are evidence for triage, not proof of intent or authorship.")
+    return doc
+
+
+def gather_sample(nm, sha: str) -> Doc:
+    import analyst
+    sha = str(sha or "").lower()
+    if not re.fullmatch(r"[0-9a-f]{64}", sha):
+        raise KeyError(sha)
+    a = nm.honeyan.sample(sha, scan_yara=False)
+    if not a:
+        raise KeyError(sha)
+    ghidra = getattr(nm, "ghidra", None)
+    g = _safe(ghidra.result, sha) if ghidra else None
+    inv = _safe(analyst.investigation, sha, nm)
+    return build_sample(a, g, inv)
+
+
 # kind -> (menu title, which tab it belongs to, uses a time range)
 KINDS = {
     "executive": ("Executive security report", "network", True),
@@ -106,6 +351,17 @@ class Doc:
         self.blocks.append({"t": "note", "text": clean(text, 1200)})
         return self
 
+    def h3(self, text):
+        self.blocks.append({"t": "h3", "text": clean(text, 160)})
+        return self
+
+    def code(self, text, n: int = 12000):
+        """Preformatted text (decompiled code, string tables). It is escaped like everything else."""
+        text = "\n".join(clean(line, 400) for line in str(text or "").splitlines())[:n]
+        if text.strip():
+            self.blocks.append({"t": "code", "text": text})
+        return self
+
     def bullets(self, items):
         items = [clean(i, 500) for i in items if i]
         if items:
@@ -142,6 +398,10 @@ def render_html(doc: Doc, meta: dict) -> str:
             out.append(f"<p>{e(b['text'])}</p>")
         elif t == "note":
             out.append(f"<p class='note'>{e(b['text'])}</p>")
+        elif t == "h3":
+            out.append(f"<h3>{e(b['text'])}</h3>")
+        elif t == "code":
+            out.append(f"<pre>{e(b['text'])}</pre>")
         elif t == "list":
             out.append("<ul>" + "".join(f"<li>{e(i)}</li>" for i in b["items"]) + "</ul>")
         elif t == "kv":
@@ -180,6 +440,8 @@ header{border-bottom:3px solid #0ea5e9;padding-bottom:10px;margin-bottom:16px}
 h1{margin:2px 0 4px;font-size:24px}.sub{margin:0;color:#334155}.meta{margin:4px 0 0;color:#64748b;font-size:11px}
 h2{margin:24px 0 8px;font-size:16px;color:#0b4a6e;border-bottom:1px solid #e2e8f0;padding-bottom:4px;break-after:avoid}
 p{margin:6px 0}.note{color:#64748b;font-size:11px}
+h3{margin:14px 0 4px;font-size:13px;color:#111827;break-after:avoid}
+pre{font:10.5px/1.45 ui-monospace,Menlo,Consolas,monospace;background:#f8fafc;border:1px solid #e2e8f0;border-radius:6px;padding:8px 10px;white-space:pre-wrap;overflow-wrap:anywhere;margin:6px 0}
 ul{margin:6px 0 6px 18px;padding:0}li{margin:2px 0}
 dl{display:grid;grid-template-columns:max-content 1fr;gap:3px 14px;margin:8px 0;font-size:12px}dt{color:#64748b}dd{margin:0;word-break:break-all}
 .kpis{display:flex;gap:10px;flex-wrap:wrap;margin:0 0 8px}
@@ -212,7 +474,7 @@ def render_pdf(doc: Doc, meta: dict) -> bytes:
     from reportlab.lib.pagesizes import A4
     from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
     from reportlab.lib.units import mm
-    from reportlab.platypus import KeepTogether, Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
+    from reportlab.platypus import KeepTogether, Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle, XPreformatted
 
     base = getSampleStyleSheet()
     body = ParagraphStyle("b", parent=base["BodyText"], fontSize=9.5, leading=13)
@@ -248,6 +510,11 @@ def render_pdf(doc: Doc, meta: dict) -> bytes:
             story.append(Paragraph(_pdf_text(b["text"]), body))
         elif k == "note":
             story.append(Paragraph(_pdf_text(b["text"]), small))
+        elif k == "h3":
+            story.append(Paragraph("<b>" + _pdf_text(b["text"]) + "</b>", ParagraphStyle("h3", parent=body, spaceBefore=6, spaceAfter=2)))
+        elif k == "code":
+            mono = ParagraphStyle("pre", parent=cell, fontName="Courier", fontSize=7, leading=8.6)
+            story.append(XPreformatted(html.escape(b["text"].encode("cp1252", "replace").decode("cp1252"), quote=False), mono))
         elif k == "list":
             for i in b["items"]:
                 story.append(Paragraph("&bull; " + _pdf_text(i), body))
@@ -594,7 +861,7 @@ def build_campaigns(c: dict, hours: int) -> Doc:
     return doc
 
 
-def build_malware(samples: dict, details: list[dict], yara: dict | None, hours: int) -> Doc:
+def build_malware(samples: dict, details: list[dict], yara: dict | None, hours: int, deep: dict | None = None) -> Doc:
     rows = samples.get("samples", [])
     doc = Doc("Malware samples and YARA", "Files attackers uploaded to the honeypot, analysed statically. None was run.")
     doc.kpi("Samples", f"{samples.get('total', len(rows)):,}").kpi("High score (60+)", sum(1 for r in rows if (r.get("score") or 0) >= 60), _tone(sum(1 for r in rows if (r.get("score") or 0) >= 60), 99, 0))
@@ -638,6 +905,16 @@ def build_malware(samples: dict, details: list[dict], yara: dict | None, hours: 
             doc.note(f"YARA scan status: {y.get('scan_status')}; no rule matched. No match does not prove the file is safe.")
         for n in (a.get("notes") or [])[:4]:
             doc.note(n)
+        g, inv = (deep or {}).get(sha, (None, None))
+        if isinstance(g, dict) and g.get("status") == "done":
+            rep = g.get("report") or {}
+            sus = [f for f in rep.get("functions") or [] if isinstance(f, dict) and f.get("score")]
+            doc.p(f"Ghidra: {(rep.get('program') or {}).get('language') or '?'}, {rep.get('function_count') or 0:,} functions, {len(sus)} flagged"
+                  + (": " + ", ".join(str(f.get("name")) for f in sus[:6]) if sus else "") + ".")
+        if isinstance(inv, dict) and inv.get("answer"):
+            first = next((ln.strip(" #*") for ln in str(inv["answer"]).splitlines() if ln.strip() and not ln.lstrip().startswith(("#", "|", "-", "*"))), "")
+            if first:
+                doc.p("AI analyst: " + inert(re.sub(r"\*\*([^*]+)\*\*|`([^`]+)`", lambda m: m.group(1) or m.group(2), first), 500))
     if samples.get("total", 0) > len(details):
         doc.note(f"Full detail is shown for the {len(details)} highest-scoring samples. The rest are in the table above and in LanPulse.")
     return doc
@@ -752,7 +1029,12 @@ def gather(nm, kind: str, hours: int = 168) -> Doc:
         samples = ha.samples(2000)
         ranked = sorted(samples.get("samples", []), key=lambda r: (-(r.get("score") or 0), -(r.get("last_seen") or 0)))[:MAX_SAMPLE_DETAILS]
         details = [d for d in (_safe(ha.sample, r["sha256"], scan_yara=False, default=None) for r in ranked) if d]
-        return build_malware(samples, details, _safe(ha.yara.status), hours)
+        ghidra = getattr(nm, "ghidra", None)
+        deep = {}
+        if ghidra:
+            import analyst
+            deep = {d["sha256"]: (_safe(ghidra.result, d["sha256"]), _safe(analyst.investigation, d["sha256"], nm)) for d in details}
+        return build_malware(samples, details, _safe(ha.yara.status), hours, deep)
     if kind == "honeypot-sensors":
         return build_sensors(ha.sensors())
     # executive
