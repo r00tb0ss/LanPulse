@@ -323,6 +323,48 @@ def analyze_commands(cmds: list[str]) -> dict:
     score = min(100, sum(TAG_INFO[t]["weight"] for t in tags))
     return {"commands": rows, "tags": sorted(tags, key=lambda t: -TAG_INFO[t]["weight"]), "iocs": iocs, "score": score}
 
+# Campaigns and C2 both need the same per-session evidence (behavior tags and indicators pulled from the
+# typed commands). Running ~30 regexes over every command of 20,000 sessions took close to a minute, so the
+# result is kept per session in the session_intel table and reused until the commands or these rules change.
+INTEL_VERSION = hashlib.sha1(("session-intel-1\n" + "\n".join(p for *_, p in CMD_RULES)).encode()).hexdigest()[:12]
+
+
+def session_intel(commands) -> dict:
+    """Everything campaigns() and c2_intelligence() derive from one session's command list."""
+    if not isinstance(commands, list):
+        return {"behavior": [], "iocs": {}, "c2": []}
+    behavior = sorted({tag for command in commands for tag in classify_command(str(command))} - GENERIC_TAGS)
+    joined = find_iocs("\n".join(str(c) for c in commands))
+    iocs = {"ips": [x["value"] for x in joined.get("ips", [])],
+            "domains": [x["value"] for x in joined.get("domains", [])],
+            "irc_servers": list(joined.get("irc_servers", [])),
+            "irc_channels": list(joined.get("irc_channels", [])),
+            "ssh_keys": [_ssh_key_fingerprint(k) for k in joined.get("ssh_keys", [])]}
+    c2 = []
+    for command in commands[:MAX_CMDS]:
+        text = str(command or "")[:MAX_CMD_LEN]
+        if not text:
+            continue
+        found = find_iocs(text)
+        picked = {f: [x["value"] if isinstance(x, dict) else x for x in found.get(f, []) or []]
+                  for f in ("urls", "ips", "domains", "irc_servers")}
+        picked = {f: v for f, v in picked.items() if v}
+        if picked:
+            c2.append([text[:240], picked])
+    return {"behavior": behavior, "iocs": {k: v for k, v in iocs.items() if v}, "c2": c2}
+
+
+def _loads_list(raw):
+    try:
+        return json.loads(raw or "[]")
+    except (TypeError, ValueError):
+        return []
+
+
+def _intel_sig(raw_commands) -> str:
+    return hashlib.sha1((INTEL_VERSION + "\n" + str(raw_commands or "")).encode("utf-8", "replace")).hexdigest()
+
+
 _AI_TARGET_RE = re.compile(
     r"ignore (?:all )?(?:previous|prior) instructions|system prompt|developer message|"
     r"jailbreak|prompt injection|tool call|function call|chat/completions|"
@@ -778,6 +820,7 @@ class HoneyAnalysis:
         self.db.execute("""CREATE TABLE IF NOT EXISTS samples (
             sha256 TEXT PRIMARY KEY, md5 TEXT, sha1 TEXT, size INTEGER, kind TEXT, type TEXT, entropy REAL,
             first_seen REAL, last_seen REAL, seen INTEGER, ips TEXT, urls TEXT, names TEXT, analysis TEXT, stored INTEGER)""")
+        self.db.execute("CREATE TABLE IF NOT EXISTS session_intel (id TEXT PRIMARY KEY, sig TEXT, data TEXT)")
         self.db.execute("""CREATE TABLE IF NOT EXISTS sensors (
             id TEXT PRIMARY KEY, name TEXT, kind TEXT, key_hash TEXT UNIQUE, created REAL, last_seen REAL,
             last_ip TEXT, sessions INTEGER DEFAULT 0, files INTEGER DEFAULT 0)""")
@@ -927,6 +970,10 @@ class HoneyAnalysis:
                              self._clean_str(p.get("hassh"), 40), json.dumps(logins), json.dumps(cmds), json.dumps(files),
                              json.dumps(tags), score))
             self.db.commit()
+        try:
+            self._intel_for([(sid, json.dumps(cmds))])      # ready for the Campaigns and C2 views
+        except Exception:
+            log.debug("session evidence cache skipped", exc_info=True)
         self._added += 1
         if self._added % 200 == 0:
             self.prune()
@@ -1047,9 +1094,61 @@ class HoneyAnalysis:
             self.db.execute("DELETE FROM sessions WHERE start < ?", (cut,))
             self.db.execute("DELETE FROM sessions WHERE id IN (SELECT id FROM sessions ORDER BY start DESC LIMIT -1 OFFSET ?)",
                             (MAX_SESSIONS,))
+            self.db.execute("DELETE FROM session_intel WHERE id NOT IN (SELECT id FROM sessions)")
             self.db.commit()
 
     # -------------------------------------------------------- views
+
+    def _intel_for(self, rows) -> dict:
+        """Per-session evidence for (session id, commands JSON) rows, computed once and then read from the cache."""
+        rows = list(rows)
+        if not rows:
+            return {}
+        ids = [sid for sid, _ in rows]
+        cached = {}
+        try:
+            with self.lock:
+                for i in range(0, len(ids), 500):
+                    chunk = ids[i:i + 500]
+                    cached.update((sid, (sig, data)) for sid, sig, data in self.db.execute(
+                        "SELECT id, sig, data FROM session_intel WHERE id IN (%s)" % ",".join("?" * len(chunk)),
+                        chunk).fetchall())
+        except sqlite3.Error:            # no cache table (a bare store in tests): work it out without caching
+            log.debug("session evidence cache unavailable", exc_info=True)
+            return {sid: session_intel(_loads_list(raw)) for sid, raw in rows}
+        out, fresh = {}, []
+        for sid, raw in rows:
+            sig = _intel_sig(raw)
+            hit = cached.get(sid)
+            if hit and hit[0] == sig:
+                try:
+                    out[sid] = json.loads(hit[1])
+                    continue
+                except (TypeError, ValueError):
+                    pass
+            data = session_intel(_loads_list(raw))
+            out[sid] = data
+            fresh.append((sid, sig, json.dumps(data)))
+        if fresh:
+            try:
+                with self.lock:
+                    self.db.executemany("INSERT OR REPLACE INTO session_intel VALUES (?,?,?)", fresh)
+                    self.db.commit()
+            except sqlite3.Error:
+                log.debug("could not save session evidence", exc_info=True)
+        return out
+
+    def warm_intel(self):
+        """Fill the per-session evidence cache in the background so the first Campaigns or C2 view is quick."""
+        try:
+            since = time.time() - 2160 * 3600
+            with self.lock:
+                rows = self.db.execute("SELECT id, commands FROM sessions WHERE start >= ? "
+                                       "ORDER BY start DESC LIMIT 20000", (since,)).fetchall()
+            for i in range(0, len(rows), 500):          # small batches keep the lock free for ingest and views
+                self._intel_for(rows[i:i + 500])
+        except Exception:
+            log.debug("session evidence warm-up skipped", exc_info=True)
 
     def fingerprints(self, hours: int = 2160, limit: int = 10000) -> dict:
         """Read-only HASSH overview, grouped from the session records already collected."""
@@ -1214,7 +1313,7 @@ class HoneyAnalysis:
         since = time.time() - hours * 3600
         with self.lock:
             sessions = self.db.execute(
-                "SELECT id, ip, sensor, start, hassh, commands, files, tags FROM sessions "
+                "SELECT id, ip, sensor, start, hassh, commands, files FROM sessions "
                 "WHERE start >= ? ORDER BY start DESC LIMIT 20000", (since,)).fetchall()
             samples = self.db.execute(
                 "SELECT sha256, ips, urls, analysis, last_seen FROM samples "
@@ -1248,30 +1347,29 @@ class HoneyAnalysis:
             elif confidence == "moderate" and item["confidence"] == "low":
                 item["confidence"] = "moderate"
 
-        for sid, ip, sensor, started, hassh, commands_json, files_json, tags_json in sessions:
+        intel = self._intel_for((row[0], row[5]) for row in sessions)
+        for sid, ip, sensor, started, hassh, commands_json, files_json in sessions:
             if hassh:
                 add("SSH client fingerprint", hassh.lower(), ip, started, sid, confidence="moderate", sensor=sensor)
-            commands = json.loads(commands_json or "[]")
             files = json.loads(files_json or "[]")
-            tags = sorted(set(json.loads(tags_json or "[]")) - {"logged-in"})
-            # Build a stable signature from classified command behavior, not sample hashes or
-            # incidental command wording. Require several non-generic behaviors before linking.
-            behavior_tags = sorted({tag for command in commands
-                                    for tag in classify_command(str(command))} - GENERIC_TAGS)
+            info = intel.get(sid) or {}
+            iocs = info.get("iocs") or {}
+            # A stable signature from classified command behavior, not sample hashes or incidental
+            # command wording. Several non-generic behaviors are required before linking.
+            behavior_tags = info.get("behavior") or []
             if len(behavior_tags) >= 2:
                 add("Behavior pattern", ", ".join(behavior_tags), ip, started, sid,
                     confidence="moderate", sensor=sensor)
-            iocs = find_iocs("\n".join(commands))
             for indicator in iocs.get("ips", []):
-                add("Public IP", indicator["value"], ip, started, sid, confidence="low", sensor=sensor)
+                add("Public IP", indicator, ip, started, sid, confidence="low", sensor=sensor)
             for indicator in iocs.get("domains", []):
-                add("Domain", indicator["value"], ip, started, sid, confidence="low", sensor=sensor)
+                add("Domain", indicator, ip, started, sid, confidence="low", sensor=sensor)
             for indicator in iocs.get("irc_servers", []):
                 add("IRC command-and-control", indicator, ip, started, sid, confidence="moderate", sensor=sensor)
             for indicator in iocs.get("irc_channels", []):
                 add("IRC channel", indicator, ip, started, sid, confidence="low", sensor=sensor)
-            for key_text in iocs.get("ssh_keys", []):
-                add("SSH key fingerprint", _ssh_key_fingerprint(key_text), ip, started, sid, confidence="high", sensor=sensor)
+            for fingerprint in iocs.get("ssh_keys", []):
+                add("SSH key fingerprint", fingerprint, ip, started, sid, confidence="high", sensor=sensor)
             for f in files:
                 sha = str(f.get("sha256") or "").lower()
                 if HEX64.match(sha):
@@ -1663,18 +1761,10 @@ class HoneyAnalysis:
                                     add("ip", host, source + " URL host", timestamp, context,
                                         session_id, source_ip, sample_sha)
 
-        for sid, ip, started, raw_commands in sessions:
-            try:
-                commands = json.loads(raw_commands or "[]")
-            except (TypeError, ValueError):
-                commands = []
-            if not isinstance(commands, list):
-                continue
-            for command in commands[:MAX_CMDS]:
-                text = str(command or "")[:MAX_CMD_LEN]
-                if not text:
-                    continue
-                consume_iocs(find_iocs(text), "session command", started, text, sid, ip)
+        intel = self._intel_for((row[0], row[3]) for row in sessions)
+        for sid, ip, started, _raw in sessions:
+            for text, iocs in (intel.get(sid) or {}).get("c2", []):
+                consume_iocs(iocs, "session command", started, text, sid, ip)
 
         for sha, first, last, raw_analysis in samples:
             try:
