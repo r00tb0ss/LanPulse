@@ -27,6 +27,7 @@ import ghidra.app.decompiler.DecompileResults;
 import ghidra.app.script.GhidraScript;
 import ghidra.program.model.address.Address;
 import ghidra.program.model.address.AddressIterator;
+import ghidra.program.model.lang.OperandType;
 import ghidra.program.model.lang.Register;
 import ghidra.program.model.listing.*;
 import ghidra.program.model.mem.MemoryBlock;
@@ -110,6 +111,8 @@ public class LanPulseReport extends GhidraScript {
     Map<Long, String> sysNames = new HashMap<>();
     Map<String, Object> tableSearch = new LinkedHashMap<>();   // why a string table was or wasn't found
     boolean go;                                 // Go names were recovered from the pclntab
+    boolean goLike;                             // a Go program, names or not: strings are packed without terminators
+    List<String> goNotes = new ArrayList<>();
     Map<String, List<String>> goStrings = new LinkedHashMap<>();
     int goNamed;
     Fn tableFn;                                 // the function that builds the encrypted string table
@@ -142,6 +145,11 @@ public class LanPulseReport extends GhidraScript {
         Map<Long, String> names = new LinkedHashMap<>();
         try {
             for (String line : Files.readAllLines(new File(path).toPath(), StandardCharsets.UTF_8)) {
+                if (line.startsWith("# note: ")) {
+                    goLike = true;
+                    if (goNotes.size() < 4) goNotes.add(line.substring(8, Math.min(line.length(), 308)));
+                    continue;
+                }
                 String[] p = line.trim().split(" ", 2);
                 if (p.length == 2 && names.size() < 200000) names.put(Long.parseLong(p[0], 16), p[1]);
             }
@@ -149,7 +157,7 @@ public class LanPulseReport extends GhidraScript {
             return;
         }
         if (names.size() < 4) return;
-        go = true;
+        go = goLike = true;
         FunctionManager fm = currentProgram.getFunctionManager();
         for (Map.Entry<Long, String> e : names.entrySet()) {
             if (monitor.isCancelled()) break;
@@ -198,11 +206,13 @@ public class LanPulseReport extends GhidraScript {
                 Instruction ins = it.next();
                 String m = ins.getMnemonicString().toLowerCase(Locale.ROOT);
                 if (isSyscall(ins)) x.syscallInsns++;
-                if (go && x.strings.size() < 30 && library(fullName(f)).isEmpty()) {
+                if (goLike && x.strings.size() < 30 && library(fullName(f)).isEmpty()) {
                     // Go strings have no terminating zero, so Ghidra rarely marks them: read what the code points at
                     for (Reference r : ins.getReferencesFrom()) {
                         if (!r.getReferenceType().isData()) continue;
-                        String s = textAt(r.getToAddress().getOffset(), goLength(ins));
+                        int len = goLength(ins);
+                        if (len == 0) continue;                 // without its length a Go string runs into the next
+                        String s = textAt(r.getToAddress().getOffset(), len);
                         if (s != null && !x.strings.contains(s)) {
                             x.strings.add(s);
                             goStrings.computeIfAbsent(r.getToAddress().toString() + "\u0000" + s, k -> new ArrayList<>());
@@ -272,6 +282,7 @@ public class LanPulseReport extends GhidraScript {
             if (!(v instanceof String)) continue;
             String s = (String) v;
             if (s.trim().length() < 4) continue;
+            if (goLike && s.length() > 64) continue;    // Go packs strings back to back: a long one is many glued
             if (s.length() > MAX_STRING_LEN) s = s.substring(0, MAX_STRING_LEN);
             List<String> users = new ArrayList<>();
             for (Reference r : getReferencesTo(d.getAddress())) {
@@ -301,7 +312,7 @@ public class LanPulseReport extends GhidraScript {
         }
 
         // ---- a Mirai-style string table
-        Map<String, Object> table = findStringTable(info.keySet());
+        Map<String, Object> table = goLike ? null : findStringTable(info.keySet());   // a C (Mirai) technique
         if (table != null) {
             Fn tx = info.get(getFunctionAt(toAddr((Long) table.get("init_offset"))));
             tableFn = tx;
@@ -432,7 +443,8 @@ public class LanPulseReport extends GhidraScript {
         report.put("strings", strings);
         report.put("decompiled", decompiled);
         report.put("string_table", table);
-        report.put("string_table_search", tableSearch);
+        report.put("string_table_search", goLike ? null : tableSearch);
+        report.put("go_notes", goNotes);
         List<String> mainFns = new ArrayList<>();
         if (go) for (Fn x : info.values())
             if (fullName(x.f).startsWith("main.") && mainFns.size() < 100) mainFns.add(fullName(x.f));
@@ -443,7 +455,7 @@ public class LanPulseReport extends GhidraScript {
         report.put("unpacked", unpacked);
         boolean rust = false;
         for (Fn x : info.values()) if (fullName(x.f).startsWith("core::") || fullName(x.f).startsWith("alloc::")) { rust = true; break; }
-        report.put("language", go ? "go" : rust ? "rust" : "");
+        report.put("language", goLike ? "go" : rust ? "rust" : "");
         Files.write(new File(out).toPath(), json(report).getBytes(StandardCharsets.UTF_8));
         println("LanPulse report written: " + out);
         if (args.length > 3 && !args[3].isEmpty()) writeIndex(args[3], info, ranked, strings, table);
@@ -773,12 +785,15 @@ public class LanPulseReport extends GhidraScript {
     static int goLength(Instruction ins) {
         Instruction i = ins.getNext();
         for (int k = 0; k < 3 && i != null; k++, i = i.getNext()) {
-            for (int op = 0; op < i.getNumOperands(); op++)
+            for (int op = 0; op < i.getNumOperands(); op++) {
+                int t = i.getOperandType(op);
+                if (!OperandType.isScalar(t) || OperandType.isDynamic(t) || OperandType.isAddress(t)) continue;
                 for (Object o : i.getOpObjects(op))
                     if (o instanceof Scalar) {
                         long v = ((Scalar) o).getUnsignedValue();
                         if (v >= 4 && v <= 200) return (int) v;
                     }
+            }
         }
         return 0;
     }
