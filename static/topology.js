@@ -194,20 +194,35 @@ function topoNodeColor(n, T) {
 /* ------------------------------------------------------------ layout */
 function topoLayout(data) {
   const S = {...TOPO_SIZE, vgap: TOPO.spread ? 115 : TOPO_SIZE.vgap, hgap: TOPO.spread ? 100 : TOPO_SIZE.hgap}, nodes = data.nodes;   // Spread gives the cables room to fan out
-  const ch = new Map();
+  const ch = new Map(), root = data.gateway ? nodes.find((n) => n.id === data.gateway) : null;
   for (const n of nodes) { const p = n.parent || "__internet"; if (!ch.has(p)) ch.set(p, []); ch.get(p).push(n); }
+  // Every device must be on the map: one whose chain of parents never reaches the gateway (a parent missing from this
+  // snapshot, say) is drawn under the gateway rather than silently left out
+  if (root) {
+    const seen = new Set([root.id]), q = [root.id];
+    while (q.length) for (const k of ch.get(q.pop()) || []) if (!seen.has(k.id)) { seen.add(k.id); q.push(k.id); }
+    const lost = nodes.filter((n) => !seen.has(n.id) && n.id !== root.id);
+    for (const n of lost) {
+      const sib = ch.get(n.parent || "__internet");
+      if (sib) { const i = sib.indexOf(n); if (i >= 0) sib.splice(i, 1); }
+      if (!lost.some((x) => x.id === n.parent)) (ch.get(root.id) || ch.set(root.id, []).get(root.id)).push(n);
+      else (ch.get(n.parent) || ch.set(n.parent, []).get(n.parent)).push(n);
+    }
+  }
+  // A device with devices of its own beneath it (a server whose bridge SNMP reports, a device you set as a parent)
+  // gets a card like a switch, so what hangs off it is drawn too
+  const isHead = (k) => TOPO_INFRA.has(k.kind) || (ch.get(k.id) || []).length > 0;
   const byName = (a, b) => (a.zone || "").localeCompare(b.zone || "") || (a.name || "").localeCompare(b.name || "");
   const zoneOk = (n) => !TOPO.zone || n.zone === TOPO.zone;
   // Online selected (the Online tile) or Offline unticked: take offline devices off the map; Offline selected does the reverse.
   // Searches and the other tiles only dim, so a match can still be seen in place. Switches and access points always stay.
   const hideOff = statFilter === "__online" || ($("fOffline") && !$("fOffline").checked), hideOn = statFilter === "__offline";
   const statusOk = (n) => !(hideOff && !n.online) && !(hideOn && n.online);
-  const root = data.gateway ? nodes.find((n) => n.id === data.gateway) : null;
 
   function build(X, depth) {
     const kids = (ch.get(X.id) || []).slice();
-    const infra = kids.filter((k) => TOPO_INFRA.has(k.kind)).sort(byName);
-    const cl = kids.filter((k) => !TOPO_INFRA.has(k.kind) && zoneOk(k) && statusOk(k)).sort(byName);
+    const infra = kids.filter(isHead).sort(byName);
+    const cl = kids.filter((k) => !isHead(k) && zoneOk(k) && statusOk(k)).sort(byName);
     const folded = TOPO.collapsed.has(X.id);
     const subs = folded ? [] : infra.map((k) => build(k, depth + 1));
     let cb = null;
@@ -228,33 +243,36 @@ function topoLayout(data) {
   if (!root) return null;
   const tree = build(root, 0);
   const pos = {headers: [], blocks: [], chips: [], links: []};
-  function place(t, ox, oy) {
+  // In the spread view a switch, access point or router can be dragged too; it takes everything beneath it along
+  function place(t, ox, oy, acc = [0, 0]) {
+    const own = TOPO.spread ? TOPO.pos["h:" + t.node.id] || [0, 0] : [0, 0];
+    acc = [acc[0] + own[0], acc[1] + own[1]];
     const hx = ox + (t.w - S.hw) / 2;
-    t.x = hx; t.y = oy; t.cx = hx + S.hw / 2;
+    t.x = hx + acc[0]; t.y = oy + acc[1]; t.cx = t.x + S.hw / 2;
     pos.headers.push(t);
     let x = ox + (t.w - t.contentW) / 2;
     const y = oy + S.hh + S.vgap;
     for (const p of t.parts) {
       if (p === t.cb) {
-        p.x = x; p.y = y; p.cx = x + p.w / 2; p.parent = t;
+        p.x = x + acc[0]; p.y = y + acc[1]; p.cx = p.x + p.w / 2; p.parent = t;
         pos.blocks.push(p);
         p.list.forEach((n, i) => {
           const top = p.spread ? 0 : S.pad + 22, o = p.spread ? TOPO.pos[n.id] || [0, 0] : [0, 0];
           const bx = x + p.pd + (i % p.cols) * (S.cw + p.gx), by = y + top + Math.floor(i / p.cols) * (S.ch + p.gy);
-          pos.chips.push({node: n, x: bx + o[0], y: by + o[1], block: p, parent: t});
+          pos.chips.push({node: n, x: bx + o[0] + acc[0], y: by + o[1] + acc[1], block: p, parent: t});
         });
       } else {
-        place(p, x, y);
+        place(p, x, y, acc);
         pos.links.push({from: t, to: p});
       }
       x += p.w + S.hgap;
     }
   }
   place(tree, 0, S.hh + 40 + S.vgap * 0.7);
-  const inet = {x: tree.cx - 78, y: 0, w: 156, h: 44};
+  const inet = {x: tree.cx - 78, y: Math.min(0, tree.y - (S.hh + 40 + S.vgap * 0.7)), w: 156, h: 44};
   const all = [...pos.headers.map((h) => ({x: h.x, y: h.y, w: S.hw, h: S.hh})), ...pos.blocks, inet];
   const ex = pos.chips.map((c) => ({x: c.x, y: c.y, w: S.cw, h: S.ch}));      // dragged devices count too
-  const b = {x0: Math.min(...all.map((a) => a.x), ...ex.map((a) => a.x)), y0: 0, x1: Math.max(...all.map((a) => a.x + a.w), ...ex.map((a) => a.x + a.w)),
+  const b = {x0: Math.min(...all.map((a) => a.x), ...ex.map((a) => a.x)), y0: Math.min(0, ...all.map((a) => a.y), ...ex.map((a) => a.y)), x1: Math.max(...all.map((a) => a.x + a.w), ...ex.map((a) => a.x + a.w)),
     y1: Math.max(...all.map((a) => a.y + a.h), ...ex.map((a) => a.y + a.h))};
   return {tree, inet, ...pos, bounds: b};
 }
@@ -296,7 +314,7 @@ function topoCable(d, o) {
   const {T, wired, w, lv, hot, exp, dir} = o, heatc = topoHeat(lv);
   let g = "";
   if (wired) {
-    g += `<path d="${d}" fill="none" stroke="${T.bg}" stroke-width="${w + 4}" stroke-linecap="round" opacity=".95"/>`;
+    g += `<path d="${d}" fill="none" stroke="${T.bg}" stroke-width="${w + 3}" stroke-linecap="round" opacity=".95"/>`;
     g += `<path d="${d}" fill="none" stroke="${hot ? T.accent : TOPO.color === "plain" ? TOPO_GLOW : T.muted}" stroke-width="${w}" stroke-linecap="round" opacity="${hot ? 1 : T.light ? 0.85 : TOPO.color === "plain" ? 0.8 : 0.7}"/>`;
     if (lv && !dir) g += `<path d="${d}" fill="none" stroke="${heatc}" stroke-width="${w}" stroke-linecap="round" opacity="${0.18 + lv * 0.3}"/>`;
   } else {
@@ -381,7 +399,7 @@ function topoSvg(L, T, opts = {}) {
       const n = c.node, p = c.parent, x1 = p.cx, y1 = p.y + S.hh, x2 = c.x + S.cw / 2, y2 = c.y, my = y1 + (y2 - y1) * 0.55, wifi = (n.link || {}).medium === "wifi";
       const cnt = TR ? TR.own.get(n.id) || 0 : 0, lv = cnt ? TR.lg(cnt, TR.max) : 0, hot = focus && focus.has(n.id), dd = TR && (TR.dirs.get(n.id) || TR.pdirs.get(n.id));
       out.push(`<g${focus && !focus.has(n.id) ? ' opacity=".2"' : ""}>${topoCable(`M${x1},${y1} C${x1},${my} ${x2},${my} ${x2},${y2}`,
-        {T, wired: !wifi, w: (n.link || {}).speed >= 2500 ? 3 : (n.link || {}).speed >= 1000 ? 2.4 : 1.8, lv, hot, exp: opts.export, dir: dd ? {dn: TR.lgd(dd.dn), up: TR.lgd(dd.up)} : null})}</g>`);
+        {T, wired: !wifi, w: (n.link || {}).speed >= 2500 ? 2.4 : (n.link || {}).speed >= 1000 ? 1.8 : 1.4, lv, hot, exp: opts.export, dir: dd ? {dn: TR.lgd(dd.dn), up: TR.lgd(dd.up)} : null})}</g>`);
     }
   }
   // device chips
@@ -405,7 +423,7 @@ function topoSvg(L, T, opts = {}) {
   if (focus) out.push(topoPathSvg(L, T));   // behind the cards, so the highlight runs between them
   // infrastructure cards (drawn last so links tuck underneath)
   for (const h of L.headers) {
-    const n = h.node, col = TOPO.color === "plain" ? T.accent : n.kind === "gateway" ? (T.light ? "#b45309" : "#f59e0b") : n.kind === "ap" ? (T.light ? "#a16207" : "#fbbf24") : n.kind === "host" ? (T.light ? "#7c3aed" : TYPES.server.color) : (T.light ? "#c2410c" : "#fb923c"), t = TYPES[n.kind === "ap" ? "ap" : n.kind === "switch" ? "switch" : n.kind === "host" ? "server" : "router"];
+    const n = h.node, col = TOPO.color === "plain" ? T.accent : n.kind === "gateway" ? (T.light ? "#b45309" : "#f59e0b") : n.kind === "ap" ? (T.light ? "#a16207" : "#fbbf24") : n.kind === "host" ? (T.light ? "#7c3aed" : TYPES.server.color) : (T.light ? "#c2410c" : "#fb923c"), t = n.kind === "client" ? TYPES[n.type] || TYPES.unknown : TYPES[n.kind === "ap" ? "ap" : n.kind === "switch" ? "switch" : n.kind === "host" ? "server" : "router"];
     const e = n.extra || {}, radios = (e.radios || []).slice(0, 3), act = TR && n.kind !== "gateway" ? TR.lg(TR.sub.get(n.id) || 0, TR.maxSub) : 0;
     out.push(`<g class="tp-head${TOPO.sel === n.id ? " tp-sel" : ""}" data-id="${esc(n.id)}" cursor="pointer"${focus && !focus.has(n.id) ? ' opacity=".22"' : ""}>
       <rect x="${h.x}" y="${h.y}" width="${S.hw}" height="${S.hh}" rx="14" fill="${T.panel}" stroke="${TOPO.sel === n.id ? T.accent : col}" stroke-width="${TOPO.sel === n.id ? 2.4 : 1.6}"/>
@@ -483,10 +501,11 @@ function topoShell() {
   let pinch = null;
   let nd = null;      // a device being dragged (spread view)
   svg.addEventListener("pointerdown", (e) => {
-    const chip = e.target.closest(".tp-chip");
-    if (chip && TOPO.spread && !ptrs.size) {
-      const id = chip.dataset.id, c = TOPO.layout && TOPO.layout.chips.find((x) => x.node.id === id);
-      if (c) nd = {id, sx: e.clientX, sy: e.clientY, o: (TOPO.pos[id] || [0, 0]).slice(), moved: false, pid: e.pointerId};
+    const chip = e.target.closest(".tp-chip"), head = !e.target.closest(".tp-fold") && e.target.closest(".tp-head");
+    if ((chip || head) && TOPO.spread && !ptrs.size) {
+      const id = chip ? chip.dataset.id : "h:" + head.dataset.id;
+      const ok = TOPO.layout && (chip ? TOPO.layout.chips.some((x) => x.node.id === chip.dataset.id) : TOPO.layout.headers.some((x) => x.node.id === head.dataset.id));
+      if (ok) nd = {id, sx: e.clientX, sy: e.clientY, o: (TOPO.pos[id] || [0, 0]).slice(), moved: false, pid: e.pointerId};
       return;
     }
     if (e.target.closest(".tp-chip,.tp-head,.tp-fold,.tp-more")) return;
@@ -610,6 +629,12 @@ function renderTopology() {
   const T = topoTheme(), L = topoLayout(d);
   TOPO.layout = L;
   renderTopoBar(d);
+  if (L && $("tpCount")) {
+    const real = d.nodes.filter((n) => !n.ghost), on = new Set([...L.headers.map((h) => h.node.id), ...L.chips.map((c) => c.node.id)]);
+    const shown = real.filter((n) => on.has(n.id)).length;
+    $("tpCount").textContent = shown === real.length ? `All ${real.length} devices on the map` : `${shown} of ${real.length} devices on the map`;
+    $("tpCount").title = shown === real.length ? "" : "The rest are filtered out, in a folded branch, or behind a Show more button";
+  }
   if (!L) {
     $("topoRoot").innerHTML = `<text x="40" y="60" fill="${T.muted}" font-size="14">LanPulse hasn't found your gateway yet. Once it has, the map appears here.</text>`;
     return;
@@ -638,7 +663,7 @@ function renderTopoBar(d) {
     <button class="btn sm" id="tpZones"><i class="fa-solid fa-layer-group"></i>Zones</button>
     <button class="btn sm" id="tpExport"><i class="fa-solid fa-file-export"></i>Export</button>
     <button class="btn sm ${TOPO.spread ? "on" : ""}" id="tpSpread" title="Give every device its own line you can drag. Off groups them in boxes."><i class="fa-solid fa-diagram-successor"></i>Spread</button>
-    ${Object.keys(TOPO.pos).length ? '<button class="btn sm" id="tpResetPos" title="Put dragged devices back"><i class="fa-solid fa-rotate-left"></i>Reset</button>' : ""}
+    ${Object.keys(TOPO.pos).length ? '<button class="btn sm" id="tpResetPos" title="Put dragged devices and switches back"><i class="fa-solid fa-rotate-left"></i>Reset</button>' : ""}
     <button class="btn sm" id="tpZoomOut" title="Zoom out"><i class="fa-solid fa-magnifying-glass-minus"></i></button>
     <button class="btn sm" id="tpZoomIn" title="Zoom in"><i class="fa-solid fa-magnifying-glass-plus"></i></button>
     <button class="btn sm" id="tpFit" title="Fit to screen"><i class="fa-solid fa-expand"></i></button>
@@ -647,6 +672,7 @@ function renderTopoBar(d) {
     ${TOPO.traffic && !topoTraffic(d).rates && !TOPO.talkers.size ? '<span class="tp-src bad" title="LanPulse builds this from your router\'s connection logs. Point the router\'s syslog at LanPulse (Settings > Threats) and it fills in within a minute or two."><i class="fa-solid fa-circle-info"></i>No traffic logged yet. Needs router logs</span>' : ""}
     ${TOPO.traffic && topoTraffic(d).dirs.size ? `<button class="btn sm ${TOPO.flip ? "on" : ""}" id="tpFlip" title="Upload and download for Wi-Fi devices and switch/AP links come from UniFi, which counts them from the device's side. If they look backwards next to the UniFi app, click to swap them. Wired devices are read at the switch port and aren't affected."><i class="fa-solid fa-arrow-right-arrow-left"></i>Swap ↑↓</button>` : ""}
     <span class="tp-spacer"></span>
+    <span class="tp-chipinfo" id="tpCount"></span>
     ${wifi ? `<span class="tp-chipinfo"><i class="fa-solid fa-wifi"></i>${wifi} on Wi-Fi${weak.length ? ` · <b class="warn">${weak.length} weak</b>` : ""}</span>` : ""}
     ${src}${snmpChip}`;
   $("tpColor").onchange = (e) => { TOPO.color = e.target.value; try { localStorage.setItem("lp_topo_color", TOPO.color); } catch (_) {} renderTopology(); };

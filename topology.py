@@ -529,7 +529,16 @@ def _place_vms_impl(nodes: dict, devs: dict, manual: dict, gateway) -> None:
         if vms:
             make_host(hid, vms, "platform")
 
-    # 3. a device you marked as a VM host keeps that look even before any VM is found on it
+    # 3. a server that something else hangs off (VMs its bridge reports over SNMP, say) and that is a hypervisor, or
+    #    has VMs beneath it, is a VM host too
+    under: dict = {}
+    for nid, n in nodes.items():
+        under.setdefault(n["parent"], []).append(nid)
+    for nid, kids in under.items():
+        if nid in nodes and nodes[nid]["kind"] == "client" and (host_platforms(info(nid)) or any(plat(nodes[k]) for k in kids)):
+            nodes[nid]["kind"] = "host"
+
+    # 4. a device you marked as a VM host keeps that look even before any VM is found on it
     for nid, m in manual.items():
         if m.get("role") == "host" and nid in nodes:
             nodes[nid]["kind"] = "host"
