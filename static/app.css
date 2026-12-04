@@ -12,6 +12,14 @@
 html,body{height:100%;margin:0;background:var(--bg);color:var(--text);
   font:14px/1.45 Inter,system-ui,-apple-system,"Segoe UI",sans-serif;overflow:hidden}
 button,input,select,textarea{font:inherit;color:inherit}
+/* Text fields and dropdowns that no view styles itself: theme colours instead of the browser's white box, which left
+   light theme text unreadable on it in the dark themes. :where() keeps this weaker than every view's own rule. */
+:root{color-scheme:dark}
+:where(input:not([type=checkbox],[type=radio],[type=range],[type=color],[type=file]),select,textarea){
+  background:var(--ctrl-solid);color:var(--text);border:1px solid var(--border2);border-radius:8px;padding:7px 9px}
+:where(input,textarea)::placeholder{color:var(--muted);opacity:1}
+:where(input,select,textarea):disabled{color:var(--muted);background:var(--panel2);cursor:not-allowed}
+:where(select) option{background:var(--ctrl-solid);color:var(--text)}
 .hidden{display:none!important}
 ::-webkit-scrollbar{width:8px;height:8px}::-webkit-scrollbar-thumb{background:var(--border2);border-radius:8px}
 
