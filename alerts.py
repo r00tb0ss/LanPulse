@@ -66,11 +66,11 @@ DEFAULT_SETTINGS = {
                  "alert_external": True, "ignore": "", "delay_ms": 0},
     "openvas": {"enabled": False, "auto": False, "username": "admin", "password": ""},
     "wizard": {"done": False},
-    # Smart detection: per-device baselines and incident triage (rules and statistics; AI only writes summaries)
-    "smart": {"enabled": True, "learn_days": 10, "notify_score": 60, "ai_auto": False},
     "ai": {"enabled": False, "provider": "ollama", "base_url": "", "model": "", "api_key": "", "cloud_evidence_consent": False},
     "keys": {"abuseipdb": "", "abusech": "", "nvd": "", "ai": "", "unifi": ""},
     "services": {"checks": []},
+    # Smart detection: per-device baselines and incident triage (rules and statistics; AI only writes summaries)
+    "smart": {"enabled": True, "learn_days": 10, "notify_score": 60, "ai_auto": False},
     "system": {"iface": "", "subnet": "", "interval": 10, "offline_after": 0, "rescan": 60, "top_ports": 1000,
                "deep": True, "workers": 2, "port": 8080, "https": False, "host": "0.0.0.0", "allow_hosts": []},
 }
