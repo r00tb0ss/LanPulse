@@ -1,36 +1,46 @@
 # LanPulse roadmap
 
-What is planned next, in the order it is likely to ship. Releases are small and built one at a time. Dates are not promised, and the order can change.
+What is planned next, in the order it is likely to ship. Releases are small and built one at a time. Dates are not promised, and the order can change. Last checked against the code at 1.39.58.
 
-## 1. Hardening and release checks
-- Automatic pruning of old backups.
-- Clearer, friendlier errors when a backup cannot be restored.
-- An automated browser check in CI that opens every tab and fails on any JavaScript error.
+## 1. Malware analysis accuracy
+- Fewer false alarms on well-known installers and admin scripts, which can still score 60 or more.
+- A score that agrees with the family hint, so a file named as a known bot family is never scored as harmless.
+- A fixed set of real samples replayed after each change, so the accuracy of Ghidra and AI reports is measured rather than guessed.
+- Files captured before a fix are re-analysed in the background, so the list shows the corrected family and score without opening each one.
 
-## 2. Release safety
-- Fewer, larger releases, tried on a test instance first.
-- One-click return to the previous version.
+## 2. Hardening and release safety
+- Clearer, friendlier errors when a backup cannot be restored. (Restores are verified, but a failure still prints the raw error.)
+- A "go back to the previous version" button. (A failed update already rolls itself back automatically.)
 - Database upgrade checks and a start-up self-check that reports a broken setting plainly.
-- Retention settings. (The disk-space warning on the health board shipped in 1.39.33.)
+- Retention settings in one place. (Each part keeps its data for a fixed time today.)
+- Fewer, larger releases, tried on a test instance first.
 
 ## 3. Better accuracy
-- A "this finding is wrong" button on each device, so repeats stop and the rules improve.
-- A known-good list for your own scanners, devices and address ranges.
-- Alerts based on each device's normal traffic.
-- The same confidence labels (confirmed, likely, weak) on every finding.
+- Rules that learn from dismissed findings, so a finding marked wrong on one device stops showing up on similar ones.
+- Known-good address ranges for your own scanners and services. (Single devices can already be marked trusted, allowed to scan or a honeypot, and internal addresses can be marked expected in the Honeypot.)
+- The same confidence labels (confirmed, likely, weak) on every finding. (Device roles, AI malware claims and confirmed vulnerabilities have them now.)
 
-## 4. Alerts
-- Quiet-hours schedules and routing by severity.
+## 4. Smart detection, next steps
+- Suggested blocks on the UDM, shown with the evidence behind them in an incident. Nothing is ever blocked without your approval.
+- Small ESP32 and Pico W sensors that watch Wi-Fi and Bluetooth (BLE) activity and report to LanPulse.
+- Local-first AI on a Raspberry Pi or a mini PC, so incident summaries never leave the network.
+
+## 5. Alerts
+- Quiet-hours schedules. (Quiet mode can be switched on by hand for a set time.)
 - A weekly summary next to the daily one.
-- Block on UDM from honeypot sessions and map popups.
-- Grouped alerts, a test button for every channel, and a small settings export and import file.
+- A small settings export and import file.
 
-## 5. Everyday use
-- A first-run checklist driven by the health board.
+## 6. Everyday use
+- A first-run checklist driven by the health board, picking up where the setup guide leaves off.
 - Search across devices, addresses, sessions and findings from one box.
 
 ## Later
-User roles, an audit log, optional two-factor login, a combined incident view, API tokens, a metrics endpoint, several sites in one dashboard, Docker and Debian packages, a written threat model with a security policy, and an independent security test.
+User roles, an audit log, optional two-factor login, API tokens, a metrics endpoint, several sites in one dashboard, Docker and Debian packages, a written threat model with a security policy, and an independent security test.
 
-## Already shipped recently
-Health board, quiet mode, verified backups with a restore tool, honeypot hash and SSH fingerprint intelligence, honeypot attack filters with per-service host details, grouped threat-feed events with expandable evidence, and responsive phone/tablet layouts across the dashboard and topology. Password changes rotate the session signing secret; other existing sessions are invalidated while the changing browser receives a fresh session. Backups need a login and run one at a time, downloaded updates are verified against a published SHA-256 checksum before installation, and the Honeypot tab has attacker profiles, campaign correlation and a sectioned intelligence workspace.
+## Already shipped
+- **Smart detection** (1.39.56 to 1.39.58): device fingerprinting with roles and confidence, a learned normal-behaviour profile per device with "mark as normal", scored incidents that group related warnings with an AI-written explanation, one alert per incident, and honeypots recognised so their lure traffic is never learned or turned into incidents.
+- **Malware analysis**: optional Ghidra deep analysis with named kernel calls, decrypted Mirai string tables, recovered Go function names and UPX unpacking; AI analysis and step-by-step investigation with every claim checked against the evidence, fitted to the model's context size, with live progress and a Stop button; readable rewrites of obfuscated shell scripts; captured archives opened and every file analysed, including cut-off ones; fewer false family names and command tags.
+- **Alerts**: per-channel minimum severity and hourly limits, a test button for every channel, quiet mode, one-click block on the UDM from the threat map, and the Honeypot badge counting only new hits from your own network.
+- **Topology**: virtual machines under their Proxmox or VMware host, draggable switches and access points, offline devices kept in place, and the dark map in every theme.
+- **Hardening**: automatic pruning of old backups, a browser check in CI that opens every tab and fails on any JavaScript error, a low disk space warning on the health board, verified backups with a restore tool, backups that need a login and run one at a time, updates verified against a published SHA-256 checksum with automatic rollback when they fail, and password changes that rotate the session signing secret.
+- **Everyday use**: health board, a first-run setup guide, honeypot hash and SSH fingerprint intelligence, attacker profiles and campaign correlation, grouped threat-feed events with expandable evidence, and responsive phone and tablet layouts.
