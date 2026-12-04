@@ -65,7 +65,7 @@ DEFAULT_SETTINGS = {
                  "alert_external": True, "ignore": "", "delay_ms": 0},
     "openvas": {"enabled": False, "auto": False, "username": "admin", "password": ""},
     "wizard": {"done": False},
-    "ai": {"enabled": False, "provider": "ollama", "base_url": "", "model": "", "api_key": "", "cloud_evidence_consent": False},
+    "ai": {"enabled": False, "provider": "ollama", "base_url": "", "model": "", "api_key": "", "cloud_evidence_consent": False, "context": 0},
     "keys": {"abuseipdb": "", "abusech": "", "nvd": "", "ai": "", "unifi": ""},
     "services": {"checks": []},
     "system": {"iface": "", "subnet": "", "interval": 10, "offline_after": 0, "rescan": 60, "top_ports": 1000,
@@ -472,6 +472,14 @@ def apply_update(current: dict, incoming: dict) -> dict:
             cur["model"] = re.sub(r"[^\w.:/\-@]", "", str(ai["model"]))[:120]
         if "api_key" in ai and ai["api_key"] != MASK:
             cur["api_key"] = re.sub(r"[^\x21-\x7e]", "", str(ai["api_key"]))[:300]
+        if "context" in ai:
+            # Ollama context window (tokens); 0 means LanPulse's default. Only the sizes the settings offer are kept.
+            try:
+                n = int(ai["context"] or 0)
+            except (TypeError, ValueError):
+                n = -1
+            if n in (0, 8192, 16384, 32768, 65536, 131072, 262144):
+                cur["context"] = n
         if "cloud_evidence_consent" in ai:
             cur["cloud_evidence_consent"] = bool(ai["cloud_evidence_consent"])
         elif previous_ai_target != (cur.get("provider"), cur.get("base_url")):
