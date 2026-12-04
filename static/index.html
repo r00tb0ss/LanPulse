@@ -65,6 +65,10 @@
       <button class="stat" data-filter="__issues"><div class="num" id="sIssues">0</div><div class="lbl"><i class="fa-solid fa-triangle-exclamation"></i>Risks</div></button>
     </div>
     <div class="sb-scroll">
+      <section class="sb-sec hidden" id="incSec">
+        <div class="section-title"><span><i class="fa-solid fa-layer-group"></i> Incidents</span><span class="sb-count" id="incCount"></span></div>
+        <div class="inc-list" id="incList"></div>
+      </section>
       <section class="sb-sec">
         <div class="section-title"><span><i class="fa-solid fa-bell"></i> Needs attention</span><span class="sb-count" id="attnCount"></span></div>
         <div class="attn" id="attn"></div>
@@ -72,6 +76,10 @@
       <section class="sb-sec">
         <div class="section-title"><span><i class="fa-solid fa-heart-pulse"></i> Health</span></div>
         <div class="health" id="health"></div>
+      </section>
+      <section class="sb-sec hidden" id="roleSec">
+        <div class="section-title"><span><i class="fa-solid fa-fingerprint"></i> Device roles</span></div>
+        <div class="role-chips" id="roleChips"></div>
       </section>
       <section class="sb-sec">
         <div class="section-title"><span><i class="fa-solid fa-clock-rotate-left"></i> Activity</span></div>
@@ -449,6 +457,14 @@
   </div>
 </div>
 
+<div class="modal hidden" id="incModal" role="dialog" aria-modal="true" aria-labelledby="incTitle">
+  <div class="modal-card inc-card">
+    <div class="modal-head"><h3 id="incTitle"><i class="fa-solid fa-layer-group"></i>Incident</h3>
+      <button class="icon-btn" id="incClose" title="Close"><i class="fa-solid fa-xmark"></i></button></div>
+    <div class="modal-body" id="incBody"></div>
+  </div>
+</div>
+
 <div class="toast" id="toast"></div>
 <script src="/static/theme.js"></script>
 <script src="/static/app.js"></script>
@@ -477,6 +493,7 @@
 <script src="/static/noc.js"></script>
 <script src="/static/analyst.js"></script>
 <script src="/static/timeline.js"></script>
+<script src="/static/smart.js"></script>
 <script>
 /* If the stylesheet or app code didn't arrive (a dropped request right after sign-in, a flaky connection),
    fetch the stylesheet again, and reload the page once if the app still isn't ready. */

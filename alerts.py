@@ -34,6 +34,7 @@ DEFAULT_SETTINGS = {
         "dns_threats": True,       # a device looks up a known malware domain
         "vulns": True,             # a device runs software with an actively exploited vulnerability
         "services": True,          # a watched service goes down or comes back
+        "incidents": True,         # several related warnings about one device add up to a high-scoring incident
     },
     "channels": {
         "ntfy": {"enabled": False, "min_level": 1, "max_per_hour": 0, "url": "https://ntfy.sh/my-lanpulse", "token": ""},
@@ -65,6 +66,8 @@ DEFAULT_SETTINGS = {
                  "alert_external": True, "ignore": "", "delay_ms": 0},
     "openvas": {"enabled": False, "auto": False, "username": "admin", "password": ""},
     "wizard": {"done": False},
+    # Smart detection: per-device baselines and incident triage (rules and statistics; AI only writes summaries)
+    "smart": {"enabled": True, "learn_days": 10, "notify_score": 60, "ai_auto": False},
     "ai": {"enabled": False, "provider": "ollama", "base_url": "", "model": "", "api_key": "", "cloud_evidence_consent": False},
     "keys": {"abuseipdb": "", "abusech": "", "nvd": "", "ai": "", "unifi": ""},
     "services": {"checks": []},
@@ -456,6 +459,18 @@ def apply_update(current: dict, incoming: dict) -> dict:
     wz = incoming.get("wizard")
     if isinstance(wz, dict) and "done" in wz:
         new["wizard"]["done"] = bool(wz["done"])
+    sm = incoming.get("smart")
+    if isinstance(sm, dict):
+        cur = new.setdefault("smart", copy.deepcopy(DEFAULT_SETTINGS["smart"]))
+        for f in ("enabled", "ai_auto"):
+            if f in sm:
+                cur[f] = bool(sm[f])
+        for f, lo, hi in (("learn_days", 7, 14), ("notify_score", 35, 100)):
+            if f in sm:
+                try:
+                    cur[f] = max(lo, min(hi, int(sm[f])))
+                except (TypeError, ValueError):
+                    pass
     ai = incoming.get("ai")
     if isinstance(ai, dict):
         cur = new["ai"]

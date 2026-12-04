@@ -69,8 +69,10 @@ from topology import Topology, demo_unifi
 import snmpdisc
 from backup_ui import BACKUP_DIR, backup_archive_path, delete_backup_archive, list_backup_archives, prune_backups
 from runtime_telemetry import RuntimeTelemetry
+import fingerprint
+from smart import SmartDetect
 
-VERSION = "1.39.53"
+VERSION = "1.39.56"
 
 from concurrent.futures import ThreadPoolExecutor as _Pool
 ALERT_POOL = _Pool(max_workers=4, thread_name_prefix="lanpulse-alert")   # alerts can be raised from any thread, so they don't depend on the event loop
@@ -775,6 +777,7 @@ class LanPulse:
             self.honeypot.seed_demo()
             self.honeyan.seed_demo()
         self.discovery = Discovery(self)
+        self.smart = SmartDetect(self)          # fingerprints, baselines and incident triage; only reads the data above
         self.blocked_cache: tuple[float, list[str]] = (0.0, [])
         self.demo_blocked: list[str] = ["203.0.113.77"] if args.demo else []
         # Baseline: on a fresh install, devices found in the first sweeps are trusted and don't alert.
@@ -888,12 +891,15 @@ class LanPulse:
         d["type_auto"] = classify(d)
         d["type"] = d.get("type_override") or d["type_auto"]
         d["findings"] = findings(d)
+        smart = getattr(self, "smart", None)
+        d["fp"] = fingerprint.fingerprint(d, smart.traffic.get(d.get("id", "")) if smart else None)
         dismissed = set(d.get("dismissed", []))
         for f in d["findings"]:                 # risks the owner accepted (a lab machine, say) stay listed but stop nagging
             f["dismissed"] = f["text"] in dismissed
 
     def snapshot(self) -> dict:
         self.meta["auth"] = self.auth.enabled
+        fingerprint.link_vms(self.devices)
         return {"type": "snapshot", "meta": self.meta, "devices": list(self.devices.values()),
                 "events": self.events[-100:], "layout": self.settings.get("layout", {})}
 
@@ -1308,6 +1314,7 @@ def build_app(nm: LanPulse) -> FastAPI:
         tasks.append(asyncio.create_task(nm.honeypot.run()))
         tasks.append(asyncio.create_task(topology_loop()))
         tasks.append(asyncio.create_task(nm.openvas.run()))
+        tasks.append(asyncio.create_task(nm.smart.run()))
         # Precompute the per-session evidence behind Campaigns and C2 so the Honeypot tab opens quickly
         threading.Thread(target=nm.honeyan.warm_intel, daemon=True, name="honeypot-evidence").start()
         if nm.args.demo:
@@ -1543,9 +1550,76 @@ def build_app(nm: LanPulse) -> FastAPI:
         nm.devices.pop(key, None)
         nm.history.forget(key)
         nm.timeline.forget(key)
+        await asyncio.to_thread(nm.smart.forget, key)
         nm.save()
         await nm.broadcast()
         return {"deleted": True}
+
+    # ---- smart detection: fingerprints, baselines, incidents
+    @app.get("/api/smart")
+    async def smart_status():
+        return await asyncio.to_thread(nm.smart.status)
+
+    @app.get("/api/devices/{key}/smart")
+    async def device_smart(key: str):
+        d = get_dev(key)
+        if not d:
+            return JSONResponse({"error": "Device not found"}, 404)
+
+        def build():
+            return {"fp": d.get("fp") or {}, "baseline": nm.smart.baseline.device(d),
+                    "incidents": [{k: i[k] for k in ("id", "score", "severity", "status", "opened", "updated", "count")}
+                                  for i in nm.smart.triage.for_device(key)]}
+        return await asyncio.to_thread(build)
+
+    @app.post("/api/smart/anomalies/{aid}/normal")
+    async def anomaly_normal(aid: int):
+        r = await asyncio.to_thread(nm.smart.baseline.mark_normal, aid)
+        if not r:
+            return JSONResponse({"error": "Anomaly not found"}, 404)
+        d = get_dev(r["dev"])
+        if d:
+            nm.event("scan", d, f"Marked as normal: {r['kind']} {r['key']}".strip(), "info", feed=False)
+        # incidents that counted it are rescored without it
+        def rescore():
+            with nm.smart.lock:
+                ids = [i for (i,) in nm.smart.db.execute("SELECT DISTINCT inc FROM tr_sig WHERE ref LIKE 'anom:%' "
+                                                         "AND inc > 0 AND inc IN (SELECT id FROM tr_inc WHERE dev = ?)",
+                                                         (r["dev"],))]
+            for i in ids:
+                nm.smart.triage.rescore(i)
+        await asyncio.to_thread(rescore)
+        return {"ok": True, **r}
+
+    @app.get("/api/incidents")
+    async def incidents(status: str = "open", limit: int = 50):
+        if status not in ("open", "resolved", "dismissed", "closed", "all"):
+            status = "open"
+        return {"items": await asyncio.to_thread(nm.smart.triage.list, status, max(1, min(limit, 200)))}
+
+    @app.get("/api/incidents/{iid}")
+    async def incident(iid: int):
+        i = await asyncio.to_thread(nm.smart.triage.get, iid)
+        return i or JSONResponse({"error": "Incident not found"}, 404)
+
+    @app.post("/api/incidents/{iid}")
+    async def incident_update(iid: int, request: Request):
+        try:
+            body = await request.json()
+        except ValueError:
+            body = None
+        if not isinstance(body, dict) or not await asyncio.to_thread(nm.smart.triage.set_status, iid, str(body.get("status", ""))):
+            return JSONResponse({"error": "Unknown incident or status"}, 400)
+        return {"ok": True}
+
+    @app.post("/api/incidents/{iid}/explain")
+    async def incident_explain(iid: int, request: Request):
+        try:
+            body = await request.json()
+        except ValueError:
+            body = {}
+        model = str((body or {}).get("model", ""))[:120] if isinstance(body, dict) else ""
+        return await asyncio.to_thread(nm.smart.triage.explain, iid, model)
 
     @app.post("/api/trust-all")
     async def trust_all():

@@ -2465,3 +2465,55 @@ body[data-theme="light"] .res.allowed,body[data-theme="light"] .res.logged,body[
 .sx-pill.dim{opacity:.7}
 .sx-badges{background:none;border:0;padding:0;margin-top:2px;cursor:pointer;font:inherit;text-align:left}
 .sx-badges:hover .sx-pill{border-color:var(--accent2)}
+
+/* ---- smart detection: fingerprints, baselines, incidents */
+.fp-head{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:4px}
+.fp-role{font-weight:700;font-size:14px}
+.fp-host{font-size:12.5px;color:var(--muted);display:flex;gap:6px;align-items:center;margin-top:4px}
+.fp-host i{color:var(--accent)}
+.ev-chip.dim{opacity:.55}
+.bl-fold{margin-top:12px}
+.bl-learn .txt{font-size:13px;color:var(--muted)}
+.bl-hours{display:grid;grid-template-columns:repeat(24,1fr);gap:2px;margin:10px 0 2px;height:26px;align-items:end}
+.bl-hours span{display:block;height:calc(4px + 22px * var(--v));border-radius:2px;background:var(--accent);opacity:calc(.25 + .75 * var(--v))}
+.bl-hours-lbl{display:flex;justify-content:space-between;font:10px var(--mono);color:var(--dim);margin-bottom:8px}
+.bl-anoms{margin-top:10px}
+.small{font-size:12px}
+.inc-banner{display:flex;align-items:center;gap:10px;width:100%;text-align:left;margin-bottom:10px;padding:9px 12px;border-radius:10px;
+  border:1px solid #7f1d1d;background:linear-gradient(90deg,rgba(239,68,68,.14),transparent 70%),var(--panel);color:var(--text);cursor:pointer}
+.inc-banner.medium{border-color:#78350f;background:linear-gradient(90deg,rgba(245,158,11,.12),transparent 70%),var(--panel)}
+.inc-banner.low{border-color:var(--border2);background:var(--panel)}
+.inc-banner span{display:flex;flex-direction:column;flex:1}.inc-banner b{text-transform:capitalize}
+.inc-banner small{color:var(--muted);font-size:12px}
+.inc-banner>i:first-child{color:#f87171}
+.role-chips{display:flex;flex-wrap:wrap;gap:6px;padding:0 14px 12px}
+.role-chip{font-size:12px;padding:4px 9px;border-radius:999px;border:1px solid var(--border2);background:var(--panel);color:var(--text);cursor:pointer}
+.role-chip b{color:var(--accent);margin-left:3px}
+.role-chip.active,.role-chip:hover{border-color:var(--accent);background:var(--panel2)}
+.inc-list{display:flex;flex-direction:column;gap:6px;padding:0 10px 10px}
+.inc-row{display:flex;gap:10px;align-items:flex-start;text-align:left;width:100%;padding:8px 10px;border-radius:10px;cursor:pointer;
+  border:1px solid var(--border);border-left:3px solid var(--c,#38bdf8);background:var(--panel);color:var(--text)}
+.inc-row.critical{--c:#ef4444}.inc-row.high{--c:#f97316}.inc-row.medium{--c:var(--amber)}.inc-row.low{--c:#38bdf8}
+.inc-row:hover{background:var(--panel2)}
+.inc-score{font:700 17px var(--mono);color:var(--c);min-width:30px;text-align:center}
+.inc-body{display:flex;flex-direction:column;gap:2px;min-width:0}
+.inc-t{font-weight:600;font-size:13px;display:flex;gap:6px;align-items:center}
+.inc-s{font-size:12px;color:var(--muted);overflow:hidden;text-overflow:ellipsis;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}
+.inc-src{font-size:11px;color:var(--dim)}.inc-src i{margin-right:4px;color:var(--muted)}
+.inc-card{max-width:720px}
+.inc-top{display:flex;gap:14px;align-items:center;margin-bottom:10px}
+.inc-big{display:flex;align-items:baseline;gap:2px;padding:6px 12px;border-radius:12px;border:1px solid var(--border2);--c:#38bdf8}
+.inc-big.critical{--c:#ef4444}.inc-big.high{--c:#f97316}.inc-big.medium{--c:var(--amber)}
+.inc-big b{font:800 30px var(--mono);color:var(--c)}.inc-big span{color:var(--dim)}
+.inc-break{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:6px}
+.inc-h{margin:16px 0 6px;font-size:13px}
+.inc-ai{display:flex;flex-direction:column;gap:8px;align-items:flex-start;padding:10px 12px;border-radius:10px;background:var(--panel);border:1px solid var(--border)}
+.inc-ai-text{white-space:pre-wrap;font-size:13.5px;line-height:1.5}
+.inc-sugg{margin:0;padding-left:20px;font-size:13px;display:flex;flex-direction:column;gap:5px}
+.inc-sugg .linkbtn{margin-left:6px}
+.inc-sigs{display:flex;flex-direction:column;gap:4px;margin-bottom:12px}
+.inc-sig{display:grid;grid-template-columns:18px 1fr auto auto auto;gap:8px;align-items:baseline;font-size:12.5px;padding:5px 0;border-bottom:1px solid var(--border)}
+.inc-sig i{color:var(--accent)}.inc-sig .muted{font-size:11px;white-space:nowrap}
+.inc-w{font:600 11px var(--mono);color:var(--muted)}
+#smartBox .ev-chip{white-space:normal;max-width:100%;line-height:1.35}
+.fp-host .linkbtn{margin-left:0}
