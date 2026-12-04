@@ -2517,3 +2517,7 @@ body[data-theme="light"] .res.allowed,body[data-theme="light"] .res.logged,body[
 .inc-w{font:600 11px var(--mono);color:var(--muted)}
 #smartBox .ev-chip{white-space:normal;max-width:100%;line-height:1.35}
 .fp-host .linkbtn{margin-left:0}
+body[data-theme="light"] .inc-row.critical,body[data-theme="sand"] .inc-row.critical,body[data-theme="light"] .inc-big.critical,body[data-theme="sand"] .inc-big.critical{--c:#b91c1c}
+body[data-theme="light"] .inc-row.high,body[data-theme="sand"] .inc-row.high,body[data-theme="light"] .inc-big.high,body[data-theme="sand"] .inc-big.high{--c:#c2410c}
+body[data-theme="light"] .inc-row.medium,body[data-theme="sand"] .inc-row.medium,body[data-theme="light"] .inc-big.medium,body[data-theme="sand"] .inc-big.medium{--c:#a16207}
+body[data-theme="light"] .inc-row.low,body[data-theme="sand"] .inc-row.low,body[data-theme="light"] .inc-big,body[data-theme="sand"] .inc-big{--c:#0369a1}
