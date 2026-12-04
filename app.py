@@ -72,7 +72,7 @@ from runtime_telemetry import RuntimeTelemetry
 import fingerprint
 from smart import SmartDetect
 
-VERSION = "1.39.56"
+VERSION = "1.39.58"
 
 from concurrent.futures import ThreadPoolExecutor as _Pool
 ALERT_POOL = _Pool(max_workers=4, thread_name_prefix="lanpulse-alert")   # alerts can be raised from any thread, so they don't depend on the event loop
@@ -2584,6 +2584,21 @@ def build_app(nm: LanPulse) -> FastAPI:
     @app.get("/api/honeypot")
     async def honeypot_summary(hours: int = 168):
         return await asyncio.to_thread(nm.honeypot.summary, max(1, min(hours, 2160)))
+
+    @app.post("/api/honeypot/seen")
+    async def honeypot_seen():
+        """The Honeypot view was opened: clear the tab badge (internal hits that arrive later count again)."""
+        return {"seen_at": await asyncio.to_thread(nm.honeypot.mark_seen)}
+
+    @app.post("/api/honeypot/ignore")
+    async def honeypot_ignore(request: Request):
+        try:
+            body = await request.json()
+            ip = str((body or {}).get("ip") or "").strip()
+            ipaddress.ip_address(ip)
+        except (ValueError, AttributeError):
+            return JSONResponse({"error": "bad ip"}, 400)
+        return {"ignore": await asyncio.to_thread(nm.honeypot.ignore_ip, ip)}
 
     @app.get("/api/honeypot/service")
     async def honeypot_service(service: str, hours: int = 168):

@@ -304,6 +304,7 @@ CMD_RULES = [
 ]
 _CMD_RULES = [(t, lab, att, w, re.compile(p, re.I | re.M)) for t, lab, att, w, p in CMD_RULES]
 TAG_INFO = {t: {"label": lab, "attack": att, "weight": w} for t, lab, att, w, _ in CMD_RULES}
+TAG_INFO["lanpulse-scan"] = {"label": "LanPulse's own scan", "attack": "", "weight": 0}
 
 
 def classify_command(cmd: str) -> list[str]:
@@ -1117,6 +1118,14 @@ class HoneyAnalysis:
     def _clean_str(x, n) -> str:
         return "".join(c for c in str(x if x is not None else "")[:n] if c == "\t" or c >= " " and c != "\x7f")
 
+    def _own(self, ip: str) -> bool:
+        """True when a session came from LanPulse's own address (its own scan reached the sensor)."""
+        f = getattr(self.hp, "own_ip", None)
+        try:
+            return bool(f and f(ip))
+        except Exception:
+            return False
+
     def add_session(self, p: dict, quiet: bool = False) -> tuple[bool, str]:
         if not quiet and not self._allow("session"):
             return False, "rate limited"
@@ -1159,6 +1168,9 @@ class HoneyAnalysis:
         tags = list(ca["tags"])
         if any(x["ok"] for x in logins):
             tags.insert(0, "logged-in")
+        own = self._own(ip)          # LanPulse's own scan of its own address reached the sensor's ports
+        if own:
+            tags.insert(0, "lanpulse-scan")
         score = min(100, ca["score"] + (20 if any(x["ok"] for x in logins) else 0) + (15 if files else 0))
         with self.lock:
             exists = self.db.execute("SELECT 1 FROM sessions WHERE id=?", (sid,)).fetchone()
@@ -1174,7 +1186,7 @@ class HoneyAnalysis:
         self._added += 1
         if self._added % 200 == 0:
             self.prune()
-        if not exists and not quiet:     # the first time we see a session it also becomes a headline hit for the dashboard
+        if not exists and not quiet and not own:     # the first time we see a session it also becomes a headline hit for the dashboard
             first = next((x for x in logins), None)
             creds = f"{first['u']} / {first['p']}" if first else ""
             bits = [f"{len(logins)} login{'' if len(logins) == 1 else 's'}"]
@@ -1847,10 +1859,14 @@ class HoneyAnalysis:
         for sid, sensor, ip, port, proto, start, end, client, logins, cmds, files, tags, score in rows:
             lg, cm, fl = json.loads(logins or "[]"), json.loads(cmds or "[]"), json.loads(files or "[]")
             g = self.hp._geo(ip)
+            own = self._own(ip)
+            tg = json.loads(tags or "[]")
+            if own and "lanpulse-scan" not in tg:
+                tg.insert(0, "lanpulse-scan")       # sessions stored before 1.39.58 get the label too
             out.append({"id": sid, "sensor": sensor, "ip": ip, "port": port, "proto": proto, "start": start,
                         "duration": round(max(0, end - start), 1), "client": client, "logins": len(lg),
                         "logged_in": any(x.get("ok") for x in lg), "commands": len(cm), "files": len(fl),
-                        "tags": json.loads(tags or "[]"), "score": score,
+                        "tags": tg, "score": score, "own": own,
                         "iso": g["iso"], "country": g["country"], "city": g["city"]})
         return {"sessions": out, "total": total, "hours": hours, "tag_info": TAG_INFO}
 
