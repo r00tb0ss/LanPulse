@@ -2240,6 +2240,8 @@ def build_app(nm: LanPulse) -> FastAPI:
                 v = str(body.get(k) or "").strip()
                 if v and v != alerts.MASK:
                     cfg[k] = v
+            if "context" in body:                # so the test also loads the model at the chosen context size
+                cfg["context"] = body.get("context")
             if cfg["provider"] not in analyst.PROVIDERS:
                 return JSONResponse({"error": "Unknown provider"}, 400)
             base, model = analyst.DEFAULTS[cfg["provider"]]
