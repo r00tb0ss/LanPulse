@@ -358,7 +358,7 @@ function renderHoneypot() {
 
   $("potKpis").innerHTML = `
     <div class="kpi pot-kpi-action" role="button" tabindex="0" data-pot-jump="activity"><span class="k-lbl">Hits</span><span class="k-num">${t.hits}</span><span class="k-sub">last ${Math.round(s.hours / 24) || 1}d &middot; ${t.all_time} all time</span></div>
-    <div class="kpi pot-kpi-action ${t.internal ? "danger" : ""}" role="button" tabindex="0" data-pot-jump="activity" data-pot-filter="internal"><span class="k-lbl">From your network</span><span class="k-num">${t.internal}</span><span class="k-sub">${t.internal ? "possible compromise" : "none — good"}</span></div>
+    <div class="kpi pot-kpi-action ${t.internal ? "danger" : ""}" role="button" tabindex="0" data-pot-jump="activity" data-pot-filter="internal"><span class="k-lbl">From your network</span><span class="k-num">${t.internal}</span><span class="k-sub">${t.internal ? "possible compromise" : "none — good"}${t.internal_expected ? ` &middot; ${t.internal_expected} expected` : ""}</span></div>
     <div class="kpi pot-kpi-action" role="button" tabindex="0" data-pot-jump="activity"><span class="k-lbl">Unique sources</span><span class="k-num">${t.attackers}</span><span class="k-sub">${t.external} external hits</span></div>
     <div class="kpi pot-kpi-action" role="button" tabindex="0" data-pot-jump="activity" data-pot-filter="credentials"><span class="k-lbl">Logins tried</span><span class="k-num">${t.creds}</span><span class="k-sub">captured credentials</span></div>`;
 
@@ -381,9 +381,9 @@ function renderHoneypot() {
   $("potAttackers").innerHTML = attackerRows.length ? `
     <div class="pot-expand-list ${potAttackersExpanded ? "expanded" : ""}">${visibleAttackers.map((a) => {
       const dev = [...devices.values()].find((d) => d.ip === a.ip);
-      return `<div class="pot-att ${a.internal ? "internal" : ""}" data-pot-ip="${esc(a.ip)}">
+      return `<div class="pot-att ${a.internal && !a.expected ? "internal" : ""}" data-pot-ip="${esc(a.ip)}">
         <div class="pot-att-ip"><span class="mono">${esc(a.ip)}</span>
-          ${a.internal ? `<span class="tagchip bad">internal</span>` : ""}
+          ${a.internal ? (a.expected ? `<span class="tagchip" title="Your own scanner or an address you marked as expected">expected</span>` : `<span class="tagchip bad">internal</span>`) : ""}
           ${dev ? `<span class="muted">${esc(nmLabel(dev))}</span>` : ""}</div>
         <div class="pot-att-meta"><span class="pot-hitn">${a.hits}</span>
           <span class="muted">${a.services.map(potServiceChip).map(esc).join(", ")}</span></div>
@@ -440,7 +440,7 @@ async function showPotDetail(ip) {
   const where = [r.city, r.country].filter(Boolean).join(", ");
   box.innerHTML = `
     <h4><span class="pot-d-title"><span class="mono">${esc(r.ip)}</span>
-        ${r.internal ? `<span class="tagchip bad">internal</span>` : ""}${dev ? ` <span class="muted">${esc(nmLabel(dev))}</span>` : ""}</span>
+        ${r.internal ? (r.own ? `<span class="tagchip">LanPulse itself</span>` : r.ignored ? `<span class="tagchip">expected</span>` : `<span class="tagchip bad">internal</span>`) : ""}${dev ? ` <span class="muted">${esc(nmLabel(dev))}</span>` : ""}</span>
       <button class="btn sm ghost" id="potDetailClose" title="Close"><i class="fa-solid fa-xmark"></i></button></h4>
     <div class="pot-d-facts">
       <div><span class="k-lbl">Hits</span><b>${r.total}</b></div>
@@ -459,24 +459,39 @@ async function showPotDetail(ip) {
         ${h.creds ? `<span class="pot-creds"><i class="fa-solid fa-key"></i>${esc(h.creds)}</span>` : ""}
         ${h.data ? `<span class="pot-data pot-data-full mono">${esc(h.data)}</span>` : ""}</div>`).join("")}</div>
     <div class="pot-d-actions">
+      ${r.internal && !r.own && !r.ignored ? `<button class="btn sm" id="potDetailIgnore" title="Stop logging and flagging this address (Honeypot settings > ignore list)"><i class="fa-solid fa-check"></i>Expected, don't flag it</button>` : ""}
       ${r.internal ? (dev ? `<button class="btn sm" id="potDetailDev"><i class="fa-solid fa-laptop"></i>Open device</button>` : "")
                    : `<button class="btn sm" id="potDetailIntel"><i class="fa-solid fa-magnifying-glass"></i>Full IP intelligence &amp; block</button>`}
     </div>`;
   $("potDetailClose").onclick = () => box.classList.add("hidden");
   if ($("potDetailIntel")) $("potDetailIntel").onclick = () => { if (typeof openIp === "function") openIp(ip); };
   if ($("potDetailDev")) $("potDetailDev").onclick = () => openPanel(dev.id);
+  if ($("potDetailIgnore")) $("potDetailIgnore").onclick = async () => {
+    if (await api("/api/honeypot/ignore", "POST", {ip})) { toast(ip + " is now expected: it won't be logged or flagged again."); loadHoneypot(); }
+  };
 }
 
 function nmLabel(d) {
   return d.name || d.friendly || d.hostname || d.vendor || d.ip;
 }
 
-function potBadge() {
+// The tab badge counts internal hits that arrived since the Honeypot view was last opened (stored on the server, so
+// it survives reloads and is the same on every browser). LanPulse's own scans and expected addresses never count.
+function potSetBadge(n) {
   const b = $("potBadge");
-  if (!b || !potData) return;
-  const n = potData.totals.internal;             // internal hits are the ones worth a badge
-  b.textContent = n;
+  if (!b) return;
+  n = n || 0;
+  b.textContent = n > 999 ? "999+" : n;
   b.classList.toggle("hidden", !n);
+}
+function potBadge() {
+  if (!potData) return;
+  if (view === "honeypot") {                      // looking at it now = seen
+    potSetBadge(0);
+    if (potData.totals.internal_new) api("/api/honeypot/seen", "POST", {});
+    return;
+  }
+  potSetBadge(potData.totals.internal_new);
 }
 
 /* ---- settings card (enable, per-service decoys, bind, ingest key) */
@@ -612,5 +627,11 @@ async function showPotSetup(force) {
   const hrs = $("potHours");
   if (hrs) hrs.onchange = () => { potHours = parseInt(hrs.value, 10) || 168; loadHoneypot(); };
   // keep the tab badge live-ish even when another view is open
-  setInterval(() => { if (view !== "honeypot") api("/api/honeypot?hours=24", "GET").then((r) => { if (r) { potData = potData || r; const b = $("potBadge"); if (b) { b.textContent = r.totals.internal; b.classList.toggle("hidden", !r.totals.internal); } } }); }, 60000);
+  const refreshBadge = () => api("/api/honeypot?hours=24", "GET").then((r) => {
+    if (!r) return;
+    potData = potData || r;
+    if (view !== "honeypot") potSetBadge(r.totals.internal_new);
+  });
+  refreshBadge();                                 // show it right after load, not only after the first minute
+  setInterval(() => { if (view !== "honeypot") refreshBadge(); }, 60000);
 })();

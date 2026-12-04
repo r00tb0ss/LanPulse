@@ -35,6 +35,7 @@ ROLES = {
     "console": "Game console",
     "personal": "Personal device",
     "lanpulse": "LanPulse server",
+    "honeypot": "Honeypot",
     "unknown": "Not sure yet",
 }
 
@@ -128,6 +129,26 @@ TRAFFIC_PORT_CLUES = [
 ]
 
 
+# Names honeypot builds usually carry. A name alone only suggests the role: a device chooses its own DHCP hostname, so
+# a name never switches off baselines or incidents (that needs honeypot_reason() below).
+HONEYPOT_NAME = re.compile(r"(honey-?pot|honeypi|cowrie|t-?pot|dionaea|opencanary|canary-?box)")
+
+
+def honeypot_reason(d: dict) -> str:
+    """Why LanPulse treats this device as one of its honeypots, or '' when it does not.
+
+    Only facts LanPulse controls count: the owner marked it, or it is a sensor that reports to LanPulse with its own
+    key (honeypot_sensor is set by smart.py from the Add sensor list and the external-sensor intake). A honeypot's job
+    is to be attacked, so its internet traffic (payload downloads, odd ports, many destinations) is lure traffic."""
+    if d.get("is_self"):
+        return ""
+    if d.get("honeypot"):
+        return "you marked it as a honeypot"
+    if d.get("honeypot_sensor"):
+        return f"it reports to LanPulse as the honeypot sensor \u201c{d['honeypot_sensor']}\u201d"
+    return ""
+
+
 def vm_platform(mac: str) -> str:
     return VM_OUI.get((mac or "").upper().replace("-", ":")[:8], "")
 
@@ -161,6 +182,17 @@ def fingerprint(d: dict, traffic: dict | None = None) -> dict:
         return {"role": "lanpulse", "label": ROLES["lanpulse"], "confidence": "confirmed", "group": "lanpulse",
                 "virtual": False, "platform": "", "clues": [{"source": "lanpulse", "role": "lanpulse", "w": 9,
                                                              "text": "this is the machine LanPulse runs on"}]}
+    hp = honeypot_reason(d)
+    if hp:
+        platform = vm_platform(d.get("mac", ""))
+        cl = [{"source": "honeypot", "role": "honeypot", "w": 9, "text": hp}]
+        if platform:
+            cl.append({"source": "mac", "role": "vm", "w": 4,
+                       "text": f"its network card is a {platform} virtual card ({d['mac'][:8]})"})
+        cl.append({"source": "honeypot", "role": "", "w": 0, "text": "lure traffic is not learned as normal and does "
+                   "not raise incidents; touching your other devices still does"})
+        return {"role": "honeypot", "label": ROLES["honeypot"], "confidence": "confirmed", "group": "honeypot",
+                "virtual": bool(platform), "platform": platform, "clues": cl}
     if d.get("is_gateway"):
         add("network", "router", 5, "it is your default gateway")
 
@@ -214,6 +246,8 @@ def fingerprint(d: dict, traffic: dict | None = None) -> dict:
     for rx, role, w, why in NAME_CLUES:
         if re.search(rx, names):
             add("name", role, w, why)
+    if HONEYPOT_NAME.search(names):
+        add("name", "honeypot", 3, "name mentions a honeypot (mark it as one to stop learning its traffic)")
 
     # 4. Traffic patterns
     t = traffic or {}

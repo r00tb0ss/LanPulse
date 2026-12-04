@@ -18,9 +18,11 @@ worst a hostile device name can do is make one answer wrong, never make LanPulse
 """
 from __future__ import annotations
 
+import http.client
 import json
 import logging
 import re
+import socket
 import threading
 import urllib.error
 import time
@@ -209,6 +211,163 @@ def _http_json(url: str, payload: dict, headers: dict, timeout: int):
         return json.loads(r.read(8_000_000))
 
 
+class Cancelled(RuntimeError):
+    """The owner stopped the run while a model call was in flight; the connection was closed so the AI server stops too."""
+
+
+class ModelTimeout(RuntimeError):
+    """The model sent nothing for too long."""
+
+
+class CallHandle:
+    """Lets another thread abort a model call that is waiting on the AI server (Stop investigating)."""
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._sock = None
+        self.cancelled = False
+
+    def attach(self, sock):
+        with self._lock:
+            self._sock = sock
+            cancelled = self.cancelled
+        if cancelled:
+            self._close(sock)
+
+    def cancel(self):
+        with self._lock:
+            self.cancelled = True
+            sock = self._sock
+        if sock is not None:
+            self._close(sock)
+
+    @staticmethod
+    def _close(sock):
+        try:
+            sock.shutdown(socket.SHUT_RDWR)      # wakes the thread blocked in recv(); Ollama sees the client leave
+        except OSError:
+            pass
+
+
+def _uses_proxy(url: str) -> bool:
+    import urllib.parse
+    u = urllib.parse.urlsplit(url)
+    return bool(urllib.request.getproxies().get(u.scheme)) and not urllib.request.proxy_bypass(u.hostname or "")
+
+
+def _post_stream(url: str, payload: dict, headers: dict, first_timeout: float, idle_timeout: float,
+                 handle: CallHandle | None):
+    """POST JSON and return (connection, response) on a socket the handle can abort.
+
+    first_timeout covers the wait for the first byte (a large model loading and reading a long prompt);
+    idle_timeout is the longest gap allowed between later chunks."""
+    import ssl
+    import urllib.parse
+    u = urllib.parse.urlsplit(url)
+    path = (u.path or "/") + (("?" + u.query) if u.query else "")
+    if u.scheme == "https":
+        conn = http.client.HTTPSConnection(u.hostname, u.port, timeout=first_timeout, context=ssl.create_default_context())
+    else:
+        conn = http.client.HTTPConnection(u.hostname, u.port, timeout=first_timeout)
+    try:
+        conn.connect()
+    except OSError as e:
+        conn.close()
+        raise urllib.error.URLError(e)
+    if handle is not None:
+        handle.attach(conn.sock)
+    body = json.dumps(payload).encode()
+    try:
+        conn.request("POST", path, body, {"Content-Type": "application/json", "User-Agent": "LanPulse", **headers})
+        resp = conn.getresponse()
+    except (TimeoutError, socket.timeout):
+        conn.close()
+        raise ModelTimeout(f"The AI server sent nothing for {int(first_timeout // 60)} minutes.")
+    except (OSError, http.client.HTTPException) as e:
+        conn.close()
+        if handle is not None and handle.cancelled:
+            raise Cancelled("stopped")
+        raise urllib.error.URLError(e)
+    if handle is not None and handle.cancelled:
+        conn.close()
+        raise Cancelled("stopped")
+    if resp.status >= 400:
+        detail = resp.read(4000)
+        conn.close()
+        import io
+        raise urllib.error.HTTPError(url, resp.status, resp.reason, resp.headers, io.BytesIO(detail))
+    try:
+        conn.sock.settimeout(idle_timeout)
+    except (OSError, AttributeError):
+        pass
+    return conn, resp
+
+
+def _ollama_chat_stream(base: str, payload: dict, first_timeout: float, idle_timeout: float,
+                        handle: CallHandle | None, progress) -> dict:
+    """Ollama /api/chat with stream on: reports thinking/answer tokens as they arrive and can be stopped.
+
+    Returns the same shape as the non-streaming reply: {"message": {"content": ...}, "prompt_eval_count": ...}."""
+    payload = {**payload, "stream": True}
+    conn, resp = _post_stream(f"{base}/api/chat", payload, {}, first_timeout, idle_timeout, handle)
+    content, thinking, last = [], 0, {}
+    try:
+        while True:
+            try:
+                line = resp.readline(1_000_000)
+            except (TimeoutError, socket.timeout):
+                raise ModelTimeout(f"The model stopped sending for {int(idle_timeout)} seconds.")
+            except (OSError, ValueError) as e:
+                if handle is not None and handle.cancelled:
+                    raise Cancelled("stopped")
+                raise urllib.error.URLError(e)
+            if handle is not None and handle.cancelled:
+                raise Cancelled("stopped")
+            if not line:
+                break
+            try:
+                obj = json.loads(line)
+            except ValueError:
+                continue
+            if obj.get("error"):
+                raise RuntimeError(f"Ollama: {str(obj['error'])[:200]}")
+            msg = obj.get("message") or {}
+            if msg.get("thinking"):
+                thinking += 1
+                if progress:
+                    progress("thinking", thinking)
+            if msg.get("content"):
+                content.append(msg["content"])
+                if progress:
+                    progress("writing", len(content))
+            if obj.get("done"):
+                last = obj
+                break
+    finally:
+        conn.close()
+    if not last:
+        raise urllib.error.URLError("the AI server closed the connection before the reply finished")
+    return {"message": {"content": "".join(content)}, "prompt_eval_count": last.get("prompt_eval_count"),
+            "thinking_tokens": thinking}
+
+
+def _post_json_cancellable(url: str, payload: dict, headers: dict, timeout: float, handle: CallHandle | None) -> dict:
+    conn, resp = _post_stream(url, payload, headers, timeout, timeout, handle)
+    try:
+        data = resp.read(8_000_000)
+    except (TimeoutError, socket.timeout):
+        raise ModelTimeout(f"The AI server stopped sending for {int(timeout)} seconds.")
+    except (OSError, http.client.HTTPException) as e:
+        if handle is not None and handle.cancelled:
+            raise Cancelled("stopped")
+        raise urllib.error.URLError(e)
+    finally:
+        conn.close()
+    if handle is not None and handle.cancelled:
+        raise Cancelled("stopped")
+    return json.loads(data)
+
+
 def _estimate_tokens(text: str, provider: str = "", model: str = "") -> int:
     """Conservative prompt-size estimate.
 
@@ -282,11 +441,16 @@ def _strip_thinking(text: str) -> str:
 
 
 def call_chat(cfg: dict, system: str, messages: list[dict], timeout: int = 120, max_tokens: int = 1024,
-              temperature: float = 0.2, json_schema: dict | None = None) -> str:
+              temperature: float = 0.2, json_schema: dict | None = None, handle: CallHandle | None = None,
+              progress=None, first_timeout: float | None = None) -> str:
     """A conversation (alternating user/assistant messages) sent to the configured provider; returns the reply.
 
     json_schema asks Ollama (0.5 or newer) to constrain the reply to that JSON shape; an older Ollama that refuses
-    it is asked again without it. Other providers are steered by the prompt alone."""
+    it is asked again without it. Other providers are steered by the prompt alone.
+
+    With a handle (or a progress callback) the call can be aborted from another thread, and Ollama replies are
+    streamed so progress("thinking"|"writing", tokens) reports what the model is doing. first_timeout is the
+    longest wait for the first byte (model load plus reading the prompt); timeout is then the longest silence."""
     if system != "You are a test.":
         system = f"{system}\n\n{date_note()}"
     provider, base, model, key = cfg["provider"], cfg["base_url"], cfg["model"], cfg.get("api_key", "")
@@ -296,13 +460,19 @@ def call_chat(cfg: dict, system: str, messages: list[dict], timeout: int = 120, 
                    "messages": [{"role": "system", "content": system}, *messages]}
         if json_schema:
             payload["format"] = json_schema
+        live = (handle is not None or progress is not None) and not _uses_proxy(base)
+
+        def send():
+            if live:
+                return _ollama_chat_stream(base, payload, first_timeout or timeout, timeout, handle, progress)
+            return _http_json(f"{base}/api/chat", payload, {}, timeout)
         try:
-            out = _http_json(f"{base}/api/chat", payload, {}, timeout)
+            out = send()
         except urllib.error.HTTPError as e:
             if not json_schema or e.code not in (400, 422, 500):
                 raise
             payload.pop("format")
-            out = _http_json(f"{base}/api/chat", payload, {}, timeout)
+            out = send()
         if int(out.get("prompt_eval_count") or 0) >= num_ctx - 32:
             raise PromptTruncated(
                 f"The model's {num_ctx:,}-token context window was filled by the prompt, so some evidence may have been cut. "
@@ -310,15 +480,16 @@ def call_chat(cfg: dict, system: str, messages: list[dict], timeout: int = 120, 
         return _strip_thinking((out.get("message") or {}).get("content", ""))
     if provider == "openai":
         headers = {"Authorization": f"Bearer {key}"} if key else {}
-        out = _http_json(f"{base}/chat/completions", {
-            "model": model, "temperature": temperature,
-            "messages": [{"role": "system", "content": system}, *messages]}, headers, timeout)
+        body = {"model": model, "temperature": temperature,
+                "messages": [{"role": "system", "content": system}, *messages]}
+        out = (_post_json_cancellable(f"{base}/chat/completions", body, headers, first_timeout or timeout, handle)
+               if handle is not None and not _uses_proxy(base) else _http_json(f"{base}/chat/completions", body, headers, timeout))
         return _strip_thinking((out.get("choices") or [{}])[0].get("message", {}).get("content", ""))
     if provider == "anthropic":
         headers = {"x-api-key": key, "anthropic-version": "2023-06-01"}
-        out = _http_json(f"{base}/v1/messages", {
-            "model": model, "max_tokens": max_tokens, "system": system,
-            "messages": messages}, headers, timeout)
+        body = {"model": model, "max_tokens": max_tokens, "system": system, "messages": messages}
+        out = (_post_json_cancellable(f"{base}/v1/messages", body, headers, first_timeout or timeout, handle)
+               if handle is not None and not _uses_proxy(base) else _http_json(f"{base}/v1/messages", body, headers, timeout))
         return "".join(b.get("text", "") for b in (out.get("content") or []) if b.get("type") == "text").strip()
     raise ValueError(f"unknown provider {provider}")
 
@@ -1270,7 +1441,8 @@ def _sample_names(evidence: dict | None) -> list[str]:
     return [n for n in names if n]
 
 
-def _check_and_render(cfg: dict, parsed: dict, pack: dict, names: list[str], verify: bool = True) -> tuple[str, dict]:
+def _check_and_render(cfg: dict, parsed: dict, pack: dict, names: list[str], verify: bool = True,
+                      chat_kw: dict | None = None) -> tuple[str, dict]:
     """Rule checks, then the model's own claim-by-claim evidence check, then the report. Returns (markdown, data)."""
     checked = claimcheck.check_claims(parsed, pack, names)
     model_ok = None
@@ -1279,8 +1451,9 @@ def _check_and_render(cfg: dict, parsed: dict, pack: dict, names: list[str], ver
         for nums, text in claimcheck.verifier_batches(checked, pack):
             try:
                 reply = call_chat(cfg, claimcheck.VERIFIER_SYSTEM_PROMPT,
-                                  [{"role": "user", "content": text + "Reply with one JSON object."}], timeout=240,
-                                  max_tokens=2048, temperature=0.0, json_schema=claimcheck.VERDICT_SCHEMA)
+                                  [{"role": "user", "content": text + "Reply with one JSON object."}],
+                                  **{"timeout": 240, "max_tokens": 2048, "temperature": 0.0,
+                                     "json_schema": claimcheck.VERDICT_SCHEMA, **(chat_kw or {})})
             except Exception:
                 log.warning("the evidence check of an AI report failed", exc_info=True)
                 model_ok = False
@@ -1555,6 +1728,8 @@ INVESTIGATE_MAX_STEPS = 14
 INVESTIGATE_MAX_SECONDS = 15 * 60
 INVESTIGATE_MAX_CHARS = 360_000      # the whole conversation, about 120k tokens
 INVESTIGATE_MAX_JOBS = 2
+INVESTIGATE_FIRST_REPLY_SECONDS = 10 * 60   # a large local model loading and reading the evidence before it says anything
+INVESTIGATE_IDLE_SECONDS = 180              # once it is answering, the longest silence between chunks
 
 INVESTIGATOR_SYSTEM_PROMPT = (
     "You are LanPulse's defensive malware investigator. You are examining a captured program that Ghidra has "
@@ -1592,6 +1767,7 @@ INVESTIGATOR_SYSTEM_PROMPT = (
 
 _jobs: dict[str, dict] = {}
 _jobs_lock = threading.Lock()
+_calls: dict[str, CallHandle] = {}         # the model call each running investigation is waiting on, so Stop can abort it
 
 
 def _first_json(text: str):
@@ -1637,7 +1813,12 @@ def investigation(sha256: str, nm=None) -> dict:
     with _jobs_lock:
         job = _jobs.get(sha)
         if job:
-            return json.loads(json.dumps(job))
+            out = json.loads(json.dumps(job))
+            if out.get("state") == "running":           # the server's clock, so a phone with a skewed clock still counts right
+                now = time.time()
+                out["elapsed_s"] = int(now - float(out.get("started") or now))
+                out["phase_s"] = int(now - float(out.get("phase_started") or now))
+            return out
     path = _saved_path(nm, sha)
     try:
         saved = json.loads(path.read_text(encoding="utf-8")) if path and path.is_file() else None
@@ -1662,9 +1843,13 @@ def _keep(nm, sha: str, job: dict, final: dict):
 
 def stop_investigation(sha256: str) -> dict:
     with _jobs_lock:
-        job = _jobs.get(str(sha256 or "").lower())
+        sha = str(sha256 or "").lower()
+        job = _jobs.get(sha)
+        handle = _calls.get(sha) if job and job["state"] == "running" else None
         if job and job["state"] == "running":
             job["stop"] = True
+    if handle is not None:
+        handle.cancel()                                  # don't wait minutes for the model to finish a reply nobody wants
     return investigation(sha256)
 
 
@@ -1690,7 +1875,9 @@ def start_investigation(nm, sha256: str, question: str = "", model: str = "") ->
         job = {"state": "running", "sha256": sha, "question": (question or "").strip()[:1000], "steps": [],
                "answer": "", "error": "", "provider": cfg["provider"], "model": cfg["model"],
                "local": is_local(cfg["base_url"]), "started": time.time(), "finished": 0, "stop": False,
-               "max_steps": INVESTIGATE_MAX_STEPS}
+               "max_steps": INVESTIGATE_MAX_STEPS, "phase": "starting", "phase_started": time.time(),
+               "prompt_tokens": 0, "context": context_tokens(cfg) if cfg["provider"] == "ollama" else 0,
+               "first_reply_s": INVESTIGATE_FIRST_REPLY_SECONDS}
         _jobs[sha] = job
     threading.Thread(target=_investigate, args=(nm, cfg, sha, res.get("report") or {}, job),
                      daemon=True, name="lanpulse-investigate").start()
@@ -1699,6 +1886,38 @@ def start_investigation(nm, sha256: str, question: str = "", model: str = "") ->
 
 def _investigate(nm, cfg: dict, sha: str, report: dict, job: dict):
     import ghidratools
+
+    def phase(name: str, **extra):
+        with _jobs_lock:
+            job.update(phase=name, phase_started=time.time(), **extra)
+
+    def progress(kind: str, n: int):                 # streamed by Ollama: the model is thinking or writing
+        with _jobs_lock:
+            job["phase"] = kind
+            job[kind + "_tokens"] = n
+
+    def handle_for_call() -> CallHandle:
+        h = CallHandle()
+        with _jobs_lock:
+            _calls[sha] = h
+        return h
+
+    def done_with(h: CallHandle):
+        with _jobs_lock:
+            if _calls.get(sha) is h:
+                _calls.pop(sha)
+
+    def chat(messages: list[dict], **kw) -> str:
+        h = handle_for_call()
+        phase("waiting", prompt_tokens=_estimate_tokens(system + "".join(m["content"] for m in messages), cfg["provider"]),
+              thinking_tokens=0, writing_tokens=0)
+        try:
+            return call_chat(cfg, system, messages, timeout=INVESTIGATE_IDLE_SECONDS,
+                             first_timeout=INVESTIGATE_FIRST_REPLY_SECONDS, handle=h, progress=progress, **kw)
+        finally:
+            done_with(h)
+
+    system = ""
     try:
         ws = ghidratools.Workspace(report, nm.ghidra.index(sha), nm.ghidra.analyzed_bytes(sha))
         tools = "\n".join(f"- {n}({a}): {d}" for n, a, d in ghidratools.TOOLS)
@@ -1734,8 +1953,22 @@ def _investigate(nm, cfg: dict, sha: str, report: dict, job: dict):
             if last:                          # providers want user and assistant turns to alternate
                 messages[-1]["content"] += ("\n\nStop using tools now. Reply with {\"final\": \"...\"} using the "
                                             "evidence you have, and say what you could not check.")
-            reply = call_chat(cfg, system, messages, timeout=180, max_tokens=4096 if last else 1024,
-                              temperature=ANALYSIS_TEMPERATURE)
+            try:
+                reply = chat(messages, max_tokens=4096 if last else 1024, temperature=ANALYSIS_TEMPERATURE)
+            except Cancelled:
+                # Stop pressed while the model was busy. With steps behind it, ask once for a summary of what it saw
+                # (Stop again ends that too); with nothing seen yet there is nothing to summarise.
+                if job["steps"] and not job.get("summarising") and not last:
+                    with _jobs_lock:
+                        job["summarising"] = True
+                    continue
+                final = {"answer": "Stopped before the AI wrote a report." if not job["steps"] else
+                         "Stopped before the AI wrote a report. The steps it took are listed below.",
+                         "state": "stopped", "finished": time.time(), "checked": None}
+                _keep(nm, sha, job, final)
+                with _jobs_lock:
+                    job.update(final)
+                return
             act = _first_json(reply)
             if last or (act and "final" in act) or (act is None and bad >= 1):
                 fin = act.get("final") if act else None
@@ -1752,7 +1985,14 @@ def _investigate(nm, cfg: dict, sha: str, report: dict, job: dict):
                 if parsed is None:
                     answer, checked = claimcheck.unchecked(fin if isinstance(fin, str) else reply), None
                 else:
-                    answer, checked = _check_and_render(cfg, parsed, pack, _sample_names(ev), verify=not job.get("stop"))
+                    h = handle_for_call()
+                    phase("checking")
+                    try:
+                        answer, checked = _check_and_render(cfg, parsed, pack, _sample_names(ev), verify=not job.get("stop"),
+                                                            chat_kw={"handle": h, "timeout": INVESTIGATE_IDLE_SECONDS,
+                                                                     "first_timeout": INVESTIGATE_FIRST_REPLY_SECONDS})
+                    finally:
+                        done_with(h)
                 final = {"answer": answer.strip()[:20000], "state": "stopped" if job.get("stop") else "done",
                          "finished": time.time(), "checked": checked}
                 _keep(nm, sha, job, final)              # saved before it shows as finished
@@ -1766,6 +2006,7 @@ def _investigate(nm, cfg: dict, sha: str, report: dict, job: dict):
                                  '"tool": ..., "args": {...}} or {"final": ...}.'})
                 continue
             bad = 0
+            phase("tool", tool=act["tool"][:40])
             t0 = time.time()
             try:
                 out, ok = ws.call(act["tool"], act.get("args")), True
@@ -1784,6 +2025,12 @@ def _investigate(nm, cfg: dict, sha: str, report: dict, job: dict):
                              f"Step {steps + 1} of {INVESTIGATE_MAX_STEPS}. Reply with one JSON object."})
     except urllib.error.HTTPError as e:
         err = f"The AI server returned HTTP {e.code}. Check the model name and API key in Settings."
+    except (ModelTimeout, TimeoutError) as e:
+        size = f"about {int(job.get('prompt_tokens') or 0):,} tokens of evidence" if job.get("prompt_tokens") else "the evidence"
+        ctx = f" with a {int(job['context']):,}-token context" if job.get("context") else ""
+        err = (f"{e if isinstance(e, ModelTimeout) else 'The AI server stopped answering.'} {cfg['model']}{ctx} may still "
+               f"be loading, or be too slow on that machine to read {size}. Check `ollama ps` on the AI server, or choose "
+               "a smaller model or AI context size in Settings, then try again.")
     except urllib.error.URLError as e:
         err = f"Couldn't reach the AI server ({getattr(e, 'reason', e)}). Check the address in Settings."
     except Exception as e:

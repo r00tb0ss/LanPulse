@@ -72,7 +72,7 @@ from runtime_telemetry import RuntimeTelemetry
 import fingerprint
 from smart import SmartDetect
 
-VERSION = "1.39.56"
+VERSION = "1.39.58"
 
 from concurrent.futures import ThreadPoolExecutor as _Pool
 ALERT_POOL = _Pool(max_workers=4, thread_name_prefix="lanpulse-alert")   # alerts can be raised from any thread, so they don't depend on the event loop
@@ -1477,8 +1477,9 @@ def build_app(nm: LanPulse) -> FastAPI:
                     said.append("set its operating system back to auto-detect")
         words = {"trusted": ("marked it trusted", "marked it not trusted"), "watched": ("started watching it", "stopped watching it"),
                  "scans_ok": ("allowed it to scan the network", "stopped allowing it to scan"),
-                 "thorough": ("turned on thorough scans", "turned off thorough scans")}
-        for flag in ("trusted", "watched", "scans_ok", "thorough"):
+                 "thorough": ("turned on thorough scans", "turned off thorough scans"),
+                 "honeypot": ("marked it as a honeypot", "marked it as not a honeypot")}
+        for flag in ("trusted", "watched", "scans_ok", "thorough", "honeypot"):
             if flag in body:
                 if bool(body[flag]) != bool(d.get(flag)):
                     said.append(words[flag][0 if body[flag] else 1])
@@ -1494,6 +1495,8 @@ def build_app(nm: LanPulse) -> FastAPI:
         if said:
             nm.event("you", d, "You " + "; ".join(said), feed=False)
         nm.reclassify(d)
+        if "honeypot" in body:                  # drop what was learned from its lure traffic now, not at the next tick
+            await asyncio.to_thread(nm.smart.mark_honeypots)
         nm.save()
         await nm.broadcast()
         return d
@@ -2585,6 +2588,21 @@ def build_app(nm: LanPulse) -> FastAPI:
     async def honeypot_summary(hours: int = 168):
         return await asyncio.to_thread(nm.honeypot.summary, max(1, min(hours, 2160)))
 
+    @app.post("/api/honeypot/seen")
+    async def honeypot_seen():
+        """The Honeypot view was opened: clear the tab badge (internal hits that arrive later count again)."""
+        return {"seen_at": await asyncio.to_thread(nm.honeypot.mark_seen)}
+
+    @app.post("/api/honeypot/ignore")
+    async def honeypot_ignore(request: Request):
+        try:
+            body = await request.json()
+            ip = str((body or {}).get("ip") or "").strip()
+            ipaddress.ip_address(ip)
+        except (ValueError, AttributeError):
+            return JSONResponse({"error": "bad ip"}, 400)
+        return {"ignore": await asyncio.to_thread(nm.honeypot.ignore_ip, ip)}
+
     @app.get("/api/honeypot/service")
     async def honeypot_service(service: str, hours: int = 168):
         r = await asyncio.to_thread(nm.honeypot.service_detail, service, max(1, min(hours, 2160)))
@@ -2611,6 +2629,9 @@ def build_app(nm: LanPulse) -> FastAPI:
         if not isinstance(payload, dict):
             return JSONResponse({"error": "Expected a JSON object"}, 400)
         ok, msg = await asyncio.to_thread(nm.honeypot.ingest, payload, key)
+        if ok and request.client and getattr(nm, "smart", None):    # the sender is a honeypot: its device is one
+            await asyncio.to_thread(nm.smart.saw_sensor, request.client.host, "honeypot",
+                                    str(payload.get("sensor") or "sensor"))
         return JSONResponse({"ok": True}) if ok else JSONResponse({"error": msg}, 403)
 
     # ---- sophisticated honeypot sensors (Cowrie on a Raspberry Pi, Linux box or container): sessions, malware, analysis
@@ -2675,6 +2696,8 @@ def build_app(nm: LanPulse) -> FastAPI:
             return JSONResponse({"error": str(exc)}, 400)
         except PermissionError:
             return JSONResponse({"error": "Unknown or revoked runtime sensor."}, 403)
+        if request.client and getattr(nm, "smart", None):   # a sandbox running captured malware: lure traffic too
+            await asyncio.to_thread(nm.smart.saw_sensor, request.client.host, "sandbox", sensor_id)
         return {"ok": True, **result}
 
     @app.get("/api/runtime/sensors")

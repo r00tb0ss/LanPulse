@@ -10,7 +10,36 @@ const SRC_ICON = {anomaly: "fa-chart-line", lan: "fa-network-wired", honeypot: "
 const SRC_LABEL = {anomaly: "Unusual behaviour", lan: "Inside network", honeypot: "Honeypot", dns: "Malware DNS",
   traffic: "Bad destination", file: "Captured file"};
 const CLUE_ICON = {mac: "fa-ethernet", ports: "fa-door-open", dhcp: "fa-tag", mdns: "fa-bullhorn", name: "fa-signature",
-  traffic: "fa-arrow-right-arrow-left", dns: "fa-globe", type: "fa-shapes", network: "fa-route", lanpulse: "fa-wave-square"};
+  traffic: "fa-arrow-right-arrow-left", dns: "fa-globe", type: "fa-shapes", network: "fa-route", lanpulse: "fa-wave-square",
+  honeypot: "fa-jar"};
+/* What each internet port is for, in plain English, for the learned "Internet ports" list. */
+const PORT_NAME = {20: "FTP data", 21: "FTP file transfer", 22: "SSH remote login", 23: "Telnet", 25: "email sending (SMTP)",
+  53: "DNS lookups", 67: "DHCP", 69: "TFTP file transfer", 80: "web (HTTP)", 110: "email (POP3)", 123: "NTP time sync",
+  135: "Windows RPC", 137: "NetBIOS", 139: "NetBIOS", 143: "email (IMAP)", 161: "SNMP", 389: "LDAP directory",
+  443: "web (HTTPS)", 445: "Windows file sharing", 465: "email sending (SMTPS)", 500: "VPN (IKE)", 514: "syslog",
+  587: "email sending", 853: "DNS over TLS", 993: "email (IMAPS)", 995: "email (POP3S)", 1080: "SOCKS proxy",
+  1194: "OpenVPN", 1337: "backdoor", 1883: "MQTT (smart home)", 1900: "UPnP discovery", 2323: "Telnet (alt)",
+  3074: "Xbox Live", 3306: "MySQL database", 3389: "Remote Desktop", 3478: "STUN/TURN (calls)", 4444: "Metasploit shell",
+  4500: "VPN (IPsec NAT)", 5060: "SIP phone calls", 5222: "XMPP chat", 5223: "Apple push", 5228: "Google push",
+  5353: "mDNS", 5555: "Android debugging", 5900: "VNC remote control", 6660: "IRC (botnets)", 6667: "IRC (botnets)",
+  6697: "IRC (botnets)", 8080: "web (alt HTTP)", 8443: "web (alt HTTPS)", 8883: "MQTT over TLS", 9001: "Tor",
+  9030: "Tor", 9443: "web (alt HTTPS)", 9982: "Tvheadend / TV streaming", 19302: "Google Meet / WebRTC", 31337: "backdoor", 51820: "WireGuard VPN"};
+const BL_SHOW = 6;   // chips shown before "+N more"
+
+function blChip(kind, x) {
+  if (kind !== "port") return `<span class="svc">${esc(x)}</span>`;
+  const name = PORT_NAME[+x];
+  return `<span class="svc" title="${name ? `Port ${esc(x)}: ${esc(name)}` : `Port ${esc(x)}: no common use LanPulse knows of`}"><b>${esc(x)}</b>${name ? ` · ${esc(name)}` : ""}</span>`;
+}
+
+function blList(b, kind) {
+  const all = b.top[kind] || [];
+  const total = Math.max(b.counts[kind] || 0, all.length);
+  const extra = all.slice(BL_SHOW);
+  const beyond = total - all.length;
+  return `${all.slice(0, BL_SHOW).map((x) => blChip(kind, x)).join("")}${extra.length ? `<span class="bl-more hidden">${extra.map((x) => blChip(kind, x)).join("")}</span>
+    <button class="linkbtn bl-more-btn" data-bl-more data-label="+${total - BL_SHOW} more" aria-expanded="false" title="Show the rest">+${total - BL_SHOW} more</button>` : beyond > 0 ? `<span class="muted"> +${beyond} more</span>` : ""}${extra.length && beyond > 0 ? `<span class="bl-more hidden muted"> and ${beyond} seen less often</span>` : ""}`;
+}
 let incidents = [];
 let incOpen = null;
 
@@ -33,6 +62,8 @@ function hourStrip(hours, days) {
 }
 
 function baselineHtml(b) {
+  if (b && b.state === "honeypot") return `<div class="ok-line"><i class="fa-solid fa-jar"></i>Not learned: this is a honeypot (${esc(b.reason)}).</div>
+    <div class="muted small">A honeypot's job is to be attacked, so its internet traffic belongs to the attackers: payload downloads over FTP, TFTP and HTTP, odd ports, many destinations. LanPulse does not learn it as normal and does not raise incidents from it. It still warns if the honeypot reaches your other devices, because that would mean an attacker broke out of it.</div>`;
   if (!b || b.state === "none") return `<div class="muted">No internet traffic seen from this device yet. LanPulse learns its normal pattern from your router's connection log and DNS.</div>`;
   const pct = Math.round(100 * (b.progress || 0));
   const head = b.state === "learning"
@@ -40,7 +71,7 @@ function baselineHtml(b) {
     : `<div class="ok-line"><i class="fa-solid fa-circle-check"></i>Learned over ${b.days} active days. Big changes from this pattern are flagged.</div>`;
   const tops = [["dest", "Usually talks to"], ["port", "Internet ports"], ["domain", "Usually looks up"]]
     .filter(([k]) => (b.top[k] || []).length)
-    .map(([k, t]) => `<dt>${t}</dt><dd class="chips-wrap">${b.top[k].map((x) => `<span class="svc">${esc(x)}</span>`).join("")}${(b.counts[k] || 0) > b.top[k].length ? `<span class="muted"> +${b.counts[k] - b.top[k].length} more</span>` : ""}</dd>`).join("");
+    .map(([k, t]) => `<dt>${t}</dt><dd class="chips-wrap">${blList(b, k)}</dd>`).join("");
   const varied = Object.entries(b.varied || {}).filter(([, v]) => v).map(([k]) => k === "dest" ? "new networks" : "new domains");
   const anoms = (b.anomalies || []).filter((a) => a.status === "open");
   const shown = (b.anomalies || []).slice(0, 8);
@@ -51,6 +82,14 @@ function baselineHtml(b) {
       <div class="finding ${a.status !== "open" ? "dismissed" : ""}"><span class="sev ${a.status !== "open" ? "ok" : a.score >= 60 ? "high" : a.score >= 35 ? "medium" : "low"}">${a.status !== "open" ? "normal" : a.score}</span>
         <span>${esc(a.text)} <span class="muted">· ${ago(a.t)}</span></span>
         ${a.status === "open" ? `<button class="linkbtn" data-normal="${a.id}" title="This is expected. Add it to the device's normal pattern so it is not flagged again.">Mark as normal</button>` : ""}</div>`).join("")}</div>` : ""}`;
+}
+
+function honeypotLine(id) {
+  const d = devices.get(id) || {};
+  if (d.is_self) return "";
+  if (d.honeypot_sensor && !d.honeypot) return "";        // the clue already says it reports as a sensor
+  return `<label class="chk-line"><input type="checkbox" data-honeypot ${d.honeypot ? "checked" : ""}>
+    This is one of my honeypots (don't learn its traffic as normal or raise incidents from it)</label>`;
 }
 
 function smartPlaceholder(d) {
@@ -65,7 +104,7 @@ async function loadDeviceSmart(id) {
   const inc = (r.incidents || []).filter((i) => i.status === "open");
   box.innerHTML = `${inc.map((i) => `<button class="inc-banner ${esc(i.severity)}" data-inc="${i.id}"><i class="fa-solid fa-layer-group"></i>
       <span><b>${esc(i.severity)} incident · ${i.score}/100</b><small>${i.count} related warning${i.count === 1 ? "" : "s"} · updated ${ago(i.updated)}</small></span><i class="fa-solid fa-chevron-right"></i></button>`).join("")}
-    <h4>What it is</h4>${fpHtml(r.fp)}
+    <h4>What it is</h4>${fpHtml(r.fp)}${honeypotLine(id)}
     <details class="fold bl-fold" data-fold="baseline" ${FOLD.baseline !== false ? "open" : ""}><summary><h4>Normal behaviour</h4><span class="hint muted">${r.baseline.state === "ready" ? "learned" : r.baseline.state === "learning" ? "learning" : ""}</span></summary>${baselineHtml(r.baseline)}</details>`;
 }
 
@@ -81,7 +120,7 @@ function renderRoles() {
   const sec = $("roleSec");
   if (!sec) return;
   sec.classList.toggle("hidden", !counts.size);
-  const order = ["vm_host", "vm", "router", "network", "dns", "nas", "home_hub", "server", "camera", "media", "speaker", "printer", "iot", "console", "personal", "lanpulse", "unknown"];
+  const order = ["vm_host", "vm", "router", "network", "dns", "nas", "home_hub", "server", "camera", "media", "speaker", "printer", "iot", "console", "personal", "honeypot", "lanpulse", "unknown"];
   $("roleChips").innerHTML = [...counts.entries()].sort((a, b) => order.indexOf(a[0]) - order.indexOf(b[0]))
     .map(([k, v]) => `<button class="role-chip ${statFilter === "role:" + k ? "active" : ""}" data-role="${esc(k)}" title="Show only these on the map">${esc(v.label)} <b>${v.n}</b></button>`).join("");
 }
@@ -184,7 +223,25 @@ function renderIncident(aiState) {
       }
     }
   });
+  $("panel").addEventListener("change", async (e) => {
+    const c = e.target.closest("[data-honeypot]");
+    if (!c || !selected) return;
+    const id = selected;
+    if (await api(`/api/devices/${encodeURIComponent(id)}`, "POST", {honeypot: c.checked})) {
+      toast(c.checked ? "Marked as a honeypot. Its lure traffic is no longer learned or turned into incidents."
+        : "No longer treated as a honeypot. LanPulse starts learning its normal behaviour again.");
+      loadDeviceSmart(id); loadIncidents();
+    }
+  });
   $("panel").addEventListener("click", async (e) => {
+    const m = e.target.closest("[data-bl-more]");
+    if (m) {
+      const open = m.getAttribute("aria-expanded") !== "true";
+      m.parentElement.querySelectorAll(".bl-more").forEach((x) => x.classList.toggle("hidden", !open));
+      m.setAttribute("aria-expanded", String(open));
+      m.textContent = open ? "show less" : m.dataset.label;
+      return;
+    }
     const n = e.target.closest("[data-normal]");
     if (n && selected) {
       if (await api(`/api/smart/anomalies/${n.dataset.normal}/normal`, "POST")) {

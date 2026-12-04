@@ -78,6 +78,7 @@ class Honeypot:
             internal INTEGER, creds TEXT, data TEXT, sensor TEXT)""")
         self.db.execute("CREATE INDEX IF NOT EXISTS hits_t ON hits(t)")
         self.db.execute("CREATE INDEX IF NOT EXISTS hits_ip ON hits(ip)")
+        self.db.execute("CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT)")
         self.db.commit()
         self.lock = threading.Lock()
         self.servers: dict[str, asyncio.AbstractServer] = {}
@@ -120,7 +121,7 @@ class Honeypot:
 
     def _ignored(self, ip: str) -> bool:
         """Addresses the owner chose not to log (their own scanners, a monitoring box, a friend's VPN...)."""
-        raw = self.cfg["ignore"]
+        raw = self.cfg.get("ignore") or ""
         if not raw:
             return False
         try:
@@ -176,14 +177,58 @@ class Honeypot:
             return False
         return any(addr in n for n in nets)
 
+    def own_ip(self, ip: str) -> bool:
+        """True for this server's own addresses (and loopback). Unlike _is_self it leaves out the Docker bridge
+        networks: a Cowrie container on this box can see real outside attackers as its bridge gateway, but a
+        connection that really comes from the LanPulse host's own address is LanPulse itself (its nmap/OpenVAS
+        scans of its own IP reach a sensor's published ports, e.g. Telnet 2223)."""
+        ips, _ = self._local_nets()
+        return ip in ips or ip.startswith("127.") or ip == "::1"
+
     def _purge_self(self):
         with self.lock:
             rows = self.db.execute("SELECT DISTINCT ip FROM hits").fetchall()
             bad = [r[0] for r in rows if self._is_self(r[0])]
             for ip in bad:
                 self.db.execute("DELETE FROM hits WHERE ip=? AND sensor=''", (ip,))
-            if bad:
+            # sensor hits from LanPulse's own address are its own scans too (the full sessions stay in the sessions DB)
+            own = [r[0] for r in rows if self.own_ip(r[0])]
+            for ip in own:
+                self.db.execute("DELETE FROM hits WHERE ip=? AND sensor!=''", (ip,))
+            if bad or own:
                 self.db.commit()
+
+    # ------------------------------------------------------------------ "seen" marker for the tab badge
+    def seen_at(self) -> float:
+        with self.lock:
+            r = self.db.execute("SELECT v FROM meta WHERE k='internal_seen'").fetchone()
+        try:
+            return float(r[0]) if r else 0.0
+        except (TypeError, ValueError):
+            return 0.0
+
+    def mark_seen(self, t: float | None = None) -> float:
+        """The owner looked at the Honeypot view: internal hits up to now are no longer 'new' for the badge."""
+        t = time.time() if t is None else float(t)
+        with self.lock:
+            self.db.execute("INSERT OR REPLACE INTO meta (k, v) VALUES ('internal_seen', ?)", (str(t),))
+            self.db.commit()
+        return t
+
+    def _flagged(self, ip: str) -> bool:
+        """An internal source that should count as 'possible compromise': not LanPulse itself, not on the ignore list."""
+        return not self.own_ip(ip) and not self._ignored(ip)
+
+    def ignore_ip(self, ip: str) -> str:
+        """Add one address to the ignore list (the owner marked it as expected, e.g. their own scanner)."""
+        ipaddress.ip_address(ip)
+        if self._ignored(ip):
+            return self.cfg["ignore"]
+        cur = (self.nm.settings.get("honeypot") or {}).get("ignore") or ""
+        new = (str(cur).strip() + " " + ip).strip()
+        self.nm.settings.setdefault("honeypot", {})["ignore"] = new
+        self.nm.save_settings()
+        return new
 
     def _internal(self, ip: str) -> bool:
         try:
@@ -233,7 +278,7 @@ class Honeypot:
 
     # ------------------------------------------------------------------ recording
     def record(self, ip: str, service: str, port: int, creds: str = "", data: str = "", sensor: str = ""):
-        if not sensor and self._is_self(ip):
+        if (self.own_ip(ip) if sensor else self._is_self(ip)):
             return                                    # LanPulse scanning itself (nmap/OpenVAS), not an attacker
         if self._ignored(ip):
             return                                    # on the owner's ignore list
@@ -603,6 +648,9 @@ class Honeypot:
                           (since,)).fetchall()
             hist_rows = q("SELECT CAST((t - ?) / ? AS INTEGER), COUNT(*) FROM hits WHERE t >= ? GROUP BY 1",
                           (since, span, since)).fetchall()
+            seen = q("SELECT v FROM meta WHERE k='internal_seen'").fetchone()
+            seen = float(seen[0]) if seen else 0.0
+            new_rows = q("SELECT ip, COUNT(*) FROM hits WHERE internal != 0 AND t > ? GROUP BY ip", (seen,)).fetchall()
         hits = [{"t": t, "ip": ip, "service": svc, "port": port, "internal": bool(internal),
                  "creds": creds, "data": data, "sensor": sensor}
                 for t, ip, svc, port, internal, creds, data, sensor in rows]
@@ -611,6 +659,12 @@ class Honeypot:
                       "last": last, "first": first}
                  for ip, n, internal, svcs, last, first in ip_rows}
         by_cred = {c: n for c, n in cred_rows}
+        # Internal hits from LanPulse's own address or an address the owner marked as expected are not a compromise
+        expected = {ip for ip, a in by_ip.items() if a["internal"] and not self._flagged(ip)}
+        for ip in expected:
+            by_ip[ip]["expected"] = True
+        internal_flagged = internal_hits - sum(by_ip[ip]["hits"] for ip in expected)
+        internal_new = sum(n for ip, n in new_rows if self._flagged(ip))
         attackers = sorted(by_ip.values(), key=lambda a: -a["hits"])
         for a in attackers:
             a["services"] = sorted(a["services"])
@@ -643,7 +697,8 @@ class Honeypot:
             "catalog": {k: {"port": self._port(k), "default_port": v[0], "label": v[1], "note": v[3]} for k, v in SERVICES.items()},
             "listeners": self.listeners or {k: {"port": self._port(k), "state": "off", "error": ""} for k in SERVICES},
             "totals": {"hits": n_hits, "all_time": total_all, "attackers": len(by_ip),
-                       "internal": internal_hits, "external": n_hits - internal_hits,
+                       "internal": internal_flagged, "internal_expected": internal_hits - internal_flagged,
+                       "internal_new": internal_new, "external": n_hits - internal_hits,
                        "creds": sum(by_cred.values())},
             "by_service": sorted(({"service": k, "label": SERVICES.get(k, (0, k))[1], "count": v}
                                   for k, v in by_service.items()), key=lambda x: -x["count"]),
@@ -737,7 +792,7 @@ class Honeypot:
             by_svc[h["service"]] = by_svc.get(h["service"], 0) + 1
             if h["creds"]:
                 creds[h["creds"]] = creds.get(h["creds"], 0) + 1
-        return {"ip": ip, "internal": self._internal(ip), "hits": hits, "total": len(hits),
+        return {"ip": ip, "internal": self._internal(ip), "own": self.own_ip(ip), "ignored": self._ignored(ip), "hits": hits, "total": len(hits),
                 "first": hits[-1]["t"] if hits else None, "last": hits[0]["t"] if hits else None,
                 "services": sorted(({"service": k, "label": SERVICES.get(k, (0, k))[1], "count": v}
                                     for k, v in by_svc.items()), key=lambda x: -x["count"]),
