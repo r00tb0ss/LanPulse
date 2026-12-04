@@ -34,6 +34,7 @@ DEFAULT_SETTINGS = {
         "dns_threats": True,       # a device looks up a known malware domain
         "vulns": True,             # a device runs software with an actively exploited vulnerability
         "services": True,          # a watched service goes down or comes back
+        "incidents": True,         # several related warnings about one device add up to a high-scoring incident
     },
     "channels": {
         "ntfy": {"enabled": False, "min_level": 1, "max_per_hour": 0, "url": "https://ntfy.sh/my-lanpulse", "token": ""},
@@ -65,9 +66,11 @@ DEFAULT_SETTINGS = {
                  "alert_external": True, "ignore": "", "delay_ms": 0},
     "openvas": {"enabled": False, "auto": False, "username": "admin", "password": ""},
     "wizard": {"done": False},
-    "ai": {"enabled": False, "provider": "ollama", "base_url": "", "model": "", "api_key": "", "cloud_evidence_consent": False},
+    "ai": {"enabled": False, "provider": "ollama", "base_url": "", "model": "", "api_key": "", "cloud_evidence_consent": False, "context": 0},
     "keys": {"abuseipdb": "", "abusech": "", "nvd": "", "ai": "", "unifi": ""},
     "services": {"checks": []},
+    # Smart detection: per-device baselines and incident triage (rules and statistics; AI only writes summaries)
+    "smart": {"enabled": True, "learn_days": 10, "notify_score": 60, "ai_auto": False},
     "system": {"iface": "", "subnet": "", "interval": 10, "offline_after": 0, "rescan": 60, "top_ports": 1000,
                "deep": True, "workers": 2, "port": 8080, "https": False, "host": "0.0.0.0", "allow_hosts": []},
 }
@@ -456,6 +459,18 @@ def apply_update(current: dict, incoming: dict) -> dict:
     wz = incoming.get("wizard")
     if isinstance(wz, dict) and "done" in wz:
         new["wizard"]["done"] = bool(wz["done"])
+    sm = incoming.get("smart")
+    if isinstance(sm, dict):
+        cur = new.setdefault("smart", copy.deepcopy(DEFAULT_SETTINGS["smart"]))
+        for f in ("enabled", "ai_auto"):
+            if f in sm:
+                cur[f] = bool(sm[f])
+        for f, lo, hi in (("learn_days", 7, 14), ("notify_score", 35, 100)):
+            if f in sm:
+                try:
+                    cur[f] = max(lo, min(hi, int(sm[f])))
+                except (TypeError, ValueError):
+                    pass
     ai = incoming.get("ai")
     if isinstance(ai, dict):
         cur = new["ai"]
@@ -472,6 +487,14 @@ def apply_update(current: dict, incoming: dict) -> dict:
             cur["model"] = re.sub(r"[^\w.:/\-@]", "", str(ai["model"]))[:120]
         if "api_key" in ai and ai["api_key"] != MASK:
             cur["api_key"] = re.sub(r"[^\x21-\x7e]", "", str(ai["api_key"]))[:300]
+        if "context" in ai:
+            # Ollama context window (tokens); 0 means LanPulse's default. Only the sizes the settings offer are kept.
+            try:
+                n = int(ai["context"] or 0)
+            except (TypeError, ValueError):
+                n = -1
+            if n in (0, 8192, 16384, 32768, 65536, 131072, 262144):
+                cur["context"] = n
         if "cloud_evidence_consent" in ai:
             cur["cloud_evidence_consent"] = bool(ai["cloud_evidence_consent"])
         elif previous_ai_target != (cur.get("provider"), cur.get("base_url")):

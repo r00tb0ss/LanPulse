@@ -206,7 +206,7 @@ def identify(data: bytes) -> dict:
 # ------------------------------------------------------------------ indicators inside text
 RE_URL = re.compile(r"(?:https?|ftp|tftp|stratum\+tcp|stratum\+ssl)://[^\s'\"<>\\|;()`{}]{4,200}", re.I)
 RE_IP = re.compile(r"(?<![\d.])(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)(?![\d.])")
-RE_DOMAIN = re.compile(r"\b(?:[a-z0-9][a-z0-9-]{0,40}\.)+(?:com|net|org|ru|cn|xyz|top|info|io|biz|cc|tk|pw|su|me|co|in|de|eu|uk|nl|fr|br|ir|kr|jp|online|site|club|icu|shop|live|today|pro|ws|to)\b", re.I)
+RE_DOMAIN = re.compile(r"\b(?:[a-z0-9][a-z0-9-]{0,40}\.){1,8}(?:com|net|org|ru|cn|xyz|top|info|io|biz|cc|tk|pw|su|me|co|in|de|eu|uk|nl|fr|br|ir|kr|jp|online|site|club|icu|shop|live|today|pro|ws|to)\b", re.I)
 RE_EMAIL = re.compile(r"\b[a-z0-9._%+-]{2,40}@[a-z0-9.-]{3,60}\.[a-z]{2,10}\b", re.I)
 RE_XMR = re.compile(r"\b4[0-9AB][1-9A-HJ-NP-Za-km-z]{93}\b")
 RE_BTC = re.compile(r"\b(?:bc1[a-z0-9]{25,60}|[13][a-km-zA-HJ-NP-Z1-9]{25,34})\b")
@@ -262,7 +262,7 @@ def find_iocs(text: str, limit: int = 40) -> dict:
         "wallets": uniq([("Monero " + m.group()) for m in RE_XMR.finditer(text)] +
                         [("Bitcoin " + m.group()) for m in RE_BTC.finditer(text)]),
         "ssh_keys": uniq(m.group() for m in RE_SSHKEY.finditer(text)),
-        "irc_servers": uniq(m.group().lower() for m in re.finditer(r"\b(?:[a-z0-9-]+\.)+undernet\.org\b", text, re.I)),
+        "irc_servers": uniq(m.group().lower() for m in re.finditer(r"\b(?:[a-z0-9-]{1,63}\.){1,8}undernet\.org\b", text, re.I)),
         "irc_channels": uniq(m.group(1) for m in re.finditer(r"\bJOIN\s+(#[A-Za-z0-9_.-]+)", text, re.I)),
         "ports": uniq(int(m.group(1) or m.group(2)) for m in re.finditer(
             r"/dev/tcp/[^/\s]+/(\d{1,5})|\b(?:zmap|ssh|scp)\s+-p\s*(\d{1,5})", text, re.I)),
@@ -277,7 +277,7 @@ CMD_RULES = [
     ("pipe-to-shell", "Pipes a download straight into a shell", "T1059.004", 35, r"\b(curl|wget)\b[^|;]*\|\s*(sudo\s+)?(ba|da)?sh\b"),
     ("make-executable", "Makes a file executable", "T1222.002", 15, r"\bchmod\s+(?:[ugoa]*\+x|[0-7]{3,4})\b"),
     ("run-dropped-file", "Runs a file it just wrote", "T1059.004", 20, r"(?:^|[;&|]\s*|\s)(?:\./[\w.\-]+|sh\s+[\w./][\w./\-]*\.sh|bash\s+[\w./][\w./\-]*)(?:\s|$|;)"),
-    ("reverse-shell", "Opens a reverse shell", "T1059.004", 40, r"bash\s+-i\b[^;\n]*/dev/tcp/|\bnc(?:at)?\b[^;|]*\s-e\b|bash\s+-i\s*>?&|\bmkfifo\b|socket\.socket.*connect"),
+    ("reverse-shell", "Opens a reverse shell", "T1059.004", 40, r"bash\s+-i\b[^;\n]*/dev/tcp/|\bnc(?:at)?\b[^;|]*\s-e\b|bash\s+-i\s*>?&|\bmkfifo\b[^\n]*\b(?:nc|ncat|netcat|telnet|openssl|socat)\b|socket\.socket.*connect"),
     ("persistence-cron", "Installs a scheduled task", "T1053.003", 25, r"\bcrontab\b(?!\s+-l\b)|/etc/cron|/var/spool/cron"),
     ("persistence-startup", "Adds itself to startup", "T1546", 25, r"(?:>>?|\btee\b|\bsed\s+-i|\bcp\b|\bmv\b|\bln\s+-s)[^\n]*(?:rc\.local|/etc/init\.d|\.bashrc|\.profile)|update-rc\.d|ld\.so\.preload"),
     ("ssh-key-plant", "Plants its own SSH key", "T1098.004", 35, r"(?:>>?|\btee\b|\bcp\b|\bmv\b|\binstall\b)[^\n]*authorized_keys|\bssh-copy-id\b"),
@@ -295,9 +295,9 @@ CMD_RULES = [
     ("ssh-scan", "Scans for exposed SSH servers", "T1046", 30, r"\bzmap\b[^;\n]*-p\s*22|\bmasscan\b[^;\n]*\b22\b"),
     ("ssh-password-attack", "Automates SSH password attempts", "T1110.001", 35, r"\bsshpass\b"),
     ("miner-cleanup", "Removes competing miners or bot processes", "T1489", 15, r"\bkillall\b[^;\n]*(?:minerd|cpuminer|xmrig|kaiten)|\brm\s+-rf\b[^;\n]*(?:cpuminer|minerd|kaiten)"),
-    ("kill-processes", "Kills other processes (often rival malware)", "T1489", 15, r"\b(pkill|killall|kill\s+-9|xargs\s+kill)\b"),
+    ("kill-processes", "Kills other processes (often rival malware)", "T1489", 15, r"\b(?:pkill|killall)\b(?!\s+-(?:HUP|USR[12]|0|s\s+(?:HUP|USR[12]))\b)|\bkill\s+-9\b|\bxargs\s+kill\b"),
     ("disable-defenses", "Turns off security tools", "T1562.001", 30, r"ufw\s+disable|setenforce\s+0|iptables\s+-F|service\s+\w*(firewall|apparmor|selinux)\w*\s+stop|systemctl\s+(stop|disable)\s+\w*(firewall|apparmor|auditd)|chattr\s+-i"),
-    ("cover-tracks", "Erases its tracks", "T1070.003", 25, r"history\s+-c|unset\s+HISTFILE|HISTSIZE=0|HISTFILE=/dev/null|rm\s+-r?f?\s+[^;]*(/var/log|\.bash_history)|>\s*/var/log|\bshred\b"),
+    ("cover-tracks", "Erases its tracks", "T1070.003", 25, r"history\s+-c|unset\s+HISTFILE|HISTSIZE=0|HISTFILE=/dev/null|rm\s+-r?f?\s+[^;]*(?:/var/log/?(?:\*|\s|$|;)|/var/log/(?:wtmp|btmp|lastlog|auth\.log|secure|messages|syslog|audit)|\.bash_history)|(?<![>&\d])>\s*/var/log/(?:wtmp|btmp|lastlog|auth\.log|secure|messages|syslog)|(?:^|[;&|]\s*)(?:sudo\s+)?(?:/usr/bin/)?shred\s+[-\w/~.$]"),
     ("iot-botnet-probe", "Probes for a router or IoT shell (botnet style)", "T1059.004", 20,
      r"busybox\s+[A-Za-z]{3,10}\b|^(enable|system|shell|linuxshell|sh)$|/bin/busybox"),
     ("deletes-files", "Deletes files", "T1070.004", 10, r"\brm\s+-[a-z]*r[a-z]*f?\s+\S+|\brm\s+-f\s+\S+"),
@@ -454,18 +454,52 @@ def analyze_attack_intelligence(commands: list[str], logins: list[dict] | None =
 
 
 # ------------------------------------------------------------------ what a captured file is
-# (label, pattern over the file's printable strings). These are hints, not a verdict.
+# Family hints over the file's printable strings. These are hints, not a verdict, but they are shown as the file's
+# family, so a generic word must not be enough on its own: busybox itself, OpenWrt start-up scripts, firewall rules
+# with a "syn_flood" chain, IRC clients and every program linked against libssh all used to be named as malware.
+# (label, strong: any one names the family,
+#  weak: at least `need` different ones must appear together (None: no weak route),
+#  veto: text showing the file is something ordinary, which turns off the weak route only)
 FAMILY_HINTS = [
-    ("Mirai-style IoT botnet", r"mirai|/dev/watchdog|/dev/misc/watchdog|TSource Engine Query|LCOGQGPTGP|dvrHelper|/bin/busybox"),
-    ("Gafgyt / Bashlite-style botnet", r"gafgyt|bashlite|lizkebab|torlus|qbot|BOTKILL|PING.*PONG"),
-    ("Cryptocurrency miner", r"xmrig|stratum\+|cpuminer|randomx|--donate-level|monero|minerd"),
-    ("Mining dropper / cleaner script", r"kdevtmpfsi|kinsing|\.ICEauth|ld\.so\.preload"),
-    ("DDoS tool", r"(udp|syn|ack|http|dns)[ _-]?flood|\bddos\b|\battack_method"),
-    ("SSH brute-forcer / worm", r"sshpass|libssh|zmap|masscan|\bhydra\b"),
-    ("Reverse shell / backdoor", r"bash\s+-i\b[^;\n]*/dev/tcp/|reverse.?shell|bindshell|nc -e|\bmkfifo\b"),
-    ("IRC-controlled Linux botnet", r"undernet\.org[\s\S]{0,500}JOIN\s+#[\w.-]+|JOIN\s+#[\w.-]+[\s\S]{0,500}PRIVMSG"),
+    ("Mirai-style IoT botnet",
+     r"mirai|TSource Engine Query|LCOGQGPTGP|dvrHelper|(?-i:/bin/busybox\s+[A-Z]{4,10}\b)",
+     [r"/dev/(?:misc/)?watchdog", r"/bin/busybox", r"/proc/net/tcp", r"\btftp\b"], 2,
+     r"BusyBox v\d|/etc/rc\.common|/lib/functions\.sh"),
+    ("Gafgyt / Bashlite-style botnet",
+     r"gafgyt|bashlite|lizkebab|torlus|(?-i:LOLNOGTFO|KILLATTK|BOTKILL|UDPRAW|STDHEX)", None, 0, None),
+    ("Cryptocurrency miner",
+     r"xmrig|stratum\+(?:tcp|ssl)://|cpuminer|--donate-level|\"donate-level\"|\bminerd\b|cryptonight|"
+     r"\"algo\"\s*:\s*\"(?:rx|cn|cn-lite|cn-heavy|argon2)/",
+     [r"randomx", r"monero", r"\bpools?\b", r"\bhashrate\b"], 2, None),
+    ("Mining dropper / cleaner script", r"kdevtmpfsi|kinsing|\.ICEauth|ld\.so\.preload", None, 0, None),
+    ("DDoS tool",
+     r"\battack_method|\battack_(?:udp|syn|tcp|ack|http|gre|vse|dns)",
+     [r"(?:udp|syn|ack|http|dns)[ _-]?flood", r"\bddos\b", r"\bsendto\b|SOCK_RAW|IPPROTO_RAW"], 2,
+     r"iptables|\bnft\b|limit-burst|mitigat|protect"),
+    ("SSH brute-forcer / worm",
+     r"\bsshpass\b|\b(?:zmap|masscan)\b[^\n]{0,80}(?:-p\s*22\b|--ports?[ =]22\b)|\bhydra\b[^\n]{0,80}\bssh\b",
+     None, 0, None),
+    ("Reverse shell / backdoor",
+     r"bash\s+-i\b[^;\n]*/dev/tcp/|reverse.?shell|bindshell|\bnc(?:at)?\s[^\n]*-e\s|"
+     r"\bmkfifo\b[^\n]*\b(?:nc|ncat|netcat|telnet|openssl|socat)\b|dup2\([^)\n]*fileno[\s\S]{0,300}(?:/bin/(?:ba)?sh|pty\.spawn)",
+     None, 0, None),
+    ("IRC-controlled Linux botnet",
+     r"undernet\.org[\s\S]{0,500}JOIN\s+#[\w.-]+|kaiten|(?-i:TSUNAMI\s+<)",
+     [r"PRIVMSG", r"\bJOIN\s+[#%$]", r"\bNICK\s", r"`\$\d+`|\bsystem\s*\(\s*\$|\bqx\(|\bbash\s+-c\b|(?-i:\bKILLALL\b)"], 4,
+     None),
 ]
-_FAMILY = [(lab, re.compile(p, re.I)) for lab, p in FAMILY_HINTS]
+_FAMILY = [(lab, re.compile(strong, re.I), [re.compile(w, re.I) for w in (weak or [])], need,
+            re.compile(veto, re.I) if veto else None) for lab, strong, weak, need, veto in FAMILY_HINTS]
+
+
+def family_hints(text: str) -> list[str]:
+    """Family labels whose markers appear in the file's strings, in FAMILY_HINTS order."""
+    out = []
+    for lab, strong, weak, need, veto in _FAMILY:
+        if strong.search(text) or (weak and not (veto and veto.search(text))
+                                   and sum(1 for w in weak if w.search(text)) >= need):
+            out.append(lab)
+    return out
 
 
 def analyze_script(data: bytes) -> dict:
@@ -483,6 +517,8 @@ def analyze_script(data: bytes) -> dict:
         return found
 
     behaviors = []
+    # Gaps between two words of a pattern are bounded ({0,500}): an unbounded gap made a long line that repeats the
+    # first word ("echo echo echo ...") take time that grows with the square of its length.
 
     def add(code: str, label: str, attack: str, confidence: str, pattern: str):
         matches = evidence(pattern)
@@ -494,7 +530,7 @@ def analyze_script(data: bytes) -> dict:
             re.search(r"\bJOIN\s+#[\w.-]+", text, re.I) and re.search(r"\bPRIVMSG\b", text, re.I)):
         add("irc-c2", "Uses IRC for command-and-control", "T1071.001", "high",
             r"undernet\.org|JOIN\s+#[\w.-]+|PRIVMSG|PING|PONG")
-    if (re.search(r"\bzmap\b[^;\n]*-p\s*22", text, re.I) and re.search(r"\bsshpass\b", text, re.I)
+    if (re.search(r"\bzmap\b[^;\n]{0,500}-p\s*22", text, re.I) and re.search(r"\bsshpass\b", text, re.I)
             and re.search(r"\bscp\b", text, re.I)):
         add("ssh-worm", "Scans for SSH hosts and attempts to copy itself", "T1046 / T1110.001", "high",
             r"zmap\b|sshpass\b|scp\b|ssh\s+")
@@ -509,11 +545,11 @@ def analyze_script(data: bytes) -> dict:
             and re.search(r"\bbash\s+-c\b", text, re.I)):
         add("irc-command-exec", "Executes decoded shell commands received over IRC", "T1059.004", "high",
             r"PRIVMSG|base64\s+-d|bash\s+-c")
-    cleanup = re.search(r"\bkillall\b[^;\n]*(?:minerd|cpuminer|xmrig|kaiten)|\brm\s+-rf\b[^;\n]*(?:cpuminer|minerd|kaiten)", text, re.I)
+    cleanup = re.search(r"\bkillall\b[^;\n]{0,500}(?:minerd|cpuminer|xmrig|kaiten)|\brm\s+-rf\b[^;\n]{0,500}(?:cpuminer|minerd|kaiten)", text, re.I)
     active_miner = re.search(r"^\s*(?:sudo\s+)?(?:nohup\s+)?(?:\./)?(?:xmrig|minerd|cpuminer(?:-multi)?)\b|stratum\+(?:tcp|ssl)://", text, re.I | re.M)
     if cleanup and not active_miner:
         add("competitor-cleanup", "Kills or removes competing miners and bot processes", "T1489", "high",
-            r"killall\b[^;\n]*(?:minerd|cpuminer|xmrig|kaiten)|rm\s+-rf\b[^;\n]*(?:cpuminer|minerd|kaiten)")
+            r"killall\b[^;\n]{0,500}(?:minerd|cpuminer|xmrig|kaiten)|rm\s+-rf\b[^;\n]{0,500}(?:cpuminer|minerd|kaiten)")
     if active_miner:
         add("miner-execution", "Contains a cryptocurrency-mining launch or pool reference", "T1496", "medium",
             r"^\s*(?:sudo\s+)?(?:nohup\s+)?(?:\./)?(?:xmrig|minerd|cpuminer(?:-multi)?)\b|stratum\+(?:tcp|ssl)://")
@@ -529,11 +565,11 @@ def analyze_script(data: bytes) -> dict:
     add("network-scan", "Scans hosts or network ports", "T1046", "medium",
         r"\b(?:nmap|masscan|zmap)\b|/dev/tcp/[^/\s]+/\d+")
     add("credential-access", "Reads local password or SSH private-key material", "T1003.008 / T1552.004", "high",
-        r"(?:cat|grep|awk|sed)\s+[^;\n]*(?:/etc/shadow|/root/\.ssh/id_|/home/[^/\s]+/\.ssh/id_)")
+        r"(?:cat|grep|awk|sed)\s+[^;\n]{0,500}(?:/etc/shadow|/root/\.ssh/id_|/home/[^/\s]+/\.ssh/id_)")
     add("firewall-tampering", "Attempts to disable or flush firewall protections", "T1562.004", "high",
         r"ufw\s+disable|iptables\s+-F|nft\s+flush|setenforce\s+0")
     add("dns-tampering", "Modifies the system DNS resolver configuration", "T1565.001", "medium",
-        r"(?:>|>>|tee\s+|sed\s+-i[^;\n]*\s)/etc/resolv\.conf|(?:echo|printf)\b[^;\n]*>\s*/etc/resolv\.conf")
+        r"(?:>|>>|tee\s+|sed\s+-i[^;\n]{0,500}\s)/etc/resolv\.conf|(?:echo|printf)\b[^;\n]{0,500}>\s*/etc/resolv\.conf")
     return {"behaviors": behaviors, "behavior_score": min(100, sum(
         {"high": 25, "medium": 15, "low": 5}.get(x["confidence"], 0) for x in behaviors)),
             "iocs": find_iocs(text)}
@@ -680,9 +716,7 @@ def analyze_sample(data: bytes, nested: bool = False, children: list | None = No
         notes.append("Statically linked: many library dependencies are bundled into the executable. This can improve portability across compatible Linux systems; static linking alone does not establish maliciousness or identify the target device.")
     if ident["kind"] == "elf" and len(data) < 200_000 and ident.get("arch") in ("MIPS", "ARM", "SuperH", "PowerPC", "m68k", "SPARC"):
         notes.append(f"Built for {ident['arch']}: aimed at routers and IoT devices rather than PCs.")
-    for lab, rx in _FAMILY:
-        if rx.search(blob):
-            families.append(lab)
+    families.extend(family_hints(blob))
     script_tags, script_analysis, deob, archive, archive_files = {}, {}, None, None, []
     if ident["kind"] in ("script", "text", "web"):
         text = data[:200_000].decode("latin-1", "replace")
@@ -716,7 +750,9 @@ def analyze_sample(data: bytes, nested: bool = False, children: list | None = No
         archive, archive_files = _archive_summary(data, children)
     tags = list(script_tags.get("tags", []))
     if "Cryptocurrency miner" in families and script_analysis:
-        if not any(x["id"] == "miner-execution" for x in script_analysis.get("behaviors", [])):
+        # A script that only names a miner to kill it is not a miner, but a miner's own pool configuration is.
+        miner_config = re.search(r'"pools"\s*:\s*\[', blob) is not None
+        if not miner_config and not any(x["id"] == "miner-execution" for x in script_analysis.get("behaviors", [])):
             families.remove("Cryptocurrency miner")
         if any(x["id"] == "competitor-cleanup" for x in script_analysis.get("behaviors", [])):
             families.append("Miner-related cleanup / competitor removal")

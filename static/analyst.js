@@ -107,6 +107,8 @@ document.addEventListener("change", (e) => {
       <label>Provider<select id="aiProv">${Object.entries(PROV).map(([k, v]) => `<option value="${k}" ${k === cur ? "selected" : ""}>${esc(v[0])}</option>`).join("")}</select></label>
       <label>Server address<input id="aiBase" placeholder=""></label>
       <label>Model<input id="aiModel" placeholder="" list="aiModelList" autocomplete="off"><datalist id="aiModelList">${(window.lpAiModels || []).map((m) => `<option value="${esc(m)}">`).join("")}</datalist></label>
+      <label id="aiCtxRow">Context size (Ollama)<select id="aiCtx">${[[0, "Default (32k tokens)"], [8192, "8k tokens"], [16384, "16k tokens"], [32768, "32k tokens"], [65536, "64k tokens"], [131072, "128k tokens"], [262144, "256k tokens"]].map(([v, t]) => `<option value="${v}" ${st && st.context_setting === v ? "selected" : ""}>${t}</option>`).join("")}</select></label>
+      <div class="muted" id="aiCtxHint" style="font-size:12px">How much evidence the model can read at once. Larger needs more GPU memory and runs slower; the model must support it.</div>
        <div class="muted" style="font-size:12px">Cloud provider API keys are managed in Settings &gt; API Keys. Local Ollama does not need a key.</div>
       <div class="ai-warn" id="aiWarn"></div>
       <div class="btns"><button class="btn" id="aiTest" type="button">Test</button>
@@ -117,6 +119,7 @@ document.addEventListener("change", (e) => {
     const sync = () => {
       const p = $("aiProv").value, d = PROV[p];
       $("aiBase").placeholder = d[1]; $("aiModel").placeholder = d[2];
+      $("aiCtxRow").style.display = $("aiCtxHint").style.display = p === "ollama" ? "" : "none";
       $("aiWarn").innerHTML = p === "anthropic"
         ? `<i class="fa-solid fa-triangle-exclamation"></i> Hosted Anthropic receives complete retained evidence—including attempted passwords, raw sessions/events, and LAN device details—only after a separate one-time confirmation. Local endpoints stay local.`
         : p === "openai" ? `<i class="fa-solid fa-circle-info"></i> A hosted OpenAI-compatible service receives complete retained evidence only after a separate one-time confirmation. Local endpoints stay local.`
@@ -124,7 +127,7 @@ document.addEventListener("change", (e) => {
     };
     $("aiProv").onchange = () => { $("aiBase").value = ""; $("aiModel").value = ""; sync(); };
     sync();
-    const form = () => ({provider: $("aiProv").value, base_url: $("aiBase").value.trim(), model: $("aiModel").value.trim()});
+    const form = () => ({provider: $("aiProv").value, base_url: $("aiBase").value.trim(), model: $("aiModel").value.trim(), context: Number($("aiCtx").value) || 0});
     $("aiTest").onclick = async () => {
       $("aiMsg").textContent = "Testing…";
       const r = await api("/api/ai/test", "POST", form(), true);

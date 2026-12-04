@@ -72,6 +72,7 @@ function matches(d) {
   if (statFilter === "__offline" && d.online) return false;
   if (statFilter === "__untrusted" && d.trusted) return false;
   if (statFilter === "__issues" && !hasIssue(d)) return false;
+  if (statFilter.startsWith("role:") && ((d.fp || {}).role || "unknown") !== statFilter.slice(5)) return false;
   return true;
 }
 
@@ -311,6 +312,7 @@ function openPanel(id) {
   if (typeof loadDeviceVulns === "function") loadDeviceVulns(id);
   if (typeof loadDeviceOv === "function") loadDeviceOv(id);
   if (typeof loadDeviceTimeline === "function") loadDeviceTimeline(id);
+  if (typeof loadDeviceSmart === "function") loadDeviceSmart(id);
   clearInterval(historyTimer);
   historyTimer = setInterval(() => {
     loadHistory();
@@ -348,6 +350,7 @@ function renderPanel(force) {
   const dnsHtml = !force && $("dnsBox") ? $("dnsBox").innerHTML : "";
   const vulnHtml = !force && $("vulnBox") ? $("vulnBox").innerHTML : "";
   const ovHtml = !force && $("ovBox") ? $("ovBox").innerHTML : "";
+  const smartHtml = !force && $("smartBox") ? $("smartBox").innerHTML : (typeof smartPlaceholder === "function" ? smartPlaceholder(d) : "");
   const tlHtml = !force && $("tlBox") ? $("tlBox").innerHTML : `<div class="muted">Loading timeline…</div>`;
   const t = typeOf(d);
   const st = d.scanning ? `<span class="badge scan"><i class="fa-solid fa-spinner fa-spin"></i>Scanning</span>`
@@ -396,6 +399,7 @@ function renderPanel(force) {
         title="Scan all 65,535 ports with full version detection. Finds much more software to check for vulnerabilities; takes a few minutes. Good for lab machines and servers.">
         <i class="fa-solid fa-magnifying-glass-plus"></i>${d.thorough ? "Thorough scans on" : "Thorough scan"}</button>
     </div></div>
+    <div class="p-sec ${smartHtml ? "" : "hidden"}" id="smartBox">${smartHtml}</div>
     <div class="p-sec"><h4>Last 24 hours</h4><div id="histBox">${histHtml}</div></div>
     <div class="p-sec ${localHtml ? "" : "hidden"}" id="localBox">${localHtml}</div>
     <div class="p-sec ${flowHtml ? "" : "hidden"}" id="flowBox">${flowHtml}</div>
@@ -563,6 +567,7 @@ const RULES = [
   ["security", "Security warning", "Alert when a scan finds a high-risk service such as Telnet or VNC."],
   ["local_threats", "Threats inside your network", "Alert when a LAN device scans the network, impersonates the router or touches a honeypot."],
   ["attacks", "Attacks from the internet", "Alert when an attack gets through to a LAN device, or one IP makes a burst of attempts."],
+  ["incidents", "Incidents", "One alert when several warnings about the same device add up to a high score, or when a device behaves far from its normal pattern."],
 ];
 let settings = null;
 let setTab = "rules";
@@ -585,6 +590,10 @@ function renderSettings() {
         <div class="txt"><b>${title}</b><small>${txt}</small></div></div>`).join("")}
       <div class="rule rule-sel"><div class="txt"><b>Repeat the same alert</b><small>How long to wait before the same alert (same device, same message) is sent again. Longer means fewer repeats. Critical alerts follow this too, so keep it at an hour or less if you want to hear about ongoing problems.</small></div>
         <select id="n_repeat" aria-label="Repeat the same alert">${[[10, "After 10 minutes"], [60, "After 1 hour"], [360, "After 6 hours"], [1440, "After 24 hours"]].map(([n, t]) => `<option value="${n}" ${Number((settings.notify || {}).repeat_minutes || 10) === n ? "selected" : ""}>${t}</option>`).join("")}</select></div>
+      <div class="rule rule-sel"><div class="txt"><b>Learning period for normal behaviour</b><small>How long each device is watched before LanPulse flags anything unusual about it. Longer learns more and flags less.</small></div>
+        <select id="sm_learn" aria-label="Learning period">${[7, 10, 14].map((n) => `<option value="${n}" ${Number((settings.smart || {}).learn_days || 10) === n ? "selected" : ""}>${n} days</option>`).join("")}</select></div>
+      <div class="rule rule-sel"><div class="txt"><b>Incident alert level</b><small>Only incidents at or above this score send an alert. Lower ones still show in the sidebar.</small></div>
+        <select id="sm_score" aria-label="Incident alert level">${[[35, "Medium and up (35+)"], [60, "High and up (60+)"], [80, "Critical only (80+)"]].map(([n, t]) => `<option value="${n}" ${Number((settings.smart || {}).notify_score || 60) === n ? "selected" : ""}>${t}</option>`).join("")}</select></div>
       <div class="rule"><div class="txt"><b>Trust every device on the map now</b><small>${untrusted} device${untrusted === 1 ? " isn't" : "s aren't"} trusted yet. Do this once after checking the list, so only newcomers alert.</small></div>
         <button class="btn" id="bTrustAll" ${untrusted ? "" : "disabled"}><i class="fa-solid fa-user-check"></i>Trust all</button></div>
       <div class="chan"><div class="chan-head"><i class="fa-solid fa-newspaper ci"></i>
@@ -833,6 +842,7 @@ function collectSettings() {
     settings.summary.time = $("s_sum_time").value || "08:00";
   }
   if (setTab === "rules") RULES.forEach(([k]) => { settings.rules[k] = $(`r_${k}`).checked; });
+  if (setTab === "rules" && $("sm_learn")) settings.smart = Object.assign(settings.smart || {}, {learn_days: Number($("sm_learn").value) || 10, notify_score: Number($("sm_score").value) || 60});
   if (setTab === "rules" && $("n_repeat")) settings.notify = {repeat_minutes: Number($("n_repeat").value) || 10};
   if (setTab === "channels") {
     for (const [k, c] of Object.entries(CHANNELS)) {
