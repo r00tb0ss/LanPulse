@@ -475,5 +475,127 @@ class Install(unittest.TestCase):
         self.assertIn("data-ghidra-sha=", box)
 
 
+ARC_ELF = b"\x7fELF\x01\x01\x01" + b"\x00" * 11 + (93).to_bytes(2, "little") + b"\x00" * 200
+ARC_SHA = hashlib.sha256(ARC_ELF).hexdigest()
+ARM_ELF = b"\x7fELF\x01\x01\x01" + b"\x00" * 11 + (40).to_bytes(2, "little") + b"\x00" * 200
+ARM_SHA = hashlib.sha256(ARM_ELF).hexdigest()
+OPINIONS = {
+    "ARM": '<opinions><constraint loader="Portable Executable (PE)"><constraint primary="448" processor="ARM"/></constraint>'
+           '<constraint loader="Executable and Linking Format (ELF)" compilerSpecID="default">'
+           '<constraint primary="40" processor="ARM"/></constraint></opinions>',
+    "MIPS": '<opinions><constraint loader="Executable and Linking Format (ELF)"><constraint compilerSpecID="default">'
+            '<constraint primary="8,10" processor="MIPS"/></constraint></constraint></opinions>',
+    "Broken": '<opinions><constraint',
+}
+
+
+class CpuSupport(unittest.TestCase):
+    """Ghidra has no processor for some CPUs bots are built for (ARCompact, ELF machine 93). It used to start anyway,
+    import nothing, exit with code 0 and leave "could not analyze this file (exit code 0). See the log."."""
+
+    def setUp(self):
+        self.box = Box()
+        self.g = self.box.g
+        self.g.poll = 0.02
+        (self.box.samples / ARC_SHA).write_bytes(ARC_ELF)
+        (self.box.samples / ARM_SHA).write_bytes(ARM_ELF)
+        for name, xml in OPINIONS.items():
+            d = self.box.install / "app" / "Ghidra" / "Processors" / name / "data" / "languages"
+            d.mkdir(parents=True)
+            (d / (name + ".opinion")).write_text(xml)
+        ghidralook._opinion_cache.clear()
+
+    def tearDown(self):
+        self.box.close()
+
+    def test_reads_elf_machines_from_the_installed_opinion_files(self):
+        self.assertEqual(ghidralook.elf_machines_supported(self.box.install), {8, 10, 40})
+        self.assertEqual(ghidralook.elf_machine(ARC_ELF), 93)
+        self.assertEqual(ghidralook.elf_machine(b"MZ" + b"\x00" * 60), None)
+        big = b"\x7fELF\x01\x02\x01" + b"\x00" * 11 + (8).to_bytes(2, "big")
+        self.assertEqual(ghidralook.elf_machine(big), 8)
+        self.assertEqual(ghidralook.unsupported_cpu(big, self.box.install), "")
+
+    def test_no_opinion_files_means_no_refusal(self):
+        empty = pathlib.Path(self.box.tmp.name) / "nothing"
+        self.assertIsNone(ghidralook.elf_machines_supported(empty))
+        self.assertEqual(ghidralook.unsupported_cpu(ARC_ELF, empty), "")
+
+    def test_unsupported_cpu_is_explained_and_ghidra_is_not_started(self):
+        self.assertEqual(self.g.enqueue(ARC_SHA, "elf"), (True, ""))
+        r = self.g.result(ARC_SHA)
+        self.assertEqual(r["status"], "failed")
+        self.assertTrue(r["unsupported"])
+        self.assertIn("no support for this CPU: ARCompact", r["error"])
+        self.assertIn("ELF machine 93", r["error"])
+        self.assertFalse((self.g.job / "request").exists())
+        self.assertEqual(self.g.queue, [])
+        row = [x for x in self.g.listing() if x["sha256"] == ARC_SHA][0]
+        self.assertTrue(row["unsupported"])
+
+    def test_an_old_generic_failure_is_explained_when_read(self):
+        old = {"status": "failed", "error": "Ghidra could not analyze this file (exit code 0). See the log.",
+               "log": "INFO  Starting cache cleanup", "analyzed_at": 1}
+        (self.g.reports / (ARC_SHA + ".json")).write_text(json.dumps(old))
+        r = self.g.result(ARC_SHA)
+        self.assertTrue(r["unsupported"])
+        self.assertIn("ARCompact", r["error"])
+        self.assertIn("ARCompact", json.loads((self.g.reports / (ARC_SHA + ".json")).read_text())["error"])
+
+    def test_a_supported_cpu_with_a_generic_failure_gets_the_reason_from_the_log(self):
+        old = {"status": "failed", "error": "Ghidra could not analyze this file (exit code 0). See the log.",
+               "log": "INFO  Class search complete\nERROR REPORT: Import failed for file: file:///tmp/x (HeadlessAnalyzer)\n"}
+        (self.g.reports / (ARM_SHA + ".json")).write_text(json.dumps(old))
+        r = self.g.result(ARM_SHA)
+        self.assertNotIn("unsupported", r)
+        self.assertIn("could not import the file", r["error"])
+        self.assertIn("Import failed for file", r["error"])
+
+    def test_runner_failure_message_gets_the_reason(self):
+        job = self.g.job
+
+        def helper():
+            end = time.time() + 10
+            while time.time() < end:
+                if (job / "request").exists():
+                    sha = json.loads((job / "request").read_text())["sha256"]
+                    (job / "request").unlink()
+                    (job / "log.txt").write_text("x" * 30000 + "\nINFO  start\nERROR The ProgramLoader could not successfully load file:///w/a with the provided import parameters.\n!! Ghidra stopped without writing a report (exit code 0).\n")
+                    (job / "status.json").write_text(json.dumps({"state": "failed", "sha256": sha,
+                                                                 "message": "Ghidra stopped without writing a report (exit code 0)."}))
+                    return
+                time.sleep(0.02)
+        threading.Thread(target=helper, daemon=True).start()
+        self.g.enqueue(ARM_SHA, "elf")
+        end = time.time() + 10
+        while self.g.result(ARM_SHA)["status"] not in ("done", "failed") and time.time() < end:
+            time.sleep(0.05)
+        r = self.g.result(ARM_SHA)
+        self.assertIn("could not import the file", r["error"])
+        self.assertIn("exit code: 0", r["error"])
+        self.assertTrue(r["log"].startswith("[… earlier lines cut]\n"))
+        self.assertIn("!! Ghidra stopped", r["log"])
+        self.assertLess(len(r["log"]), 17000)
+
+
+class FailureText(unittest.TestCase):
+    def test_known_reasons_and_fallbacks(self):
+        self.assertIn("ran out of memory", ghidralook.explain_failure("x\njava.lang.OutOfMemoryError: Java heap space\n"))
+        self.assertIn("Ghidra reported: \u201cboom", ghidralook.explain_failure("INFO a\nERROR boom\n"))
+        self.assertIn("before importing", ghidralook.explain_failure("INFO  Starting cache cleanup: /tmp (X)"))
+        self.assertEqual(ghidralook.explain_failure(""), "")
+
+    def test_log_is_cut_at_a_line_start(self):
+        text = "".join(f"line {i}\n" for i in range(5000))
+        out = ghidralook.tidy_log(text, 1000)
+        self.assertTrue(out.split("\n")[1].startswith("line "))
+        self.assertTrue(out.endswith("line 4999\n"))
+        self.assertEqual(ghidralook.tidy_log("short"), "short")
+
+    def test_file_type_names_arc(self):
+        import honeyanalysis
+        self.assertIn("ARCompact", honeyanalysis.identify(ARC_ELF + b"\x00" * 64)["detail"])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -74,7 +74,7 @@ timeout --kill-after=30 20m "$INSTALL/app/support/analyzeHeadless" "$W/proj" lan
 rc=$?
 set -e
 [[ $rc -eq 124 || $rc -eq 137 ]] && fail "Ghidra ran out of time (20 minutes)."
-[[ -s "$W/report.json" ]] || fail "Ghidra could not analyze this file (exit code $rc). See the log."
+[[ -s "$W/report.json" ]] || fail "Ghidra stopped without writing a report (exit code $rc)."
 # The index and (for an unpacked file) the bytes Ghidra read are what the AI investigator browses later.
 rm -f "$J/index.json" "$J/analyzed.bin"
 [[ -s "$W/index.json" ]] && cp "$W/index.json" "$J/index.json.tmp" && mv -f "$J/index.json.tmp" "$J/index.json"

@@ -138,8 +138,10 @@ def printable_strings(data: bytes, min_len: int = 6, limit: int = 400, max_total
 
 
 # ------------------------------------------------------------------ file type
-ELF_MACHINES = {2: "SPARC", 3: "x86", 4: "m68k", 8: "MIPS", 20: "PowerPC", 21: "PowerPC64", 22: "S390", 40: "ARM",
-                42: "SuperH", 50: "IA-64", 62: "x86-64", 183: "AArch64", 243: "RISC-V"}
+ELF_MACHINES = {2: "SPARC", 3: "x86", 4: "m68k", 8: "MIPS", 10: "MIPS (RS3000 little-endian)", 15: "PA-RISC",
+                18: "SPARC32+", 20: "PowerPC", 21: "PowerPC64", 22: "S390", 40: "ARM", 42: "SuperH", 43: "SPARC64",
+                50: "IA-64", 62: "x86-64", 92: "OpenRISC", 93: "ARCompact (Synopsys ARC 600/700)",
+                94: "Xtensa", 183: "AArch64", 195: "ARCv2 (Synopsys ARC HS)", 243: "RISC-V", 258: "LoongArch"}
 
 
 def identify(data: bytes) -> dict:
