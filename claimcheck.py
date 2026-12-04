@@ -92,6 +92,7 @@ _OBSERVED_TEXT = re.compile(r"\b(?:connected to|contacted|beaconed|was executed|
 _NOT_FAMILY = {"the", "this", "that", "sample", "program", "binary", "file", "malware", "family", "variant", "linux",
                "elf", "mips", "arm", "x86", "based", "likely", "its", "botnet", "bot", "yara", "malwarebazaar", "rule",
                "string", "strings", "code", "it", "a", "an"}
+_WATCHDOG = re.compile(r"/dev/(?:misc/)?watchdog|/sbin/watchdog|/bin/watchdog", re.I)
 _RM = re.compile(r"\brm\s+(?:-\w+\s+)*([^;|&]+)")
 
 
@@ -220,6 +221,8 @@ def build_pack(sample: dict | None = None, report: dict | None = None, index: di
                 i = f"table:{e.get('id')}"
                 items[i] = {"id": i, "type": "table_entry", "address": e.get("address"), "value": str(e["text"])[:300],
                             "note": "decrypted by LanPulse from the program's encrypted string table"}
+                if isinstance(e.get("as_port"), int):
+                    items[i]["port"] = e["as_port"]
 
     imports = [str(x)[:120] for x in (report.get("imports") or [])][:200]
     for i, name in enumerate(imports):
@@ -259,7 +262,9 @@ def build_pack(sample: dict | None = None, report: dict | None = None, index: di
     for n, e in enumerate((runtime or [])[:200]):
         items[f"runtime:{n}"] = {"id": f"runtime:{n}", "type": "runtime", "value": _clip(json.dumps(e, default=str), 300),
                                  "note": "observed by LanPulse's runtime sensor"}
-    return {"items": items, "imports": imports}
+    static_ports = [p for p in ((sample.get("iocs") or {}).get("ports") or []) if isinstance(p, int)] \
+        if isinstance(sample.get("iocs"), dict) else []
+    return {"items": items, "imports": imports, "static_ports": static_ports}
 
 
 def prompt_view(pack: dict, max_chars: int = 45000) -> str:
@@ -627,6 +632,11 @@ def check_claims(report: dict, pack: dict, sample_names: list[str] | None = None
                                  "sample, so they are most likely its own copies")
                 _cap(claim, "speculative", note + ".")
 
+        # Mirai-style bots open the hardware watchdog to keep the device from rebooting; that is not persistence
+        if (claim["kind"] == "persistence" or CAPABILITIES[1][1].search(text)) and _WATCHDOG.search(cited_text + "\n" + text):
+            claim["notes"].append("In IoT bots, /dev/watchdog is normally opened to stop the hardware watchdog from rebooting "
+                                  "the device, which keeps the bot running in memory. It does not make the bot survive a reboot.")
+
         # static evidence does not show that something happened
         if _OBSERVED_TEXT.search(text) and not any(i["type"] == "runtime" for i in cited):
             _cap(claim, "likely", "Static evidence shows what the program can do, not that it happened.")
@@ -767,10 +777,83 @@ def render(report: dict, pack: dict, verified_by_model: bool | None = None) -> s
         for c in dropped:
             lines.append(f"- {c['text']} ({' '.join(c['notes'][-1:]) or 'Dropped.'})")
     if report.get("defensive_actions"):
-        lines += ["", "## Defensive actions"] + [f"- {a}" for a in report["defensive_actions"]]
+        lines += ["", "## Defensive actions"]
+        for a in check_actions(report["defensive_actions"], pack):
+            lines.append(f"- {a['text']}")
+            lines += [f"  - Check: {n}" for n in a["notes"]]
     lines += ["", "Confidence: confirmed = read directly in the cited evidence; likely = a reasonable reading of it; "
               "speculative = not shown by the evidence. Static analysis shows what a program can do, not what it did."]
     return "\n".join(lines)
+
+
+# --------------------------------------------------------------------------- defensive actions
+# The model's defensive suggestions are advice, not claims, so they are not graded. But the numbers, paths and hosts in
+# them should come from the evidence: a port the program never uses makes a misleading firewall rule.
+_ACTION_PORTS = re.compile(r"(?<![\w.:/])(\d{2,5})(?![\w.]|:\d)")
+_ACTION_PORT_WORD = re.compile(r"\bports?\b|/(?:tcp|udp)\b", re.I)
+_ACTION_PATH = re.compile(r"(?<![\w.:/])/(?:[\w.-]+/)*[\w.*-]{2,}")
+_BLOCKING = re.compile(r"\b(?:block|deny|drop|close|firewall|filter)\w*", re.I)
+_WEB_PORTS = {80, 443, 53}
+
+
+def _action_index(pack: dict, extra_ports=()) -> tuple[dict[int, str], str]:
+    """Ports with where they were seen, and all evidence text in lower case."""
+    ports: dict[int, str] = {}
+    for p in list(extra_ports or ()) + list(pack.get("static_ports") or []):
+        try:
+            ports.setdefault(int(p), "the static report")
+        except (TypeError, ValueError):
+            continue
+    text = []
+    for i in (pack.get("items") or {}).values():
+        where = (f"decrypted string table entry {i['id'].split(':', 1)[1]}" if i["type"] == "table_entry" else
+                 i["id"] + (f" {i['name']}" if i.get("name") and i["name"] != i["id"] else ""))
+        for p in i.get("ports") or []:
+            ports.setdefault(int(p), where)
+        if isinstance(i.get("port"), int):
+            ports.setdefault(i["port"], where)
+        for p in _HOSTPORT.findall(str(i.get("value", ""))):
+            if 0 < int(p) < 65536:
+                ports.setdefault(int(p), where)
+        text.append(_text_of(i))
+    return ports, "\n".join(text).lower()
+
+
+def check_actions(actions, pack: dict, extra_ports=()) -> list[dict]:
+    """Each defensive action with notes on whether its ports, paths and hosts appear in the evidence."""
+    ports, hay = _action_index(pack, extra_ports)
+    out = []
+    for a in actions or []:
+        text = str(a or "").strip()
+        if not text:
+            continue
+        notes = []
+        if _ACTION_PORT_WORD.search(text):
+            nums = [int(n) for n in _ACTION_PORTS.findall(text) if 0 < int(n) < 65536]
+            seen, missing = [n for n in nums if n in ports], [n for n in nums if n not in ports]
+            for n in dict.fromkeys(seen):
+                notes.append(f"Port {n} is in the evidence: {ports[n]}.")
+            if missing:
+                m = list(dict.fromkeys(missing))
+                notes.append(("Ports " + ", ".join(map(str, m)) + " do" if len(m) > 1 else f"Port {m[0]} does")
+                             + " not appear in the evidence, so treat " + ("them" if len(m) > 1 else "it")
+                             + " as the AI's suggestion, not something found in this program.")
+            web = sorted({n for n in nums if n in _WEB_PORTS})
+            if web and _BLOCKING.search(text):
+                what = " and ".join(x for x in ("web traffic" if set(web) - {53} else "", "DNS lookups" if 53 in web else "") if x)
+                notes.append("Blocking port" + ("s " if len(web) > 1 else " ") + " and ".join(map(str, web))
+                             + f" outright also blocks normal {what}. Block the specific hosts, or isolate the "
+                             "affected device, instead.")
+        for path in dict.fromkeys(_ACTION_PATH.findall(text)):
+            stem = path.rstrip("*").rstrip("/").lower()
+            if len(stem) < 3:
+                continue
+            notes.append(f"{path} is in the evidence." if stem in hay else
+                         f"{path} does not appear in the evidence.")
+        for h in dict.fromkeys(_hosts(text)):
+            notes.append(f"{h} is in the evidence." if h.lower() in hay else f"{h} does not appear in the evidence.")
+        out.append({"text": text, "notes": notes})
+    return out
 
 
 def unchecked(answer: str) -> str:

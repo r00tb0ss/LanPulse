@@ -416,3 +416,40 @@ class Provider(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class DefensiveActions(unittest.TestCase):
+    PACK = claimcheck.build_pack({}, {
+        "functions": [{"name": "FUN_00424d80", "address": "00424d80", "score": 5}],
+        "decompiled": [{"name": "FUN_00424d80", "address": "00424d80", "c": "a.sin_port = htons(2353);\nconnect(fd, &a, 16);"}],
+        "strings": [{"address": "00427d58", "value": "/dev/watchdog", "used_by": []}]})
+
+    def test_ports_paths_and_hosts_are_looked_up(self):
+        out = claimcheck.check_actions(["Block outbound connections on ports 80, 443, and custom ports like 9982",
+                                        "Watch for new processes binding to port 2353",
+                                        "Check access to /dev/watchdog* and /proc/net/tcp",
+                                        "Block cnc.example.st", "Scan endpoints with YARA"], self.PACK)
+        notes = [" ".join(a["notes"]) for a in out]
+        self.assertIn("Ports 80, 443, 9982 do not appear", notes[0])
+        self.assertIn("also blocks normal web traffic", notes[0])
+        self.assertIn("Port 2353 is in the evidence: 0x00424d80 FUN_00424d80.", notes[1])
+        self.assertIn("/dev/watchdog* is in the evidence.", notes[2])
+        self.assertIn("/proc/net/tcp does not appear", notes[2])
+        self.assertIn("cnc.example.st does not appear", notes[3])
+        self.assertEqual(out[4]["notes"], [])
+
+    def test_extra_ports_from_the_static_report_count(self):
+        out = claimcheck.check_actions(["Watch port 23"], self.PACK, extra_ports=[23])
+        self.assertIn("Port 23 is in the evidence: the static report.", out[0]["notes"])
+
+    def test_rendered_report_shows_the_checks(self):
+        md = claimcheck.render({"claims": [], "dropped": [], "defensive_actions": ["Block port 9982"]}, self.PACK)
+        self.assertIn("- Block port 9982\n  - Check: Port 9982 does not appear", md)
+
+    def test_watchdog_persistence_gets_explained(self):
+        rep = {"claims": [{"text": "Opens /dev/watchdog for persistence", "kind": "persistence", "confidence": "likely",
+                           "evidence": ["0x00427d58"], "family": ""}]}
+        c = claimcheck.check_claims(claimcheck.parse_claims({**rep, "not_enough_evidence": [], "defensive_actions": []}), self.PACK)
+        notes = " ".join(c["claims"][0]["notes"])
+        self.assertIn("stop the hardware watchdog from rebooting", notes)
+        self.assertEqual(c["claims"][0]["confidence"], "speculative")
