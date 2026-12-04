@@ -34,6 +34,8 @@ import ipaddress
 import json
 import time
 
+import fingerprint
+
 LEARN_DAYS_DEFAULT = 10
 LEARN_DAYS_RANGE = (7, 14)
 BOOTSTRAP_HOURS = 7 * 24          # on first start, learn from the week of history LanPulse already has
@@ -43,6 +45,7 @@ HOUR_KEEP_DAYS = 21
 ANOM_KEEP_DAYS = 30
 ANOM_CAP = 5000
 PER_HOUR_MAX = 5
+TOP_SHOWN = 60                    # learned ports / networks / domains listed in the device panel (6 shown, rest on click)
 VARIED_PER_DAY = {"dest": 6.0, "domain": 12.0}     # devices learning more new ones per day than this are "varied"
 
 # Outbound ports that are rarely legitimate for a home device and common for malware or remote control.
@@ -168,8 +171,8 @@ class Baseline:
         found = []
         for ip, r in self.hour_rows(h).items():
             d = self.e.device_by_ip(ip)
-            if not d or d.get("is_self"):
-                continue                                   # LanPulse's own traffic is never profiled
+            if not d or d.get("is_self") or fingerprint.honeypot_reason(d):
+                continue                                   # LanPulse's own traffic and honeypot lure traffic are never profiled
             found += self.process_device(d, h, r, now)
         return found
 
@@ -369,6 +372,9 @@ class Baseline:
     def device(self, d: dict, now: float | None = None) -> dict:
         now = now or time.time()
         dev = d["id"]
+        hp = fingerprint.honeypot_reason(d)
+        if hp:
+            return {"state": "honeypot", "reason": hp, "learn_days": self.learn_days}
         with self.lock:
             row = self.db.execute("SELECT first, days FROM bl_dev WHERE dev = ?", (dev,)).fetchone()
             if not row:
@@ -380,7 +386,8 @@ class Baseline:
             top = {}
             for kind in ("dest", "port", "domain"):
                 top[kind] = [k for (k,) in self.db.execute(
-                    "SELECT key FROM bl_key WHERE dev = ? AND kind = ? ORDER BY hits DESC LIMIT 6", (dev, kind))]
+                    "SELECT key FROM bl_key WHERE dev = ? AND kind = ? ORDER BY hits DESC LIMIT ?",
+                    (dev, kind, TOP_SHOWN))]
             anoms = [dict(zip(("id", "t", "kind", "key", "score", "text", "status"), a)) for a in self.db.execute(
                 "SELECT id, t, kind, key, score, text, status FROM bl_anom WHERE dev = ? ORDER BY t DESC LIMIT 20", (dev,))]
             vols = [c for (c,) in self.db.execute("SELECT conns FROM bl_hour WHERE dev = ?", (dev,))]

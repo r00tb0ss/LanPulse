@@ -11,6 +11,7 @@ not change how any existing detection or alert works. See fingerprint.py, baseli
 from __future__ import annotations
 
 import asyncio
+import ipaddress
 import json
 import logging
 import random
@@ -50,6 +51,13 @@ class SmartDetect:
         self.path = path
         self.db = sqlite3.connect(str(path), check_same_thread=False)
         self.lock = threading.Lock()
+        with self.lock:
+            # honeypot sensors that report to LanPulse without an Add-sensor row (the external-sensor intake, runtime
+            # sandbox sensors): the LAN address they last reported from, so the device can be recognised as a honeypot
+            self.db.execute("CREATE TABLE IF NOT EXISTS sensor_seen (ip TEXT PRIMARY KEY, kind TEXT, name TEXT, last REAL)")
+            self.db.commit()
+        self._seen_at: dict[str, float] = {}
+        self._lure_cleaned: set[str] = set()
         self.baseline = Baseline(self)
         self.triage = Triage(self)
         self.traffic: dict[str, dict] = {}       # device id -> 7-day traffic profile (for fingerprints)
@@ -177,6 +185,66 @@ class SmartDetect:
                 out.append({"id": sid, "ip": ip, "t": start, "files": n})
         return out
 
+    # ---- honeypot sensors (the remote honeypots that report to LanPulse)
+    def saw_sensor(self, ip: str, kind: str, name: str = ""):
+        """A honeypot sensor reported in with a valid key from this address. Remembered so its device is treated as a
+        honeypot. Only private addresses are kept (a sensor elsewhere on the internet is not a device on the map)."""
+        try:
+            a = ipaddress.ip_address(str(ip or ""))
+        except ValueError:
+            return
+        if not a.is_private or a.is_loopback or a.is_link_local:
+            return
+        now = time.time()
+        if now - self._seen_at.get(ip, 0) < 300:
+            return                                       # a chatty sensor can't make LanPulse write constantly
+        self._seen_at[ip] = now
+        with self.lock:
+            self.db.execute("INSERT OR REPLACE INTO sensor_seen VALUES (?,?,?,?)",
+                            (ip, str(kind)[:20], str(name or kind)[:40], now))
+            self.db.execute("DELETE FROM sensor_seen WHERE last < ?", (now - 30 * 86400,))
+            self.db.commit()
+
+    def sensor_ips(self) -> dict:
+        """LAN address -> sensor name for every honeypot sensor that reported in the last 30 days."""
+        out: dict[str, str] = {}
+        cutoff = time.time() - 30 * 86400
+        with self.lock:
+            for ip, name in self.db.execute("SELECT ip, name FROM sensor_seen WHERE last >= ?", (cutoff,)):
+                out[ip] = name
+        sensors = getattr(getattr(self.nm, "honeyan", None), "sensors", None)
+        if sensors:
+            try:
+                for s in sensors():
+                    if s.get("last_ip") and (s.get("last_seen") or 0) >= cutoff:
+                        out[s["last_ip"]] = s.get("name") or "sensor"
+            except Exception:
+                log.exception("reading the honeypot sensor list failed")
+        return out
+
+    def mark_honeypots(self) -> list[str]:
+        """Tag each device that is one of LanPulse's honeypot sensors (d["honeypot_sensor"] = its name). A device that
+        has just become a honeypot loses what was learned from its lure traffic: its baseline, and the warnings from
+        that traffic in its incidents. Returns the ids whose tag changed."""
+        ips = self.sensor_ips()
+        changed = []
+        for d in self.devices():
+            name = "" if d.get("is_self") else ips.get(d.get("ip") or "", "")
+            if name != (d.get("honeypot_sensor") or ""):
+                if name:
+                    d["honeypot_sensor"] = name
+                else:
+                    d.pop("honeypot_sensor", None)
+                changed.append(d["id"])
+            if fingerprint.honeypot_reason(d):
+                if d["id"] not in self._lure_cleaned:
+                    self._lure_cleaned.add(d["id"])
+                    self.baseline.forget(d["id"])
+                    self.triage.drop_lure(d["id"])
+            else:
+                self._lure_cleaned.discard(d["id"])
+        return changed
+
     # ---- fingerprints
     def build_traffic(self, now: float | None = None):
         """7-day traffic profile per device for fingerprints: outbound ports, looked-up domains, active hours/day."""
@@ -217,14 +285,17 @@ class SmartDetect:
     # ---- the loop
     def tick(self, now: float | None = None) -> dict:
         now = now or time.time()
+        if self.demo and self.enabled and self.devices():
+            self.seed_demo()                   # before tagging: the demo seeds its honeypot sensor's address
+        tagged = self.mark_honeypots()
         if now - self.traffic_at >= TRAFFIC_EVERY:
             self.build_traffic(now)
             self.refresh_fingerprints()
+        elif tagged:
+            self.refresh_fingerprints()
         if not self.enabled:
             return {"hours": 0, "incidents": []}
-        if self.demo:                          # the demo has a made-up learned history instead of a real one
-            if self.devices():
-                self.seed_demo()
+        if self.demo:                          # the demo has a made-up learned history instead of a real one (seeded above)
             hours = 0
         else:
             hours = self.baseline.run(now)
@@ -342,15 +413,18 @@ class SmartDetect:
         with self.lock:
             if self.db.execute("SELECT COUNT(*) FROM bl_dev").fetchone()[0]:
                 return
+            # the demo's ESP32 is a honeypot sensor reporting to LanPulse (its lure traffic is not learned)
+            self.db.execute("INSERT OR REPLACE INTO sensor_seen VALUES (?,?,?,?)",
+                            ("192.168.1.121", "honeypot", "esp32-honeypot", now))
             for ip, d in devs.items():
-                if d.get("is_self"):
+                if d.get("is_self") or ip == "192.168.1.121":
                     continue
                 dev = d["id"]
                 self.db.execute("INSERT INTO bl_dev VALUES (?,?,?,?)", (dev, first, time.strftime("%Y-%m-%d"), 15))
                 busy = range(0, 24) if d.get("type") in ("camera", "iot", "server", "nas", "router", "speaker") \
                     else [7, 8, 12, 17, 18, 19, 20, 21, 22]
-                if ip == "192.168.1.121":
-                    busy = range(6, 23)            # the demo's sensor is quiet at night, then busy at 03:00 below
+                if ip == "192.168.1.120":
+                    busy = range(6, 23)            # the demo's camera is quiet at night, then busy at 03:00 below
                 for hr in range(24):
                     hits = 15 if hr in busy else rnd.choice([0, 0, 1])
                     if hits:
@@ -359,7 +433,10 @@ class SmartDetect:
                         "Microsoft Corporation", "Apple Inc.", "Fastly, Inc."]
                 for k in rnd.sample(orgs, 4):
                     self.db.execute("INSERT INTO bl_key VALUES (?,?,?,?,?,?,0)", (dev, "dest", k, first, now, rnd.randint(40, 300)))
-                for p in (443, 80, 123):
+                ports = (443, 80, 123)
+                if d.get("type") == "server":       # servers use more ports, so the demo shows the "+N more" list
+                    ports += (22, 53, 853, 8080, 3478, 5228, 9443, 51820)
+                for p in ports:
                     self.db.execute("INSERT INTO bl_key VALUES (?,?,?,?,?,?,0)", (dev, "port", str(p), first, now, rnd.randint(40, 300)))
                 for dom in ("cloudflare.com", "amazonaws.com", "google.com", "ntp.org")[: rnd.randint(2, 4)]:
                     self.db.execute("INSERT INTO bl_key VALUES (?,?,?,?,?,?,0)", (dev, "domain", dom, first, now, rnd.randint(40, 300)))
@@ -376,23 +453,23 @@ class SmartDetect:
                 if d:
                     self.db.execute("INSERT INTO bl_anom (dev, t, kind, key, score, text, detail) VALUES (?,?,?,?,?,?,?)",
                                     (d["id"], now - ago, kind, key, score, f"{self.label(d)} {text}", "{}"))
-            anom("192.168.1.121", 5400, "port", "6667", 70, "used internet port 6667 (IRC (botnets)) for the first time (41 connections)")
-            anom("192.168.1.121", 5300, "dest", "Hetzner Online GmbH", 50, "connected to Hetzner Online GmbH, a network it has never used (41 times)")
-            anom("192.168.1.121", 5200, "hour", "3", 35, "was busy at 03:00 (212 connections), an hour it is normally quiet")
+            anom("192.168.1.120", 5400, "port", "6667", 70, "used internet port 6667 (IRC (botnets)) for the first time (41 connections)")
+            anom("192.168.1.120", 5300, "dest", "Hetzner Online GmbH", 50, "connected to Hetzner Online GmbH, a network it has never used (41 times)")
+            anom("192.168.1.120", 5200, "hour", "3", 35, "was busy at 03:00 (212 connections), an hour it is normally quiet")
             anom("192.168.1.120", 9000, "volume", "1840", 62, "made 1,840 connections in one hour, about 11x its normal busy hour (164)")
             anom("192.168.1.103", 20000, "domain", "steamcontent.com", 30, "looked up steamcontent.com, a domain it has never looked up (88 times)")
             self.db.commit()
 
     def demo_signals(self) -> list[dict]:
-        """Inside-network warnings for the demo: the ESP32 sensor also touched the honeypot and looked up a malware
-        domain, so triage has something to group."""
+        """Inside-network warnings for the demo: the driveway camera also touched the ESP32 honeypot and looked up a
+        malware domain, so triage has something to group."""
         now = time.time()
-        d = self.device_by_ip("192.168.1.121")
+        d = self.device_by_ip("192.168.1.120")
         if not d:
             return []
         return [
             {"dev": d["id"], "t": now - 5000, "source": "honeypot", "kind": "honeypot",
-             "text": "192.168.1.121 connected to LanPulse's fake telnet service (port 23) and tried the login root/xc3511",
+             "text": "192.168.1.120 connected to the ESP32 honeypot's fake telnet service (port 23) and tried the login root/xc3511",
              "weight": 45, "ref": "demo:pot1"},
             {"dev": d["id"], "t": now - 4800, "source": "dns", "kind": "malware_dns",
              "text": "Looked up cnc.mirai-demo.example, a known malware domain (not blocked)", "weight": 45,

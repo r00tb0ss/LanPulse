@@ -506,3 +506,105 @@ class ExistingDetectionUnchangedTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+# --------------------------------------------------------------------------- honeypots (LanPulse's own sensors)
+class HoneypotAwareTests(unittest.TestCase):
+    """A honeypot sensor's lure traffic (payload fetches over FTP/TFTP, odd ports, many destinations, malware
+    lookups) is never learned as normal and never turned into incidents. It touching other LAN devices still is."""
+
+    def setUp(self):
+        self.pot = dev("BC:24:11:00:00:09", "192.168.1.160", hostname="ubuntuServer-honeypot", type="server")
+        self.cam = dev("CA:00:00:00:00:01", "192.168.1.120", hostname="cam", type="camera")
+        self.nm = FakeNM([self.pot, self.cam])
+        self.nm.asn_map = {"52.1.1.1": "Amazon.com, Inc.", "142.250.1.1": "Google LLC"}
+        self.s = SmartDetect(self.nm)
+        self.now = time.time()
+
+    def tag(self):
+        self.s.saw_sensor("192.168.1.160", "honeypot", "ubuntu-cowrie")
+        self.s.mark_honeypots()
+        self.s.refresh_fingerprints()
+
+    def test_a_sensor_reporting_in_is_recognised_as_a_honeypot(self):
+        self.s.refresh_fingerprints()
+        fp = self.pot["fp"]
+        self.assertEqual(fingerprint.honeypot_reason(self.pot), "")      # a name alone never switches anything off
+        self.assertTrue(any(c["role"] == "honeypot" for c in fp["clues"]))
+        self.tag()
+        fp = self.pot["fp"]
+        self.assertEqual((fp["role"], fp["label"], fp["confidence"]), ("honeypot", "Honeypot", "confirmed"))
+        self.assertTrue(fp["virtual"])                                    # still shown as a Proxmox VM
+        self.assertIn("ubuntu-cowrie", fp["clues"][0]["text"])
+        self.assertEqual(self.s.baseline.device(self.pot)["state"], "honeypot")
+
+    def test_owner_can_mark_one_and_lanpulse_itself_is_never_one(self):
+        self.pot["honeypot"] = True
+        self.assertEqual(fingerprint.fingerprint(self.pot)["role"], "honeypot")
+        me = dev("AA:AA:AA:AA:AA:10", "192.168.1.10", is_self=True, honeypot=True)
+        self.assertEqual(fingerprint.fingerprint(me)["role"], "lanpulse")
+
+    def test_internet_sensors_and_bad_addresses_are_ignored(self):
+        self.s.saw_sensor("8.8.8.8", "honeypot", "vps")
+        self.s.saw_sensor("not-an-ip", "honeypot", "x")
+        self.assertEqual(self.s.sensor_ips(), {})
+
+    def test_add_sensor_list_counts_too(self):
+        self.nm.honeyan.sensors = lambda: [{"name": "pi-cowrie", "last_ip": "192.168.1.160", "last_seen": time.time()}]
+        self.s.mark_honeypots()
+        self.assertEqual(self.pot["honeypot_sensor"], "pi-cowrie")
+
+    def test_lure_traffic_is_not_learned(self):
+        self.tag()
+        h = int(self.now // H) - 3
+        for port in (21, 69, 80, 443, 123, 9982, 6667):
+            self.nm.flow(h * H + 60, "192.168.1.160", "52.1.1.1", port, 30)
+        self.nm.flow(h * H + 60, "192.168.1.120", "52.1.1.1", 443, 5)
+        self.s.baseline.process_hour(h, self.now)
+        self.assertEqual(self.s.baseline.storage()["bl_key"] > 0, True)          # the camera was learned
+        with self.s.lock:
+            pot_rows = self.s.db.execute("SELECT COUNT(*) FROM bl_key WHERE dev = ?", (self.pot["id"],)).fetchone()[0]
+        self.assertEqual(pot_rows, 0)
+
+    def test_lure_raises_no_incident_but_a_breakout_does(self):
+        self.tag()
+        self.nm.c2.add("6.6.6.6")
+        self.nm.flow(self.now - 2000, "192.168.1.160", "6.6.6.6", 69, 3)           # TFTP payload fetch from a C2
+        self.nm.dns.db.execute("INSERT INTO hits VALUES (?,?,?)", (self.now - 1900, "192.168.1.160", "bad.example"))
+        self.nm.local.db.execute("INSERT INTO local_events VALUES (?,?,?,?,?,?,?,?,?)",
+                                 (self.now - 1800, "192.168.1.160", "", "ips", "", None, "high", "ET MALWARE", "UDM"))
+        self.s.triage.run(self.now)
+        self.assertEqual(self.s.triage.list(), [])
+        self.nm.local.db.execute("INSERT INTO local_events VALUES (?,?,?,?,?,?,?,?,?)",
+                                 (self.now - 100, "192.168.1.160", "", "lateral", "", None, "high", "ssh to 5 hosts", "LanPulse"))
+        self.s.triage.run(self.now + 60)
+        items = self.s.triage.list()
+        self.assertEqual(len(items), 1)
+        inc = self.s.triage.get(items[0]["id"])
+        self.assertEqual([s["kind"] for s in inc["signals"]], ["lateral"])
+        self.assertTrue(any("broken out" in s["text"] for s in inc["suggestions"]))
+
+    def test_becoming_a_honeypot_forgets_what_was_learned(self):
+        self.nm.c2.add("6.6.6.6")
+        self.nm.flow(self.now - 2000, "192.168.1.160", "6.6.6.6", 21, 3)
+        with self.s.lock:
+            self.s.db.execute("INSERT INTO bl_dev VALUES (?,?,?,?)", (self.pot["id"], self.now - 20 * 86400, "", 15))
+            self.s.db.execute("INSERT INTO bl_key VALUES (?,?,?,?,?,?,0)", (self.pot["id"], "port", "69", 0, 0, 9))
+            self.s.db.commit()
+        self.s.triage.run(self.now)
+        self.assertEqual(len(self.s.triage.list()), 1)
+        self.tag()
+        self.assertEqual(self.s.triage.list(), [])                                 # dismissed: it was all lure
+        with self.s.lock:
+            self.assertEqual(self.s.db.execute("SELECT COUNT(*) FROM bl_key").fetchone()[0], 0)
+
+    def test_demo_esp32_is_a_honeypot_and_the_camera_carries_the_incident(self):
+        nm = FakeNM([dev("24:0A:C4:11:22:79", "192.168.1.121", hostname="esp32-sensor", type="iot"),
+                     dev("C0:56:E3:11:22:78", "192.168.1.120", hostname="cam-driveway", type="camera")], demo=True)
+        s = SmartDetect(nm)
+        s.tick()
+        esp, cam = nm.devices["24:0A:C4:11:22:79"], nm.devices["C0:56:E3:11:22:78"]
+        self.assertEqual(esp["fp"]["role"], "honeypot")
+        incs = s.triage.list()
+        self.assertTrue(incs)
+        self.assertEqual({i["dev"] for i in incs}, {cam["id"]})

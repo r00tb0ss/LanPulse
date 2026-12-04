@@ -30,6 +30,8 @@ quiet days; closed ones are kept 60 days; each incident keeps at most 200 warnin
 from __future__ import annotations
 
 import json
+
+import fingerprint
 import time
 
 WINDOW = 86400                 # a warning joins the device's open incident if it is within a day of the last one
@@ -42,6 +44,11 @@ LOOKBACK = 7 * 86400           # first run: pick up the last week's warnings
 LAN_WEIGHTS = {"honeypot": 45, "lateral": 40, "arp_spoof": 50, "rogue_dhcp": 40, "ips": 35, "port_scan": 30,
                "arp_sweep": 20, "ip_conflict": 10, "router_changed": 10}
 WEIGHTS = {"c2": 60, "attacker": 35, "malware_dns": 45, "malware_dns_blocked": 25, "file": 50, "honeypot_hit": 45}
+# What still counts for a honeypot. Its internet traffic is the attackers' (payload fetches, C2 lookups, the router's
+# IPS flagging those fetches), so anomalies, malware DNS, bad destinations, IPS hits and captured files from it are
+# lure, not evidence. A honeypot reaching your *other* devices is different: that is an attacker breaking out of it.
+HONEYPOT_KEEP = {"lateral", "port_scan", "arp_sweep", "arp_spoof", "rogue_dhcp", "honeypot", "honeypot_hit",
+                 "ip_conflict", "router_changed"}
 BONUS = 10                     # per additional independent kind of evidence
 BANDS = ((80, "critical"), (60, "high"), (35, "medium"), (0, "low"))
 BAND_RANK = {"low": 0, "medium": 1, "high": 2, "critical": 3}
@@ -96,7 +103,8 @@ class Triage:
     def collect(self, since: float, until: float) -> list[dict]:
         out = []
         for a in self.e.baseline.open_anomalies(since):
-            if a["t"] < until and a["status"] == "open":
+            ad = self.e.device(a["dev"]) or {}
+            if a["t"] < until and a["status"] == "open" and not fingerprint.honeypot_reason(ad):
                 out.append({"dev": a["dev"], "t": a["t"], "source": "anomaly", "kind": a["kind"], "text": a["text"],
                             "weight": a["score"], "ref": f"anom:{a['id']}"})
         for ev in self.e.read_local_events(since, until):
@@ -105,6 +113,8 @@ class Triage:
                 continue
             if d.get("scans_ok") and ev["kind"] in ("port_scan", "arp_sweep", "lateral"):
                 continue                   # a scanner you allowed (LocalWatch ignores these too; belt and braces)
+            if fingerprint.honeypot_reason(d) and ev["kind"] not in HONEYPOT_KEEP:
+                continue                   # e.g. the router's IPS flagging the honeypot's payload downloads
             src = "honeypot" if ev["kind"] == "honeypot" else "lan"
             out.append({"dev": d["id"], "t": ev["t"], "source": src, "kind": ev["kind"],
                         "text": ev.get("detail") or ev["kind"], "weight": LAN_WEIGHTS[ev["kind"]],
@@ -119,8 +129,8 @@ class Triage:
                         "weight": WEIGHTS["honeypot_hit"], "ref": f"pot:{h['id']}"})
         for h in self.e.read_dns_hits(since, until):
             d = self.e.device_by_ip(h["client"])
-            if not d or d.get("is_self"):
-                continue
+            if not d or d.get("is_self") or fingerprint.honeypot_reason(d):
+                continue                   # a honeypot's own internet traffic is lure, not evidence
             k = "malware_dns_blocked" if h.get("blocked") else "malware_dns"
             out.append({"dev": d["id"], "t": h["t"], "source": "dns", "kind": k,
                         "text": f"Looked up {h['domain']}, a known malware domain"
@@ -128,8 +138,8 @@ class Triage:
                         "weight": WEIGHTS[k], "ref": f"dns:{h['t']:.3f}:{h['client']}:{h['domain']}"})
         for f in self.e.read_bad_flows(since, until):
             d = self.e.device_by_ip(f["src"])
-            if not d or d.get("is_self"):
-                continue
+            if not d or d.get("is_self") or fingerprint.honeypot_reason(d):
+                continue                   # a honeypot's own internet traffic is lure, not evidence
             k = "c2" if f["c2"] else "attacker"
             what = "a known botnet command-and-control server" if f["c2"] else "an address that attacked your network"
             out.append({"dev": d["id"], "t": f["t"], "source": "traffic", "kind": k,
@@ -138,8 +148,8 @@ class Triage:
                         "ref": f"flow:{f['m']}:{f['src']}:{f['dst']}:{f['dport']}"})
         for s in self.e.read_lan_files(since, until):
             d = self.e.device_by_ip(s["ip"])
-            if not d or d.get("is_self"):
-                continue
+            if not d or d.get("is_self") or fingerprint.honeypot_reason(d):
+                continue                   # a honeypot's own internet traffic is lure, not evidence
             out.append({"dev": d["id"], "t": s["t"], "source": "file", "kind": "file",
                         "text": f"Sent {s['files']} file{'s' if s['files'] != 1 else ''} to a honeypot sensor "
                                 f"(session {s['id']})", "weight": WEIGHTS["file"], "ref": f"file:{s['id']}"})
@@ -249,6 +259,23 @@ class Triage:
                 self.db.execute("DELETE FROM tr_inc WHERE dev = ?", (dev,))
             self.db.commit()
 
+    def drop_lure(self, dev: str):
+        """The device turned out to be a honeypot: take the warnings that came from its lure traffic out of its
+        incidents, rescore what is left, and dismiss incidents that had nothing else."""
+        with self.lock:
+            ids = [i for (i,) in self.db.execute("SELECT id FROM tr_inc WHERE dev = ?", (dev,))]
+            keep = ",".join("?" * len(HONEYPOT_KEEP))
+            for i in ids:
+                self.db.execute(f"DELETE FROM tr_sig WHERE inc IN (?, ?) AND kind NOT IN ({keep})",
+                                (i, -i, *sorted(HONEYPOT_KEEP)))
+            empty = [i for i in ids if not self.db.execute("SELECT 1 FROM tr_sig WHERE inc = ?", (i,)).fetchone()]
+            for i in empty:
+                self.db.execute("UPDATE tr_inc SET status = 'dismissed', score = 0, severity = 'low' WHERE id = ?", (i,))
+            self.db.commit()
+        for i in ids:
+            if i not in empty:
+                self.rescore(i)
+
     # ---- owner actions
     def set_status(self, inc: int, status: str) -> bool:
         if status not in ("open", "resolved", "dismissed"):
@@ -350,7 +377,10 @@ def suggestions(inc: dict, d: dict) -> list[dict]:
     if "malware_dns" in kinds:
         domains = sorted({s["text"].split()[2].rstrip(",") for s in inc["signals"] if s["kind"] == "malware_dns"})[:3]
         add(f"Add {', '.join(domains)} to your Pi-hole or AdGuard blocklist; it was not blocked.")
-    if kinds & {"honeypot", "honeypot_hit", "lateral", "port_scan", "arp_sweep", "fanout"}:
+    if fingerprint.honeypot_reason(d) and kinds & HONEYPOT_KEEP:
+        add(f"{name} is one of your honeypots, and it reached other devices on your network. An attacker may have "
+            "broken out of the decoy: cut it off from your LAN (its own VLAN or a firewall rule), then rebuild it.")
+    elif kinds & {"honeypot", "honeypot_hit", "lateral", "port_scan", "arp_sweep", "fanout"}:
         add(f"Find out who or what on {name} is scanning or probing other devices. If it was you (a scan you ran), "
             "mark the device as allowed to scan in its settings; if not, take it off the network and check it.")
     if "arp_spoof" in kinds or "rogue_dhcp" in kinds:
