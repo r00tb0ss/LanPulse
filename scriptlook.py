@@ -343,7 +343,10 @@ class _Rewriter:
                 return m.group()
             self.note("quotes inside words", m.group(), joined)
             return joined
-        text = re.sub(r"(?<![\w'\"$\\=])(?:[\w./:-]+|'[\w./:-]*'|\"[\w./:-]*\"){2,}(?![\w'\"])", glued, text)
+        # One unquoted run, then quoted runs each followed by an optional unquoted run. Two unquoted runs can never sit
+        # side by side, so a long word followed by a quote cannot be split every possible way (that backtracking took
+        # minutes on a 30-character word).
+        text = re.sub(r"(?<![\w'\"$\\=])[\w./:-]*(?:(?:'[\w./:-]*'|\"[\w./:-]*\")[\w./:-]*)+(?![\w'\"])", glued, text)
 
         def backslashed(m):
             plain = m.group().replace("\\", "")
