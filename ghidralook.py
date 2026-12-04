@@ -20,6 +20,7 @@ import pathlib
 import re
 import threading
 import time
+import xml.etree.ElementTree as ET
 
 log = logging.getLogger("lanpulse.ghidra")
 
@@ -37,6 +38,133 @@ KINDS = ("elf", "pe")         # what Ghidra can load from a captured file
 
 # Caps applied to a report after it is read, whatever the script wrote.
 CAPS = {"functions": 400, "strings": 600, "decompiled": 8, "imports": 500}
+
+
+# ---- Which CPUs this Ghidra can read. Ghidra picks the processor for an ELF file from its e_machine number, using
+# the "opinion" files each processor module ships. A number no module claims (ELF machine 93, ARCompact, in a Mirai
+# "arc" build, say) gets no language: Ghidra starts, imports nothing, exits with code 0 and writes no report. The
+# check reads the opinion files of the Ghidra that is installed, so a newer Ghidra or an added extension counts.
+ELF_LOADER_MARK = "(ELF)"
+_opinion_cache: dict = {}
+
+
+def elf_machine(data: bytes) -> int | None:
+    """The e_machine number of an ELF file, or None if this isn't one."""
+    if len(data) < 20 or data[:4] != b"\x7fELF" or data[5] not in (1, 2):
+        return None
+    return int.from_bytes(data[18:20], "little" if data[5] == 1 else "big")
+
+
+def elf_machines_supported(install_dir: pathlib.Path | None = None) -> set[int] | None:
+    """Every ELF e_machine number the installed Ghidra has a processor for, or None when that can't be read
+    (then nothing is refused, and Ghidra itself decides)."""
+    root = pathlib.Path(install_dir or INSTALL_DIR) / "app" / "Ghidra"
+    try:
+        files = sorted(list(root.glob("Processors/*/data/languages/*.opinion"))
+                       + list(root.glob("Extensions/*/data/languages/*.opinion")))
+        key = tuple((str(f), f.stat().st_mtime) for f in files)
+    except OSError:
+        return None
+    if not files:
+        return None
+    hit = _opinion_cache.get(str(root))
+    if hit and hit[0] == key:
+        return hit[1]
+    found: set[int] = set()
+
+    def walk(e, loader):
+        loader = e.get("loader", loader)
+        if loader and ELF_LOADER_MARK in loader and e.get("primary"):
+            for v in e.get("primary").split(","):
+                try:
+                    found.add(int(v.strip(), 0))
+                except ValueError:
+                    pass
+        for c in e:
+            walk(c, loader)
+    for f in files:
+        try:
+            walk(ET.parse(f).getroot(), None)       # files from the Ghidra release, installed by root
+        except (OSError, ET.ParseError):
+            continue
+    result = found or None
+    _opinion_cache[str(root)] = (key, result)
+    return result
+
+
+def machine_name(machine: int) -> str:
+    try:
+        from honeyanalysis import ELF_MACHINES
+    except Exception:
+        ELF_MACHINES = {}
+    return ELF_MACHINES.get(machine, "")
+
+
+def unsupported_cpu(data: bytes, install_dir: pathlib.Path | None = None) -> str:
+    """A plain explanation when the installed Ghidra has no processor for this ELF file's CPU, else ""."""
+    machine = elf_machine(data)
+    if machine is None:
+        return ""
+    known = elf_machines_supported(install_dir)
+    if known is None or machine in known:
+        return ""
+    name = machine_name(machine)
+    cpu = f"{name}, ELF machine {machine}" if name else f"ELF machine {machine}"
+    return (f"Ghidra has no support for this CPU: {cpu}. It can't disassemble code for it, so it wasn't started. "
+            "The File report's static analysis (strings, addresses, YARA) still applies, and the AI analyst can work from it.")
+
+
+# What Ghidra's headless analyzer writes when it stops without a report, and what that means in plain words.
+_LOG_REASONS = (
+    (re.compile(r"could not successfully load|REPORT: Import failed"),
+     "Ghidra could not import the file: none of its loaders and processors accepted it."),
+    (re.compile(r"No memory blocks were defined"), "Ghidra found no code or data to load in the file."),
+    (re.compile(r"OutOfMemoryError"), "Java ran out of memory while Ghidra was working."),
+    (re.compile(r"Analysis timed out"), "Ghidra's analysis of the file ran past its 15-minute limit."),
+    (re.compile(r"REPORT SCRIPT ERROR"), "LanPulse's report script failed inside Ghidra."),
+)
+
+
+def explain_failure(log_text: str) -> str:
+    """The reason a run stopped without a report, read from its log: a known cause, else the first error line."""
+    text = str(log_text or "")
+    for pat, why in _LOG_REASONS:
+        m = pat.search(text)
+        if m:
+            line = text[text.rfind("\n", 0, m.start()) + 1:].split("\n", 1)[0]
+            return f"{why} Ghidra said: \u201c{_quote(line)}\u201d"
+    for line in text.splitlines():
+        if line.startswith(("ERROR", "SEVERE")) or "Exception" in line:
+            return f"Ghidra reported: \u201c{_quote(line)}\u201d"
+    if "Starting cache cleanup" in text or "Class search complete" in text:
+        return "Ghidra started but stopped before importing the file, and wrote no error line."
+    return ""
+
+
+def _quote(line: str) -> str:
+    """One log line, without its level and logger name, cut to its first sentence."""
+    line = re.sub(r"^(?:ERROR|WARN|INFO|SEVERE)\s+", "", line.strip())
+    line = re.sub(r"\s*\([A-Za-z]+\)$", "", line)
+    first = re.split(r"(?<=\.)\s+(?=[A-Z])", line, maxsplit=1)[0]
+    return _text(first, 240)
+
+
+GENERIC_FAIL = ("could not analyze this file", "without writing a report")
+
+
+def _with_exit_code(reason: str, generic) -> str:
+    m = re.search(r"exit code (\d+)", str(generic or ""))
+    return f"{reason} (Ghidra's exit code: {m.group(1)}.)" if m else reason
+
+
+def tidy_log(text: str, cap: int = 16000) -> str:
+    """The end of a run log, cut at a line start so the first line isn't half a line."""
+    text = str(text or "")
+    if len(text) <= cap:
+        return text
+    tail = text[-cap:]
+    nl = tail.find("\n")
+    return "[… earlier lines cut]\n" + (tail[nl + 1:] if 0 <= nl < 400 else tail)
 
 
 def ram_mb() -> int:
@@ -406,7 +534,33 @@ class Ghidra:
                 return {"status": "queued", "position": self.queue.index(sha) + 1}
         path = self.reports / (sha + ".json")
         d = self._read_json(path)
+        if d.get("status") == "failed" and not d.get("explained") and any(g in str(d.get("error")) for g in GENERIC_FAIL):
+            d = self._explain_old(sha, d)
         return d if d.get("status") in ("done", "failed") else {"status": "none"}
+
+    def _unsupported(self, sha: str) -> str:
+        try:
+            with open(self.samples_dir / sha, "rb") as f:
+                return unsupported_cpu(f.read(64))
+        except OSError:
+            return ""
+
+    def _explain_old(self, sha: str, d: dict) -> dict:
+        """A failure stored before LanPulse explained them ("…could not analyze this file (exit code 0). See the log."):
+        say why now, and keep the answer."""
+        why = self._unsupported(sha)
+        if why:
+            d = {**d, "unsupported": True, "explained": True, "error": why}
+        else:
+            reason = explain_failure(d.get("log", ""))
+            if not reason:
+                return d
+            d = {**d, "explained": True, "error": _with_exit_code(reason, d.get("error"))}
+        try:
+            self._publish(self.reports / (sha + ".json"), d)
+        except OSError:
+            pass
+        return d
 
     def listing(self) -> list[dict]:
         """Every program Ghidra has finished, failed, is running or has queued, newest first, for the Deep analysis list.
@@ -426,6 +580,8 @@ class Ghidra:
             hit = cache.get(sha)
             if not hit or hit[0] != mtime:
                 d = self._read_json(path)
+                if d.get("status") == "failed" and not d.get("explained") and any(g in str(d.get("error")) for g in GENERIC_FAIL):
+                    d = self._explain_old(sha, d)
                 rep = d.get("report") if isinstance(d.get("report"), dict) else {}
                 hit = (mtime, {"sha256": sha, "status": d.get("status") if d.get("status") in ("done", "failed") else "failed",
                                "analyzed_at": d.get("analyzed_at"), "seconds": d.get("seconds"),
@@ -434,7 +590,7 @@ class Ghidra:
                                "flagged": sum(1 for f in _list(rep.get("functions")) if isinstance(f, dict) and f.get("score")),
                                "language": _text(rep.get("language"), 20), "unpacked": _text(rep.get("unpacked"), 20),
                                "string_table": bool((rep.get("mirai_table") or {}).get("decrypted")),
-                               "error": _text(d.get("error"), 200)})
+                               "error": _text(d.get("error"), 200), "unsupported": bool(d.get("unsupported"))})
                 cache[sha] = hit
             inv = self.reports / (sha + ".investigation.json")
             out.append({**hit[1], "ai": inv.is_file()})
@@ -480,6 +636,10 @@ class Ghidra:
             return False, "Ghidra deep analysis is for programs (Linux ELF or Windows PE), not scripts or data."
         if not (self.samples_dir / sha).is_file():
             return False, "The file itself is no longer stored, so it can't be analyzed."
+        why = self._unsupported(sha)
+        if why:
+            self._save(sha, {"status": "failed", "unsupported": True, "explained": True, "error": why})
+            return True, ""
         with self.lock:
             if sha == self.current or sha in self.queue:
                 return True, ""
@@ -593,11 +753,15 @@ class Ghidra:
                 continue
             log_tail = ""
             try:
-                log_tail = (self.job / "log.txt").read_text(encoding="utf-8", errors="replace")[-4000:]
+                log_tail = tidy_log((self.job / "log.txt").read_text(encoding="utf-8", errors="replace"))
             except OSError:
                 pass
             if st["state"] == "failed":
-                return {"status": "failed", "error": _text(st.get("message"), 300), "log": log_tail}
+                msg = _text(st.get("message"), 300)
+                if any(g in msg for g in GENERIC_FAIL):
+                    reason = explain_failure(log_tail)
+                    msg = _with_exit_code(reason, msg) if reason else msg
+                return {"status": "failed", "error": _text(msg, 600), "log": log_tail, "explained": True}
             path = self.job / "report.json"
             if path.is_symlink() or path.stat().st_size > MAX_REPORT:
                 raise ValueError("the report is missing or too large")
