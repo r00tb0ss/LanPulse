@@ -206,7 +206,7 @@ def identify(data: bytes) -> dict:
 # ------------------------------------------------------------------ indicators inside text
 RE_URL = re.compile(r"(?:https?|ftp|tftp|stratum\+tcp|stratum\+ssl)://[^\s'\"<>\\|;()`{}]{4,200}", re.I)
 RE_IP = re.compile(r"(?<![\d.])(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)(?![\d.])")
-RE_DOMAIN = re.compile(r"\b(?:[a-z0-9][a-z0-9-]{0,40}\.)+(?:com|net|org|ru|cn|xyz|top|info|io|biz|cc|tk|pw|su|me|co|in|de|eu|uk|nl|fr|br|ir|kr|jp|online|site|club|icu|shop|live|today|pro|ws|to)\b", re.I)
+RE_DOMAIN = re.compile(r"\b(?:[a-z0-9][a-z0-9-]{0,40}\.){1,8}(?:com|net|org|ru|cn|xyz|top|info|io|biz|cc|tk|pw|su|me|co|in|de|eu|uk|nl|fr|br|ir|kr|jp|online|site|club|icu|shop|live|today|pro|ws|to)\b", re.I)
 RE_EMAIL = re.compile(r"\b[a-z0-9._%+-]{2,40}@[a-z0-9.-]{3,60}\.[a-z]{2,10}\b", re.I)
 RE_XMR = re.compile(r"\b4[0-9AB][1-9A-HJ-NP-Za-km-z]{93}\b")
 RE_BTC = re.compile(r"\b(?:bc1[a-z0-9]{25,60}|[13][a-km-zA-HJ-NP-Z1-9]{25,34})\b")
@@ -262,7 +262,7 @@ def find_iocs(text: str, limit: int = 40) -> dict:
         "wallets": uniq([("Monero " + m.group()) for m in RE_XMR.finditer(text)] +
                         [("Bitcoin " + m.group()) for m in RE_BTC.finditer(text)]),
         "ssh_keys": uniq(m.group() for m in RE_SSHKEY.finditer(text)),
-        "irc_servers": uniq(m.group().lower() for m in re.finditer(r"\b(?:[a-z0-9-]+\.)+undernet\.org\b", text, re.I)),
+        "irc_servers": uniq(m.group().lower() for m in re.finditer(r"\b(?:[a-z0-9-]{1,63}\.){1,8}undernet\.org\b", text, re.I)),
         "irc_channels": uniq(m.group(1) for m in re.finditer(r"\bJOIN\s+(#[A-Za-z0-9_.-]+)", text, re.I)),
         "ports": uniq(int(m.group(1) or m.group(2)) for m in re.finditer(
             r"/dev/tcp/[^/\s]+/(\d{1,5})|\b(?:zmap|ssh|scp)\s+-p\s*(\d{1,5})", text, re.I)),
@@ -517,6 +517,8 @@ def analyze_script(data: bytes) -> dict:
         return found
 
     behaviors = []
+    # Gaps between two words of a pattern are bounded ({0,500}): an unbounded gap made a long line that repeats the
+    # first word ("echo echo echo ...") take time that grows with the square of its length.
 
     def add(code: str, label: str, attack: str, confidence: str, pattern: str):
         matches = evidence(pattern)
@@ -528,7 +530,7 @@ def analyze_script(data: bytes) -> dict:
             re.search(r"\bJOIN\s+#[\w.-]+", text, re.I) and re.search(r"\bPRIVMSG\b", text, re.I)):
         add("irc-c2", "Uses IRC for command-and-control", "T1071.001", "high",
             r"undernet\.org|JOIN\s+#[\w.-]+|PRIVMSG|PING|PONG")
-    if (re.search(r"\bzmap\b[^;\n]*-p\s*22", text, re.I) and re.search(r"\bsshpass\b", text, re.I)
+    if (re.search(r"\bzmap\b[^;\n]{0,500}-p\s*22", text, re.I) and re.search(r"\bsshpass\b", text, re.I)
             and re.search(r"\bscp\b", text, re.I)):
         add("ssh-worm", "Scans for SSH hosts and attempts to copy itself", "T1046 / T1110.001", "high",
             r"zmap\b|sshpass\b|scp\b|ssh\s+")
@@ -543,11 +545,11 @@ def analyze_script(data: bytes) -> dict:
             and re.search(r"\bbash\s+-c\b", text, re.I)):
         add("irc-command-exec", "Executes decoded shell commands received over IRC", "T1059.004", "high",
             r"PRIVMSG|base64\s+-d|bash\s+-c")
-    cleanup = re.search(r"\bkillall\b[^;\n]*(?:minerd|cpuminer|xmrig|kaiten)|\brm\s+-rf\b[^;\n]*(?:cpuminer|minerd|kaiten)", text, re.I)
+    cleanup = re.search(r"\bkillall\b[^;\n]{0,500}(?:minerd|cpuminer|xmrig|kaiten)|\brm\s+-rf\b[^;\n]{0,500}(?:cpuminer|minerd|kaiten)", text, re.I)
     active_miner = re.search(r"^\s*(?:sudo\s+)?(?:nohup\s+)?(?:\./)?(?:xmrig|minerd|cpuminer(?:-multi)?)\b|stratum\+(?:tcp|ssl)://", text, re.I | re.M)
     if cleanup and not active_miner:
         add("competitor-cleanup", "Kills or removes competing miners and bot processes", "T1489", "high",
-            r"killall\b[^;\n]*(?:minerd|cpuminer|xmrig|kaiten)|rm\s+-rf\b[^;\n]*(?:cpuminer|minerd|kaiten)")
+            r"killall\b[^;\n]{0,500}(?:minerd|cpuminer|xmrig|kaiten)|rm\s+-rf\b[^;\n]{0,500}(?:cpuminer|minerd|kaiten)")
     if active_miner:
         add("miner-execution", "Contains a cryptocurrency-mining launch or pool reference", "T1496", "medium",
             r"^\s*(?:sudo\s+)?(?:nohup\s+)?(?:\./)?(?:xmrig|minerd|cpuminer(?:-multi)?)\b|stratum\+(?:tcp|ssl)://")
@@ -563,11 +565,11 @@ def analyze_script(data: bytes) -> dict:
     add("network-scan", "Scans hosts or network ports", "T1046", "medium",
         r"\b(?:nmap|masscan|zmap)\b|/dev/tcp/[^/\s]+/\d+")
     add("credential-access", "Reads local password or SSH private-key material", "T1003.008 / T1552.004", "high",
-        r"(?:cat|grep|awk|sed)\s+[^;\n]*(?:/etc/shadow|/root/\.ssh/id_|/home/[^/\s]+/\.ssh/id_)")
+        r"(?:cat|grep|awk|sed)\s+[^;\n]{0,500}(?:/etc/shadow|/root/\.ssh/id_|/home/[^/\s]+/\.ssh/id_)")
     add("firewall-tampering", "Attempts to disable or flush firewall protections", "T1562.004", "high",
         r"ufw\s+disable|iptables\s+-F|nft\s+flush|setenforce\s+0")
     add("dns-tampering", "Modifies the system DNS resolver configuration", "T1565.001", "medium",
-        r"(?:>|>>|tee\s+|sed\s+-i[^;\n]*\s)/etc/resolv\.conf|(?:echo|printf)\b[^;\n]*>\s*/etc/resolv\.conf")
+        r"(?:>|>>|tee\s+|sed\s+-i[^;\n]{0,500}\s)/etc/resolv\.conf|(?:echo|printf)\b[^;\n]{0,500}>\s*/etc/resolv\.conf")
     return {"behaviors": behaviors, "behavior_score": min(100, sum(
         {"high": 25, "medium": 15, "low": 5}.get(x["confidence"], 0) for x in behaviors)),
             "iocs": find_iocs(text)}
