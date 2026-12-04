@@ -86,7 +86,7 @@ class SampleReport(unittest.TestCase):
     def test_everything_is_in_the_report_and_indicators_are_defanged(self):
         doc = reports.build_sample({**self.sample, "kind": "elf"}, GHIDRA, INVESTIGATION)
         out = reports.render_html(doc, {})
-        for text in ("Why this score", "Indicators (defanged)", "Ghidra deep analysis", "Functions worth a look", "FUN_00008218",
+        for text in ("Why this score", "Indicators of compromise (defanged)", "Ghidra deep analysis", "Functions worth a look", "FUN_00008218",
                      "Decrypted string table", "XOR 0xdeadbeef", "Kernel calls", "Text the code uses", "AI analyst", "What the AI looked at",
                      "Open the C2 routine", "Appendix: decompiled code", "<h3>What it does</h3>", "<pre>", "port 9982?"):
             self.assertIn(text, out)
@@ -126,7 +126,7 @@ class SampleReport(unittest.TestCase):
         doc = reports.build_malware(self.nm.honeyan.samples(10), [self.sample], None, 168, {self.sha: (GHIDRA, INVESTIGATION)})
         out = reports.render_html(doc, {})
         self.assertIn("Ghidra: ARM:LE:32:v7, 412 functions, 2 flagged", out)
-        self.assertIn("AI analyst: A Mirai-style bot", out)
+        self.assertIn("AI analyst (AI-generated): A Mirai-style bot", out)
 
 
 class Frontend(unittest.TestCase):
@@ -158,3 +158,76 @@ class Frontend(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+CHECKED = {
+    "claims": [{"confidence": "confirmed", "kind": "c2", "text": "Connects to 5.175.221.19 on port 9982.", "evidence": ["0x00008218", "0x0001c204"], "notes": []},
+               {"confidence": "speculative", "kind": "persistence", "text": "Uses /dev/watchdog for persistence.", "evidence": ["0x0001c204"],
+                "notes": ["Persistence needs a cited startup location."]}],
+    "dropped": [{"text": "Steals wallets.", "notes": ["Dropped: it cites no evidence LanPulse has."]}],
+    "not_enough_evidence": ["Whether it reached its operators."],
+    "defensive_actions": ["Block outbound connections on ports 80, 443 and 9982", "Watch for processes reading /proc/net/tcp"],
+    "model_check": "done",
+}
+
+
+class AiReport(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.nm = fake_nm(self.tmp.name)
+        ok, self.sha = self.nm.honeyan.add_sample(b"\x7fELF" + b"\0" * 60 + b"/proc/net/tcp\0", {"ip": "203.0.113.9"}, quiet=True)
+        self.sample = {**self.nm.honeyan.sample(self.sha, scan_yara=False), "kind": "elf", "families": ["Mirai-style IoT botnet"],
+                       "iocs": {"ports": [23]}, "names": ["/tmp/x86"]}
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def out(self, inv):
+        return reports.render_html(reports.build_sample(self.sample, GHIDRA, inv), {})
+
+    def test_guidance_comes_first_and_ai_parts_are_marked(self):
+        out = self.out({**INVESTIGATION, "checked": CHECKED})
+        self.assertLess(out.index("What to do"), out.index("Indicators of compromise"))
+        self.assertLess(out.index("Indicators of compromise"), out.index("id='ai'"))
+        self.assertIn("id='guidance'", out)
+        self.assertIn("From LanPulse&#x27;s own evidence", out)
+        self.assertIn("does not mean a real device", out)
+        self.assertIn("Close Telnet", out)                       # Mirai hint gives the reboot and password advice
+        self.assertIn("/tmp/x86", out)
+        self.assertGreaterEqual(out.count("class='callout ai'"), 2)
+        self.assertIn("Static analysis shows what a program can do, not what it did.", out)
+        self.assertIn("and a second model pass", out)
+
+    def test_ai_suggestions_are_checked_against_the_evidence(self):
+        out = self.out({**INVESTIGATION, "checked": CHECKED})
+        self.assertIn("Port 9982 is in the evidence", out)        # the decrypted table has it as a port
+        self.assertIn("Ports 80, 443 do not appear in the evidence", out)
+        self.assertIn("also blocks normal web traffic", out)
+        self.assertIn("/proc/net/tcp is in the evidence", out)    # the file's own readable text has it
+        self.assertIn("decrypted string table entry 1", out)
+
+    def test_checked_findings_become_a_table_with_the_checks(self):
+        out = self.out({**INVESTIGATION, "checked": CHECKED})
+        for text in ("<th>Confidence</th>", "<th>LanPulse check</th>", "Speculative", "Persistence needs a cited startup location.",
+                     "checked 3 claims: 1 confirmed, 0 likely, 1 speculative, 1 dropped",
+                     "Not enough evidence", "Whether it reached its operators.", "Dropped by the evidence check",
+                     "What it saw (start)", "412 functions", "0x00008218 (FUN_00008218)"):
+            self.assertIn(text, out)
+        self.assertNotIn("5.175.221.19", out)
+
+    def test_old_investigation_without_checks_keeps_its_answer(self):
+        out = self.out(INVESTIGATION)
+        self.assertIn("<h3>What it does</h3>", out)
+        self.assertIn("could not be checked separately", out)
+        self.assertIn("class='callout ai'", out)
+
+    @unittest.skipUnless(reports.pdf_available(), "reportlab is optional")
+    def test_pdf_has_the_callouts(self):
+        data = reports.render_pdf(reports.build_sample(self.sample, GHIDRA, {**INVESTIGATION, "checked": CHECKED}), {"generated": "now", "version": "1", "network": "n"})
+        self.assertTrue(data.startswith(b"%PDF"))
+
+    def test_finished_investigation_links_to_the_report(self):
+        js = (ROOT / "static" / "malwareview.js").read_text()
+        self.assertIn("function potInvestigateReportLinks", js)
+        self.assertIn("potInvestigateReportLinks(sha)", js)
+        self.assertIn("#guidance", js)

@@ -89,8 +89,89 @@ def _ghidra_summary(g: dict) -> list[tuple]:
             ("Unpacked", {"upx": "Unpacked from UPX before analysis", "upx-failed": "UPX-packed; could not unpack, so most code is hidden"}.get(rep.get("unpacked") or "", ""))]
 
 
-def build_sample(a: dict, g: dict | None, inv: dict | None, sessions_note: str = "") -> Doc:
-    """One captured file, everything LanPulse knows about it: static triage, indicators, Ghidra and the AI analyst."""
+_LEVEL_LABEL = {"confirmed": "Confirmed", "likely": "Likely", "speculative": "Speculative"}
+
+
+def _ai_findings(doc: Doc, checked: dict, pack: dict):
+    """The AI's checked findings as tables: claim, confidence, cited evidence and what LanPulse's check said."""
+    items = (pack or {}).get("items") or {}
+    claims = sorted(checked.get("claims") or [], key=lambda c: -("speculative", "likely", "confirmed").index(c.get("confidence", "speculative"))
+                    if c.get("confidence") in ("speculative", "likely", "confirmed") else 0)
+    counts = {lvl: sum(1 for c in claims if c.get("confidence") == lvl) for lvl in _LEVEL_LABEL}
+    dropped = checked.get("dropped") or []
+
+    def cite(ref):
+        i = items.get(ref) or {}
+        extra = i.get("name") if i.get("type") == "function" else i.get("value") or i.get("rule") or ""
+        return inert(f"{ref} ({clip(extra, 50)})" if extra and extra != ref else ref, 120)
+    doc.p(f"LanPulse checked {len(claims) + len(dropped)} claims: {counts['confirmed']} confirmed, {counts['likely']} likely, "
+          f"{counts['speculative']} speculative, {len(dropped)} dropped.")
+    doc.h3("Findings")
+    doc.table(["Confidence", "Finding", "Evidence cited", "LanPulse check"],
+              [[f"{_LEVEL_LABEL.get(c.get('confidence'), c.get('confidence'))} · {str(c.get('kind') or '').replace('_', ' ')}",
+                inert(c.get("text"), 600), ", ".join(cite(e) for e in (c.get("evidence") or [])[:6]),
+                " ".join(c.get("notes") or []) or "Supported as stated."] for c in claims],
+              [2.2, 4, 3, 4], empty="No finding survived the evidence check.")
+    doc.note("Confirmed = read directly in the cited evidence; likely = a reasonable reading of it; speculative = not shown "
+             "by the evidence.")
+    if checked.get("not_enough_evidence"):
+        doc.h3("Not enough evidence")
+        doc.bullets([inert(q, 400) for q in checked["not_enough_evidence"]])
+    if dropped:
+        doc.h3("Dropped by the evidence check")
+        doc.bullets([inert(f"{c.get('text')} ({' '.join((c.get('notes') or [])[-1:]) or 'Dropped.'})", 500) for c in dropped])
+    if checked.get("defensive_actions"):
+        doc.note("The AI's defensive suggestions, with LanPulse's checks, are under What to do near the top of this report.")
+
+
+def clip(v, n: int) -> str:
+    v = str(v or "")
+    return v if len(v) <= n else v[:n - 1] + "…"
+
+
+def _sample_guidance(a: dict, g: dict | None, ind_rows: list) -> list[str]:
+    """Plain next steps worked out from the evidence alone (no AI), so the report is useful without an AI provider."""
+    iocs = a.get("iocs") or {}
+    out = ["The honeypot is a decoy built to attract files like this one. Catching it does not mean a real device on "
+           "your network is infected."]
+    inside = [r for r in ind_rows if r[2].startswith(("inside the file", "found by Ghidra"))]
+    if inside:
+        out.append(f"Block the {len(inside)} address{'es' if len(inside) != 1 else ''} and domain{'s' if len(inside) != 1 else ''} "
+                   "found inside the file at your router or DNS filter, and search your firewall and DNS logs for any device "
+                   "that already contacted them.")
+    src = [r[1] for r in ind_rows if r[0] == "Source IP"]
+    if src:
+        out.append("Block the address" + ("es" if len(src) > 1 else "") + " that delivered it (" + ", ".join(src[:5])
+                   + (", …" if len(src) > 5 else "") + "). They were trying weak logins on exposed services.")
+    dl = [r[1] for r in ind_rows if r[0] == "Download URL"]
+    if dl:
+        out.append("Block the download host" + ("s" if len(dl) > 1 else "") + " (" + ", ".join(dl[:3])
+                   + "). A real device that fetched from there should be treated as compromised.")
+    creds = [c for c in iocs.get("credentials") or [] if isinstance(c, dict)]
+    if creds:
+        out.append(f"Change the password on any device that still uses one of the {len(creds)} logins embedded in the file "
+                   "(the file uses them to break into other devices).")
+    fam = " ".join(a.get("families") or []).lower()
+    if a.get("kind") == "elf" and ("mirai" in fam or "iot" in fam or "botnet" in fam):
+        out.append("Mirai-style IoT bots usually live only in memory, so a reboot removes them, but the device is reinfected "
+                   "within minutes if Telnet or SSH stays reachable with a default password. Close Telnet (ports 23 and 2323) "
+                   "to the internet, change the password, then reboot.")
+    names = [n for n in a.get("names") or [] if n]
+    out.append("To check a real device, search it for this SHA-256" + (" and for the names it was saved as ("
+               + ", ".join(inert(n, 80) for n in names[:4]) + ")" if names else "") + ".")
+    if iocs.get("ports"):
+        out.append("Ports referenced inside the file: " + ", ".join(str(p) for p in iocs["ports"][:12])
+                   + ". Unexpected connections on these from a real device are worth a look.")
+    if not g and a.get("kind") in ("elf", "pe"):
+        out.append("Ghidra has not analysed this file, so these steps rest on the static scan alone.")
+    return out
+
+
+def build_sample(a: dict, g: dict | None, inv: dict | None, sessions_note: str = "", pack: dict | None = None) -> Doc:
+    """One captured file, everything LanPulse knows about it: what to do about it, static triage, indicators, Ghidra and
+    the AI analyst. pack is the claim checker's evidence pack (built here from the record and Ghidra report if not given),
+    used to check the AI's defensive suggestions against the evidence."""
+    import claimcheck
     sha = a.get("sha256", "")
     name = (a.get("names") or [""])[0].rstrip("/").rsplit("/", 1)[-1] if a.get("names") else ""
     g = g if isinstance(g, dict) and g.get("status") == "done" else None
@@ -129,7 +210,7 @@ def build_sample(a: dict, g: dict | None, inv: dict | None, sessions_note: str =
     if inv and inv.get("answer"):
         first = next((ln.strip(" #*") for ln in str(inv["answer"]).splitlines() if ln.strip() and not ln.lstrip().startswith(("#", "|"))), "")
         if first:
-            doc.p("AI analyst: " + inert(re.sub(r"\*\*([^*]+)\*\*|`([^`]+)`", lambda m: m.group(1) or m.group(2), first), 600))
+            doc.p("AI analyst (AI-generated, see below): " + inert(re.sub(r"\*\*([^*]+)\*\*|`([^`]+)`", lambda m: m.group(1) or m.group(2), first), 600))
     doc.kv([("Name", name), ("SHA-256", sha), ("Type", a.get("type")), ("Size", f"{(a.get('size') or 0):,} bytes"),
             ("Entropy", f"{a.get('entropy')} of 8" if a.get("entropy") is not None else ""),
             ("First / last seen", f"{when(a.get('first_seen'))} / {when(a.get('last_seen'))}"), ("Times captured", a.get("seen")),
@@ -142,6 +223,23 @@ def build_sample(a: dict, g: dict | None, inv: dict | None, sessions_note: str =
                   [3, 1, 1.4, 2, 6])
     for n in (a.get("notes") or [])[:10]:
         doc.note(n)
+
+    if pack is None:
+        pack = claimcheck.build_pack(a, rep, None)
+    checked = (inv or {}).get("checked") if isinstance((inv or {}).get("checked"), dict) else None
+    doc.h("What to do", anchor="guidance")
+    doc.h3("From LanPulse's own evidence")
+    doc.bullets(_sample_guidance(a, g, ind_rows))
+    actions = claimcheck.check_actions((checked or {}).get("defensive_actions") or [], pack, iocs.get("ports") or [])
+    if actions:
+        doc.h3("Suggested by the AI analyst (checked against the evidence)")
+        doc.callout("AI-generated.", "These suggestions were written by the AI analyst. LanPulse checked the ports, paths "
+                    "and hosts in them against the evidence; anything marked as not in the evidence is the AI's own idea.")
+        doc.table(["Suggestion", "LanPulse check"], [[inert(x["text"], 600), " ".join(x["notes"]) or "Nothing specific to check."]
+                                                      for x in actions], [6, 5])
+    elif inv and inv.get("answer"):
+        doc.note("The AI analyst's defensive suggestions are in its answer below; this investigation predates structured "
+                 "suggestions, so they could not be checked separately.")
 
     beh = (a.get("script_analysis") or {}).get("behaviors") or []
     deob = a.get("deobfuscation") or {}
@@ -165,8 +263,9 @@ def build_sample(a: dict, g: dict | None, inv: dict | None, sessions_note: str =
             doc.table(["File in archive", "Type", "Size", "Score"], [[inert(m.get("path")), m.get("type"), f"{(m.get('size') or 0):,}", m.get("score", "")]
                       for m in arch["members"]], [6, 4, 1.5, 1])
 
-    doc.h("Indicators (defanged)")
+    doc.h("Indicators of compromise (defanged)", anchor="iocs")
     doc.table(["Kind", "Value", "Where it was found"], ind_rows, [1.5, 6, 3], empty="No network indicators were found in or around this file.")
+    doc.kv([("SHA-256", sha), ("SHA-1", a.get("sha1")), ("MD5", a.get("md5"))])
     extra = [("Ports referenced", ", ".join(str(p) for p in iocs.get("ports") or [])),
              ("Program names for each processor", ", ".join(inert(x) for x in iocs.get("payload_names") or [])),
              ("Embedded logins", ", ".join(f"{c.get('username') or '?'}:{c.get('password')} ({c.get('service')})" for c in iocs.get("credentials") or [] if isinstance(c, dict))),
@@ -226,20 +325,31 @@ def build_sample(a: dict, g: dict | None, inv: dict | None, sessions_note: str =
             doc.h3(f"Imported functions ({len(rep['imports'])})")
             doc.p(", ".join(rep["imports"]))
 
-    doc.h("AI analyst")
+    doc.h("AI analyst", anchor="ai")
     if not inv:
         doc.p("No step-by-step investigation has been run for this file. A one-time \"Analyze with AI\" answer is not stored, so it is not in this report.")
     else:
+        doc.callout("AI-generated.", f"Everything in this section was written by {'a local' if inv.get('local') else 'a cloud'} AI model "
+                    f"({inv.get('model') or 'unknown model'}) from LanPulse's static evidence, then checked by LanPulse's fixed rules"
+                    + (" and a second model pass" if (checked or {}).get("model_check") == "done" else "")
+                    + ". It can be wrong. Static analysis shows what a program can do, not what it did.")
         doc.note(f"{'Local AI' if inv.get('local') else 'Cloud/provider AI'} · {inv.get('provider') or ''} · {inv.get('model') or ''} · "
-                 f"{len(inv.get('steps') or [])} read-only steps · {inv.get('state')}" + (f" · question: {inv['question']}" if inv.get("question") else ""))
+                 f"{len(inv.get('steps') or [])} read-only steps · {inv.get('state')}"
+                 + (f" · finished {when(inv['finished'])}" if inv.get("finished") else "")
+                 + (f" · question: {inv['question']}" if inv.get("question") else ""))
         if inv.get("error"):
             doc.p("The investigation stopped with an error: " + clean(inv["error"], 400))
-        md_blocks(doc, inv.get("answer") or "")
+        if checked and (checked.get("claims") or checked.get("dropped")):
+            _ai_findings(doc, checked, pack)
+        else:
+            md_blocks(doc, inv.get("answer") or "")
         if inv.get("steps"):
             doc.h3("What the AI looked at")
-            doc.table(["#", "Step", "Tool call"], [[st.get("n"), inert(st.get("thought") or "", 300),
-                      f"{st.get('tool')}({', '.join(f'{k}={v}' for k, v in (st.get('args') or {}).items())})" + ("" if st.get("ok", True) else " · error")]
-                      for st in inv["steps"]], [0.5, 5, 5])
+            doc.note("Each step is a read-only look at Ghidra's results. Nothing was run.")
+            doc.table(["#", "Why", "Tool call", "What it saw (start)"], [[st.get("n"), inert(st.get("thought") or "", 300),
+                      f"{st.get('tool')}({', '.join(f'{k}={v}' for k, v in (st.get('args') or {}).items())})" + ("" if st.get("ok", True) else " · error"),
+                      inert(str(st.get("result") or "")[:240], 240)]
+                      for st in inv["steps"]], [0.4, 3.6, 3.4, 4])
 
     if rep.get("decompiled"):
         doc.h("Appendix: decompiled code")
@@ -265,7 +375,10 @@ def gather_sample(nm, sha: str) -> Doc:
     ghidra = getattr(nm, "ghidra", None)
     g = _safe(ghidra.result, sha) if ghidra else None
     inv = _safe(analyst.investigation, sha, nm)
-    return build_sample(a, g, inv)
+    import claimcheck
+    index = _safe(ghidra.index, sha) if ghidra is not None and hasattr(ghidra, "index") else None
+    pack = _safe(claimcheck.build_pack, a, ((g or {}).get("report") or {}) if (g or {}).get("status") == "done" else {}, index)
+    return build_sample(a, g, inv, pack=pack)
 
 
 # kind -> (menu title, which tab it belongs to, uses a time range)
@@ -339,8 +452,13 @@ class Doc:
         self.kpis.append({"label": clean(label, 60), "value": clean(value, 40), "tone": tone})
         return self
 
-    def h(self, text):
-        self.blocks.append({"t": "h", "text": clean(text, 160)})
+    def h(self, text, anchor: str = ""):
+        self.blocks.append({"t": "h", "text": clean(text, 160), "id": re.sub(r"[^a-z0-9-]", "", str(anchor or "").lower())})
+        return self
+
+    def callout(self, title, text, tone: str = "ai"):
+        """A boxed notice, e.g. marking a section as AI-generated, so it survives printing and skimming."""
+        self.blocks.append({"t": "callout", "title": clean(title, 120), "text": clean(text, 1200), "tone": tone})
         return self
 
     def p(self, text):
@@ -393,7 +511,9 @@ def render_html(doc: Doc, meta: dict) -> str:
     for b in doc.blocks:
         t = b["t"]
         if t == "h":
-            out.append(f"<h2>{e(b['text'])}</h2>")
+            out.append(f"<h2 id='{e(b['id'])}'>{e(b['text'])}</h2>" if b.get("id") else f"<h2>{e(b['text'])}</h2>")
+        elif t == "callout":
+            out.append(f"<div class='callout {e(b['tone'])}'><b>{e(b['title'])}</b> {e(b['text'])}</div>")
         elif t == "p":
             out.append(f"<p>{e(b['text'])}</p>")
         elif t == "note":
@@ -450,8 +570,11 @@ dl{display:grid;grid-template-columns:max-content 1fr;gap:3px 14px;margin:8px 0;
 .kpi.bad b{color:#b91c1c}.kpi.warn b{color:#c2410c}.kpi.good b{color:#15803d}
 table{border-collapse:collapse;width:100%;table-layout:fixed;margin:8px 0;font-size:11px}
 th,td{border:1px solid #cbd5e1;padding:4px 6px;text-align:left;vertical-align:top;overflow-wrap:anywhere}
-th{background:#f1f5f9}thead{display:table-header-group}tr{break-inside:avoid}tbody tr:nth-child(even) td{background:#fafcff}
+th{background:#f1f5f9;overflow-wrap:normal}thead{display:table-header-group}tr{break-inside:avoid}tbody tr:nth-child(even) td{background:#fafcff}
+.callout{border:1px solid #c4b5fd;border-left:4px solid #7c3aed;background:#f5f3ff;border-radius:6px;padding:8px 10px;margin:8px 0;font-size:12px;break-inside:avoid}
+.callout b{color:#5b21b6}.callout.info{border-color:#bae6fd;border-left-color:#0284c7;background:#f0f9ff}.callout.info b{color:#075985}
 footer{margin-top:32px;border-top:1px solid #e2e8f0;padding-top:10px;color:#64748b;font-size:10.5px}
+@media (max-width:600px){body{padding:14px}table{font-size:10.5px}th,td{padding:3px 4px}}
 @media print{body{padding:0;max-width:none}.noprint{display:none}}
 """
 
@@ -510,6 +633,13 @@ def render_pdf(doc: Doc, meta: dict) -> bytes:
             story.append(Paragraph(_pdf_text(b["text"]), body))
         elif k == "note":
             story.append(Paragraph(_pdf_text(b["text"]), small))
+        elif k == "callout":
+            ai = b["tone"] == "ai"
+            t = Table([[Paragraph(f"<b>{_pdf_text(b['title'])}</b> {_pdf_text(b['text'])}", body)]], colWidths=[width])
+            t.setStyle(TableStyle([("BACKGROUND", (0, 0), (-1, -1), colors.HexColor("#f5f3ff" if ai else "#f0f9ff")),
+                                   ("BOX", (0, 0), (-1, -1), 0.6, colors.HexColor("#7c3aed" if ai else "#0284c7")),
+                                   ("TOPPADDING", (0, 0), (-1, -1), 5), ("BOTTOMPADDING", (0, 0), (-1, -1), 5)]))
+            story += [Spacer(1, 3), t, Spacer(1, 3)]
         elif k == "h3":
             story.append(Paragraph("<b>" + _pdf_text(b["text"]) + "</b>", ParagraphStyle("h3", parent=body, spaceBefore=6, spaceAfter=2)))
         elif k == "code":
@@ -914,7 +1044,7 @@ def build_malware(samples: dict, details: list[dict], yara: dict | None, hours: 
         if isinstance(inv, dict) and inv.get("answer"):
             first = next((ln.strip(" #*") for ln in str(inv["answer"]).splitlines() if ln.strip() and not ln.lstrip().startswith(("#", "|", "-", "*"))), "")
             if first:
-                doc.p("AI analyst: " + inert(re.sub(r"\*\*([^*]+)\*\*|`([^`]+)`", lambda m: m.group(1) or m.group(2), first), 500))
+                doc.p("AI analyst (AI-generated): " + inert(re.sub(r"\*\*([^*]+)\*\*|`([^`]+)`", lambda m: m.group(1) or m.group(2), first), 500))
     if samples.get("total", 0) > len(details):
         doc.note(f"Full detail is shown for the {len(details)} highest-scoring samples. The rest are in the table above and in LanPulse.")
     return doc
