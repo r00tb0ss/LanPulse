@@ -2521,10 +2521,11 @@ def build_app(nm: LanPulse) -> FastAPI:
     @app.post("/api/services")
     async def services_save(request: Request):
         body = await request.json()
+        previous_ids = {c["id"] for c in nm.settings.get("services", {}).get("checks", [])}
         nm.settings = alerts.apply_update(nm.settings, {"services": {"checks": body.get("checks", [])}})
         nm.save_settings()
         keep = {c["id"] for c in nm.settings["services"]["checks"]}
-        removed = set(nm.services.state) - keep
+        removed = (previous_ids | set(nm.services.state)) - keep
         with nm.services.lock:
             for cid in removed:
                 nm.services.state.pop(cid, None)
