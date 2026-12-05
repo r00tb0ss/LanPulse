@@ -1166,6 +1166,18 @@ html[data-pretheme="sand"]{background:#f4efe6}
 
 .upd-latest{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin:12px 0}
 .upd-latest .upd-note{flex:1 1 100%}
+.upd-banner{margin:4px 0 2px}.upd-banner span{display:block;font-size:12.5px}
+.upd-banner .upd-sub{margin-top:4px}.upd-banner code{display:inline;margin:0;padding:1px 5px}
+.upd-note.info{border-color:#1e3a5f;background:#0a1526}.upd-note.info>i{color:#7dd3fc}
+.upd-notes{color:var(--accent2);text-decoration:underline;font-size:13px}
+.upd-auto{display:grid;gap:6px;margin:6px 0 16px;max-width:520px}
+.upd-auto label{font-size:13px;color:var(--text)}
+.upd-auto select{padding:8px 10px;border-radius:8px;border:1px solid var(--border2);background:var(--bg);color:var(--text);font:inherit}
+.upd-auto .hint{margin:0}
+.upd-auto-note{display:flex;gap:8px;align-items:baseline;font-size:12.5px;color:var(--muted)}
+.upd-auto-note i{color:var(--accent2)}
+.upd-ver{flex:1 1 100%;display:flex;gap:6px;align-items:baseline;font-size:12px;color:var(--muted)}
+.upd-ver.ok i{color:#86efac}.upd-ver.warn{color:#fcd34d}
 
 .fixdev{border:1px solid var(--border);border-radius:12px;background:var(--panel);margin-bottom:10px;overflow:hidden}
 .fixdev.open{border-color:var(--border2)}
@@ -2157,6 +2169,10 @@ body[data-theme="light"] .upd-note.bad,body[data-theme="sand"] .upd-note.bad{bor
 body[data-theme="light"] .upd-note.bad>i,body[data-theme="sand"] .upd-note.bad>i{color:#b91c1c}
 body[data-theme="light"] .upd-note.ok,body[data-theme="sand"] .upd-note.ok{border-color:#86efac;background:#dcfce7}
 body[data-theme="light"] .upd-note.ok>i,body[data-theme="sand"] .upd-note.ok>i{color:#15803d}
+body[data-theme="light"] .upd-note.info,body[data-theme="sand"] .upd-note.info{border-color:#7dd3fc;background:#e0f2fe}
+body[data-theme="light"] .upd-note.info>i,body[data-theme="sand"] .upd-note.info>i{color:#0369a1}
+body[data-theme="light"] .upd-ver.ok i,body[data-theme="sand"] .upd-ver.ok i{color:#15803d}
+body[data-theme="light"] .upd-ver.warn,body[data-theme="sand"] .upd-ver.warn{color:#92400e}
 body[data-theme="light"] .upd-kind.newer,body[data-theme="sand"] .upd-kind.newer{color:#15803d;border-color:#86efac}
 body[data-theme="light"] .upd-kind.older,body[data-theme="sand"] .upd-kind.older{color:#92400e;border-color:#fcd34d}
 body[data-theme="light"] #vSvc.on i,body[data-theme="sand"] #vSvc.on i{color:#15803d}

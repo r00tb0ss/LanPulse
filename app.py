@@ -142,6 +142,7 @@ def origin_allowed(origin: str | None, host_header: str, extra=()) -> bool:
 
 
 UPDATE_MAX_BYTES = 40 * 1024 * 1024
+UPDATER_UNIT = "/etc/systemd/system/lanpulse-update.path"   # written by install.sh; its presence means the root updater is installed
 
 
 def check_update_zip(path) -> dict:
@@ -1315,6 +1316,8 @@ def build_app(nm: LanPulse) -> FastAPI:
         tasks.append(asyncio.create_task(topology_loop()))
         tasks.append(asyncio.create_task(nm.openvas.run()))
         tasks.append(asyncio.create_task(nm.smart.run()))
+        if not nm.args.demo:
+            tasks.append(asyncio.create_task(update_auto_loop()))
         # Precompute the per-session evidence behind Campaigns and C2 so the Honeypot tab opens quickly
         threading.Thread(target=nm.honeyan.warm_intel, daemon=True, name="honeypot-evidence").start()
         if nm.args.demo:
@@ -2025,8 +2028,9 @@ def build_app(nm: LanPulse) -> FastAPI:
         return _download(await asyncio.to_thread(build), "text/plain", "lanpulse-iocs.txt")
 
     # ---- updates (Settings > Update). The sandboxed web app only stages the file; a root-only helper installs it.
+    import updater
     upd_dir = Path(nm.data_dir) / "update"
-    updater_unit = Path("/etc/systemd/system/lanpulse-update.path")
+    updater_unit = Path(UPDATER_UNIT)
 
     staged_cache: dict = {}
 
@@ -2067,10 +2071,14 @@ def build_app(nm: LanPulse) -> FastAPI:
                 if staged_cache.get("sig") != sig:          # only re-read and re-hash the zip when the file changed
                     staged_cache.clear()
                     staged_cache.update(sig=sig, info=check_update_zip(z))
-                staged = staged_cache["info"]
+                staged = dict(staged_cache["info"])
                 checksum = (upd_dir / "incoming.zip.sha256").read_text().strip().split()
                 if len(checksum) != 2 or checksum[0] != staged["sha256"] or checksum[1] != "incoming.zip":
                     raise ValueError("Staged update checksum is missing or does not match.")
+                prov = updater.read_json(upd_dir / "incoming.json")
+                if prov.get("sha256") == staged["sha256"]:
+                    staged.update(verified=prov.get("verified", ""), verified_by=prov.get("source", ""),
+                                  verify_note=prov.get("note", ""))
                 out["staged"] = staged
             except (ValueError, OSError):
                 out["staged"] = None
@@ -2078,7 +2086,30 @@ def build_app(nm: LanPulse) -> FastAPI:
             out["log"] = "\n".join((upd_dir / "log.txt").read_text(errors="replace").splitlines()[-40:])
         except OSError:
             pass
+        out["outcome"] = updater.outcome(out["state"], out["message"])
+        out["attempt"] = updater.settle_attempt(upd_dir, out["state"], out["message"])
+        out["check"] = updater.load_check(upd_dir)
+        auto = updater.load_auto(upd_dir)
+        out["auto"] = {"mode": auto["mode"], "note": auto["note"], "note_t": auto["note_t"]}
+        out["notes_url"] = releases_mod().notes_url(VERSION)
+        if out["check"].get("version"):
+            out["check"]["notes_url"] = releases_mod().notes_url(out["check"]["version"])
+            out["check"]["newer"] = version_tuple(out["check"]["version"]) > version_tuple(VERSION)
         return out
+
+    def releases_mod():
+        import releases
+        return releases
+
+    def update_blocker() -> str:
+        """Why an install can't be started from the dashboard, in a few words ('' when it can)."""
+        if nm.args.demo:
+            return "updates are turned off in demo mode"
+        if not nm.auth.enabled:
+            return "set a login first (Login tab)"
+        if not updater_unit.exists():
+            return "the updater isn't installed yet (run install.sh once from the terminal)"
+        return ""
 
     def update_refusal():
         if nm.args.demo:
@@ -2091,14 +2122,60 @@ def build_app(nm: LanPulse) -> FastAPI:
                                           "terminal with install.sh; after that, updates work from here."}, 400)
         return None
 
+    def stage_file(tmp: Path, info: dict, verified: str, source: str = "", note: str = "") -> None:
+        """Move a checked zip into the staging slot, with the checksum file the root updater verifies again."""
+        tmp.replace(upd_dir / "incoming.zip")
+        (upd_dir / "incoming.zip.sha256.tmp").write_text(f"{info['sha256']}  incoming.zip\n")
+        (upd_dir / "incoming.zip.sha256.tmp").replace(upd_dir / "incoming.zip.sha256")
+        updater.write_json(upd_dir / "incoming.json", {"sha256": info["sha256"], "version": info["version"],
+                                                         "verified": verified, "source": source, "note": note})
+        (upd_dir / "status.json").unlink(missing_ok=True)
+
+    def fetch_latest() -> dict:
+        """Download the newest release into the staging slot (checked against the checksum published with it).
+        Returns the release info; raises ValueError / OSError with a message on failure."""
+        releases = releases_mod()
+        rel = releases.latest(VERSION, True)
+        updater.record_check(upd_dir, rel, "download")
+        if rel.get("error"):
+            raise ConnectionError(rel["error"])
+        if not rel.get("asset_url"):
+            raise FileNotFoundError("The latest release has no lanpulse.zip attached.")
+        upd_dir.mkdir(parents=True, exist_ok=True)
+        tmp = upd_dir / "upload.part"
+        try:
+            releases.download(rel["asset_url"], tmp, UPDATE_MAX_BYTES, rel["sha256"])
+            info = check_update_zip(tmp)
+            if info["sha256"] != rel["sha256"]:
+                raise ValueError("The downloaded release failed SHA-256 verification.")
+        except BaseException:
+            tmp.unlink(missing_ok=True)
+            raise
+        stage_file(tmp, info, "published", rel.get("source", ""))
+        return {**rel, **info}
+
+    def queue_install(how: str):
+        staged = update_state().get("staged")
+        if not staged:
+            return None
+        updater.record_attempt(upd_dir, VERSION, staged["version"], how)
+        (upd_dir / "status.json").write_text(json.dumps({"state": "queued", "message": "Starting the updater…",
+                                                         "t": time.time()}))
+        (upd_dir / "request").write_text(json.dumps({"t": time.time()}))
+        log.info("Update to %s requested (%s)", staged["version"], how)
+        return staged
+
     @app.get("/api/update")
     async def update_status():
-        return update_state()
+        return await asyncio.to_thread(update_state)
 
     @app.post("/api/update/upload")
     async def update_upload(request: Request):
         if (r := update_refusal()):
             return r
+        expected = (request.headers.get("x-lanpulse-sha256") or "").strip().lower()
+        if expected and not re.fullmatch(r"[a-f0-9]{64}", expected):
+            return JSONResponse({"error": "That .sha256 file doesn't contain a SHA-256 checksum."}, 400)
         upd_dir.mkdir(parents=True, exist_ok=True)
         tmp = upd_dir / "upload.part"
         size = 0
@@ -2112,69 +2189,142 @@ def build_app(nm: LanPulse) -> FastAPI:
                 f.write(chunk)
         try:
             info = await asyncio.to_thread(check_update_zip, tmp)
+            if expected and info["sha256"] != expected:
+                raise ValueError("The zip doesn't match the .sha256 file you chose, so it wasn't staged. "
+                                 "The download may be damaged or the two files are from different versions.")
+            # A published version must match what was published for it, whatever .sha256 came along.
+            pub = await asyncio.to_thread(releases_mod().published_sha256, info["version"])
+            if pub.get("sha256") and pub["sha256"] != info["sha256"]:
+                raise ValueError(f"This zip says it is v{info['version']}, but it doesn't match the checksum published "
+                                 f"on {pub['source']} for that version, so it wasn't staged. Download the release again "
+                                 "from the release page.")
         except ValueError as e:
             tmp.unlink(missing_ok=True)
             return JSONResponse({"error": str(e)}, 400)
-        tmp.replace(upd_dir / "incoming.zip")
-        (upd_dir / "incoming.zip.sha256.tmp").write_text(f"{info['sha256']}  incoming.zip\n")
-        (upd_dir / "incoming.zip.sha256.tmp").replace(upd_dir / "incoming.zip.sha256")
-        (upd_dir / "status.json").unlink(missing_ok=True)
+        if pub.get("sha256"):
+            verified, source, note = "published", pub["source"], ""
+        elif expected:
+            verified, source, note = "sha256_file", "", ""
+        elif pub.get("error"):
+            verified, source, note = "", "", "GitHub and GitLab couldn't be reached to compare it with a published release."
+        else:
+            verified, source, note = "", "", f"v{info['version']} isn't a published release and no .sha256 file came with it."
+        stage_file(tmp, info, verified, source, note)
         cmp = (version_tuple(info["version"]) > version_tuple(VERSION)) - (version_tuple(info["version"]) < version_tuple(VERSION))
-        return {**info, "current": VERSION, "kind": {1: "newer", 0: "same", -1: "older"}[cmp]}
+        return {**info, "current": VERSION, "kind": {1: "newer", 0: "same", -1: "older"}[cmp],
+                "verified": verified, "verified_by": source, "verify_note": note}
 
     @app.get("/api/update/check")
     async def update_check(force: bool = False):
-        import releases
-        return await asyncio.to_thread(releases.latest, VERSION, force)
+        rel = await asyncio.to_thread(releases_mod().latest, VERSION, force)
+        updater.record_check(upd_dir, rel, "manual")
+        if rel.get("version"):
+            rel["notes_url"] = releases_mod().notes_url(rel["version"])
+        rel["checked_t"] = int(time.time())
+        return rel
 
     @app.post("/api/update/fetch")
     async def update_fetch():
         """Download the newest release (GitLab, or GitHub as a fallback) into the same staging slot an upload uses; installing still needs a click."""
-        import releases
         if (r := update_refusal()):
             return r
-        rel = await asyncio.to_thread(releases.latest, VERSION, True)
-        if rel.get("error"):
-            return JSONResponse({"error": rel["error"]}, 502)
-        if not rel.get("asset_url"):
-            return JSONResponse({"error": "The latest release has no lanpulse.zip attached."}, 404)
-        upd_dir.mkdir(parents=True, exist_ok=True)
-        tmp = upd_dir / "upload.part"
         try:
-            await asyncio.to_thread(releases.download, rel["asset_url"], tmp, UPDATE_MAX_BYTES, rel["sha256"])
-            info = await asyncio.to_thread(check_update_zip, tmp)
-            if info["sha256"] != rel["sha256"]:
-                raise ValueError("The downloaded release failed SHA-256 verification.")
+            await asyncio.to_thread(fetch_latest)
+        except ConnectionError as e:
+            return JSONResponse({"error": str(e)}, 502)
+        except FileNotFoundError as e:
+            return JSONResponse({"error": str(e)}, 404)
         except ValueError as e:
-            tmp.unlink(missing_ok=True)
             return JSONResponse({"error": str(e)}, 400)
         except Exception as e:
-            tmp.unlink(missing_ok=True)
             return JSONResponse({"error": f"Couldn't download the release ({e.__class__.__name__})."}, 502)
-        tmp.replace(upd_dir / "incoming.zip")
-        (upd_dir / "incoming.zip.sha256.tmp").write_text(f"{info['sha256']}  incoming.zip\n")
-        (upd_dir / "incoming.zip.sha256.tmp").replace(upd_dir / "incoming.zip.sha256")
-        (upd_dir / "status.json").unlink(missing_ok=True)
         return update_state()
 
     @app.post("/api/update/apply")
     async def update_apply():
         if (r := update_refusal()):
             return r
-        staged = update_state().get("staged")
-        if not staged:
+        if not await asyncio.to_thread(queue_install, "manual"):
             return JSONResponse({"error": "The staged update is missing or failed SHA-256 verification. Upload or download it again."}, 400)
-        (upd_dir / "status.json").write_text(json.dumps({"state": "queued", "message": "Starting the updater…",
-                                                         "t": time.time()}))
-        (upd_dir / "request").write_text(json.dumps({"t": time.time()}))
-        log.info("Update requested from the dashboard")
         return update_state()
 
     @app.post("/api/update/discard")
     async def update_discard():
-        for n in ("incoming.zip", "incoming.zip.sha256", "incoming.zip.sha256.tmp", "upload.part"):
+        for n in ("incoming.zip", "incoming.zip.sha256", "incoming.zip.sha256.tmp", "incoming.json", "upload.part"):
             (upd_dir / n).unlink(missing_ok=True)
         return update_state()
+
+    @app.post("/api/update/auto")
+    async def update_auto(request: Request):
+        """Automatic updates: off (default), notify (tell me when a release is out) or install (overnight)."""
+        body = await request.json()
+        mode = str((body or {}).get("mode") or "")
+        if mode not in updater.AUTO_MODES:
+            return JSONResponse({"error": "Choose Off, Notify or Install."}, 400)
+        if mode == "install" and (r := update_refusal()):
+            return r
+        if mode != "off" and nm.args.demo:
+            return JSONResponse({"error": "Updates are turned off in demo mode."}, 400)
+        updater.save_auto(upd_dir, mode=mode, note="")
+        log.info("Automatic updates set to %s", mode)
+        return update_state()
+
+    def auto_update_tick() -> None:
+        auto = updater.load_auto(upd_dir)
+        if auto["mode"] == "off":
+            return
+        check = updater.load_check(upd_dir)
+        if time.time() - (check.get("t") or 0) > updater.CHECK_EVERY or (check.get("error") and time.time() - check.get("t", 0) > 3600):
+            check = updater.record_check(upd_dir, releases_mod().latest(VERSION, True), "automatic")
+        latest = check.get("version", "")
+        newer = bool(latest) and version_tuple(latest) > version_tuple(VERSION)
+        st = update_state()
+        staged = st.get("staged") or {}
+        # A staged file only counts as "the same release" when it was checked against that release's published checksum
+        staged_version = staged.get("version", "") if staged.get("verified") == "published" else (
+            f"{staged['version']} (not checked against a published release)" if staged else "")
+        action, why = updater.auto_decision(
+            auto["mode"], newer, latest, blocked=update_blocker(), busy=st["state"] in ("installing", "queued"),
+            staged_version=staged_version, attempt=st.get("attempt") or {},
+            notified=auto["notified"], hour=time.localtime().tm_hour)
+        if action == "notify":
+            updater.save_auto(upd_dir, notified=latest, note=why)
+            send_update_alert(f"LanPulse v{latest} is available",
+                              f"You're on v{VERSION}. Install it in Settings > Update.\n{releases_mod().notes_url(latest)}")
+            return
+        if action != "install":
+            if why != auto["note"]:
+                updater.save_auto(upd_dir, note=why)
+            return
+        try:
+            if staged_version != latest:
+                fetch_latest()
+        except Exception as e:
+            updater.save_auto(upd_dir, note=f"Couldn't download v{latest} automatically: {e}")
+            log.warning("automatic update: download failed: %s", e)
+            return
+        if queue_install("automatic"):
+            updater.save_auto(upd_dir, note=f"Installing v{latest} automatically.", notified=latest)
+            send_update_alert(f"Installing LanPulse v{latest}",
+                              f"Automatic update from v{VERSION}. LanPulse restarts in a minute or two; if anything "
+                              "goes wrong the previous version is restored.")
+
+    def send_update_alert(title: str, msg: str) -> None:
+        if not any(c.get("enabled") for c in nm.settings["channels"].values()):
+            return
+        task = ALERT_POOL.submit(alerts.send_all, nm.settings, title, msg, 2, {"rule": "update", "key": "update"})
+        task.add_done_callback(lambda t: t.exception())
+
+    app.state.auto_update_tick = auto_update_tick      # tests drive it directly
+
+    async def update_auto_loop():
+        await asyncio.sleep(90)
+        while True:
+            try:
+                await asyncio.to_thread(auto_update_tick)
+            except Exception:
+                log.exception("automatic update check")
+            await asyncio.sleep(1800)
 
     # ---- DNS (Pi-hole)
     @app.get("/api/dns")
