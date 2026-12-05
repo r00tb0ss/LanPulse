@@ -140,7 +140,9 @@ class ServiceMonitor:
                 ok, ms, err = self._demo_result(c)
             else:
                 ok, ms, err = await asyncio.to_thread(run_check, c)
-            self.record(c, ok, ms, err)
+            # A check can finish after the user removes it. Do not recreate orphaned history.
+            if any(x.get("id") == c["id"] for x in self.checks):
+                self.record(c, ok, ms, err)
         finally:
             self.running.discard(c["id"])
 
