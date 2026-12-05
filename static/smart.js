@@ -133,7 +133,7 @@ async function loadIncidents() {
 }
 
 function renderIncidents() {
-  const list = incidents.slice().sort((a, b) => (SEV_ORDER[a.severity] - SEV_ORDER[b.severity]) || b.score - a.score);
+  const list = incidents.filter((i) => !devices.get(i.dev)?.muted).sort((a, b) => (SEV_ORDER[a.severity] - SEV_ORDER[b.severity]) || b.score - a.score);
   $("incSec").classList.toggle("hidden", !list.length);
   $("incCount").textContent = list.length ? String(list.length) : "";
   $("incCount").classList.toggle("hot", list.some((i) => i.severity === "critical" || i.severity === "high"));

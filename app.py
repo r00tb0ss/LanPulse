@@ -72,7 +72,7 @@ from runtime_telemetry import RuntimeTelemetry
 import fingerprint
 from smart import SmartDetect
 
-VERSION = "1.39.60"
+VERSION = "1.39.61"
 
 from concurrent.futures import ThreadPoolExecutor as _Pool
 ALERT_POOL = _Pool(max_workers=4, thread_name_prefix="lanpulse-alert")   # alerts can be raised from any thread, so they don't depend on the event loop
@@ -929,7 +929,7 @@ class LanPulse:
             return float(floor)
 
     def notify(self, rule: str, d: dict, title: str, msg: str, priority: int = 3):
-        if not self.settings["rules"].get(rule):
+        if not self.settings["rules"].get(rule) or d.get("muted"):     # muted device: still recorded, never messaged
             return
         key = (rule, d["id"], title)
         now = time.time()
@@ -1478,8 +1478,9 @@ def build_app(nm: LanPulse) -> FastAPI:
         words = {"trusted": ("marked it trusted", "marked it not trusted"), "watched": ("started watching it", "stopped watching it"),
                  "scans_ok": ("allowed it to scan the network", "stopped allowing it to scan"),
                  "thorough": ("turned on thorough scans", "turned off thorough scans"),
-                 "honeypot": ("marked it as a honeypot", "marked it as not a honeypot")}
-        for flag in ("trusted", "watched", "scans_ok", "thorough", "honeypot"):
+                 "honeypot": ("marked it as a honeypot", "marked it as not a honeypot"),
+                 "muted": ("muted its notifications", "turned its notifications back on")}
+        for flag in ("trusted", "watched", "scans_ok", "thorough", "honeypot", "muted"):
             if flag in body:
                 if bool(body[flag]) != bool(d.get(flag)):
                     said.append(words[flag][0 if body[flag] else 1])
