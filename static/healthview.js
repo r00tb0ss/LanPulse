@@ -9,8 +9,14 @@ const H_PILL = {ok: "Working", warn: "Check", bad: "Problem", off: "Not set up"}
 async function loadHealth() {
   const r = await api("/api/health", "GET");
   if (!r) return;
+  const previous = healthData;
   healthData = r;
   renderServiceHealth();
+  if (typeof renderNetworkAttention === "function") renderNetworkAttention();
+  if (previous && r.bad > previous.bad) {
+    const names = r.items.filter((i) => i.state === "bad" && !previous.items.some((p) => p.key === i.key && p.state === "bad")).map((i) => i.name);
+    if (names.length) toast(names.join(", ") + (names.length === 1 ? " needs attention" : " need attention"));
+  }
 }
 
 function healthTile(i) {
@@ -37,12 +43,17 @@ function renderServiceHealth() {
     ${live.length ? `<div class="h-grid">${live.map(healthTile).join("")}</div>` : ""}
     ${off.length ? `<div class="h-off"><span class="muted">Not set up:</span>${off.map((i) => `<span class="h-chip" title="${esc(i.hint)}"><i class="fa-solid ${esc(i.icon)}"></i>${esc(i.name)}</span>`).join("")}</div>` : ""}`;
   const dot = $("svcBadge");
-  if (dot && h.bad && view !== "svc") { dot.textContent = String(Math.max(+dot.textContent || 0, h.bad)); dot.classList.remove("hidden"); }
+  if (dot) {
+    const serviceDown = typeof svcData !== "undefined" && svcData ? (svcData.down || 0) : 0;
+    const count = serviceDown + h.bad;
+    dot.textContent = String(count);
+    dot.classList.toggle("hidden", !count || view === "svc");
+  }
 }
 
 (function initHealth() {
   const open = viewHooks.svc;
   viewHooks.svc = () => { if (open) open(); loadHealth(); };
-  setInterval(() => { if (view === "svc") loadHealth(); }, 30000);
+  setInterval(loadHealth, 30000);
   setTimeout(loadHealth, 3500);
 })();
