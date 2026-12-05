@@ -397,6 +397,9 @@ def main() -> int:
                 # Tablet layout: Topology must sit right under the view buttons and clear of the bottom search bar.
                 page.set_viewport_size({"width": 840, "height": 900})
                 current["view"] = "tablet topology"
+                # This test verifies the shipped default layout, not a toolbar order
+                # persisted by another browser test or a previous local run.
+                page.add_init_script("localStorage.removeItem('lp_topo_toolbar_rows')")
                 page.goto(BASE, wait_until="domcontentloaded")
                 page.wait_for_selector("#vNet", timeout=20000)
                 page.wait_for_timeout(1500)
