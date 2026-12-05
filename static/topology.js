@@ -654,26 +654,32 @@ function topoRestoreHeaderBars() {
 
 function topoBuildBarLayout() {
   const bar = $("topoBar"); if (!bar) return;
-  // Keep the status strip above one compact, wrapping toolbar. No user-managed
-  // row ordering: every control stays together at the top of the Network view.
-  const order = ["status", "controls", "views", "filters", "search"];
+  // Primary action row first; view navigation and device finder share the row below.
   const pick = $("layoutPick"), find = $("mapFind");
   for (const node of [pick, find]) if (node && !node._topoToolbarMarker) {
     const marker = document.createComment("topology toolbar position");
     node.parentNode.insertBefore(marker, node); node._topoToolbarMarker = marker;
   }
+  const liveThroughput = [...bar.querySelectorAll(".tp-src")].find(n => /live throughput/i.test(n.textContent || ""));
   const nodes = {
-    filters: [bar.querySelector(".tp-lbl"), $("tpZone")].filter(Boolean),
-    controls: ["tpTraffic","tpChanges","tpZones","tpExport","tpSpread","tpResetPos","tpZoomOut","tpZoomIn","tpFit","tpRefresh","tpFlip"].map($).filter(Boolean),
-    status: [...bar.querySelectorAll(".tp-chipinfo,.tp-src")].filter(n => n.id !== "tpCount").concat([$("tpCount")].filter(Boolean)),
+    controls: [bar.querySelector(".tp-lbl"), $("tpZone"), ...["tpTraffic","tpChanges","tpZones","tpExport","tpSpread","tpResetPos","tpZoomOut","tpZoomIn","tpFit","tpRefresh","tpFlip"].map($).filter(Boolean), liveThroughput].filter(Boolean),
+    status: [...bar.querySelectorAll(".tp-chipinfo,.tp-src")].filter(n => n !== liveThroughput && n.id !== "tpCount").concat([$("tpCount")].filter(Boolean)),
     views: [pick].filter(Boolean),
     search: [find].filter(Boolean)
   };
   const rows = document.createElement("div"); rows.className = "tp-toolbar-rows";
-  for (const key of order) {
+  for (const key of ["status", "controls", "navigation"]) {
     const row = document.createElement("div"); row.className = "tp-toolbar-row"; row.dataset.row = key;
     const content = document.createElement("div"); content.className = "tp-toolbar-row-content";
-    for (const node of nodes[key] || []) content.appendChild(node);
+    if (key === "navigation") {
+      const views = document.createElement("div"); views.className = "tp-toolbar-views";
+      const search = document.createElement("div"); search.className = "tp-toolbar-search";
+      for (const node of nodes.views) views.appendChild(node);
+      for (const node of nodes.search) search.appendChild(node);
+      content.append(views, search);
+    } else {
+      for (const node of nodes[key] || []) content.appendChild(node);
+    }
     row.appendChild(content); rows.appendChild(row);
   }
   bar.replaceChildren(rows);
