@@ -23,11 +23,11 @@ const devApi = (id, path = "") => `/api/devices/${encodeURIComponent(id)}${path}
 function attentionItems() {
   const items = [];
   const now = Date.now() / 1000;
-  const devs = [...devices.values()];
+  const devs = [...devices.values()].filter((d) => !d.muted);   // muted devices stay out of here
   const seen = new Set();
   for (const e of activity.slice().reverse()) {          // newest first
     const key = `traffic|${e.id}`;
-    if (e.kind !== "traffic" || now - e.t > 86400 || seen.has(e.id) || !devices.has(e.id) || hiddenAlerts.has(`${key}|${Math.floor(e.t)}`)) continue;
+    if (e.kind !== "traffic" || now - e.t > 86400 || seen.has(e.id) || !devices.has(e.id) || devices.get(e.id).muted || hiddenAlerts.has(`${key}|${Math.floor(e.t)}`)) continue;
     seen.add(e.id);
     items.push({kind: "attacker", rank: 0, d: devices.get(e.id), e, hideKey: `${key}|${Math.floor(e.t)}`});
   }
@@ -69,6 +69,11 @@ function attnRow(it) {
         <div class="att-act"><button class="btn sm" data-act="trust" data-id="${id}"><i class="fa-solid fa-check"></i>Trust</button>${open}</div></div></div>`;
 }
 
+function mutedNote() {
+  const n = [...devices.values()].filter((d) => d.muted).length;
+  return n ? `<div class="att-muted" title="Open a muted device and click Alerts muted to bring it back"><i class="fa-solid fa-bell-slash"></i>${n} muted device${n > 1 ? "s" : ""} not shown</div>` : "";
+}
+
 function renderAttention() {
   const items = attentionItems();
   const news = items.filter((i) => i.kind === "new");
@@ -76,13 +81,13 @@ function renderAttention() {
   $("attnCount").textContent = items.length ? String(items.length) : "";
   $("attnCount").classList.toggle("hot", rest.some((i) => i.rank <= 1));
   if (!items.length) {
-    $("attn").innerHTML = `<div class="all-clear"><i class="fa-solid fa-circle-check"></i><div><b>All clear</b><span>Nothing needs you right now.</span></div></div>`;
+    $("attn").innerHTML = `<div class="all-clear"><i class="fa-solid fa-circle-check"></i><div><b>All clear</b><span>Nothing needs you right now.</span></div></div>` + mutedNote();
     return;
   }
   const more = news.length - ATTN_NEW_SHOWN;
   $("attn").innerHTML = rest.map(attnRow).join("") + news.slice(0, ATTN_NEW_SHOWN).map(attnRow).join("") +
     (more > 0 ? `<div class="att-more"><span>+${more} more new device${more > 1 ? "s" : ""}</span>
-      <button class="btn sm ghost" data-act="shownew">Show</button><button class="btn sm" data-act="trustall">Trust all ${news.length}</button></div>` : "");
+      <button class="btn sm ghost" data-act="shownew">Show</button><button class="btn sm" data-act="trustall">Trust all ${news.length}</button></div>` : "") + mutedNote();
 }
 
 /* ------------------------------------------------------------ health */
@@ -209,6 +214,7 @@ function restoreSidebarState() {
 /* ------------------------------------------------------------ render + wiring */
 function renderSidebar() {
   renderAttention();
+  if (typeof renderIncidents === "function") renderIncidents();   // a device may have been muted or unmuted
   renderHealth();
   if (document.activeElement === $("q")) renderFindResults();
 }

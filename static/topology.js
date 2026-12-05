@@ -704,7 +704,9 @@ function renderTopoInfo() {
   rows.push(["Address", [n.ip, n.mac].filter(Boolean).join(" · ")]);
   if (n.model) rows.push(["Model", n.model + (e.version ? ` · v${e.version}` : "")]);
   if (n.zone) { const z = d.zones.find((x) => x.name === n.zone); rows.push(["Zone", `${n.zone}${z && z.vlan ? ` (VLAN ${z.vlan})` : ""}`]); }
-  if (par && n.kind !== "gateway") rows.push(["Connected to", `${par.name}${n.source === "manual" ? " (set by you)" : n.source === "unifi" ? "" : n.source === "snmp" ? " (via SNMP)" : n.source === "vm" ? " (virtual machine on this host)" : n.source === "remembered" ? " (where UniFi last saw it)" : " (assumed)"}`]);
+  if (par && n.kind !== "gateway") rows.push(["Connected to", `${par.name}${n.source === "manual" ? " (set by you)" : n.source === "unifi" ? "" : n.source === "snmp" ? " (via SNMP)" : n.source === "vm" ? " (virtual machine on this host)" : n.source === "remembered" ? " (where UniFi last saw it)" : n.source === "behind" ? "" : " (assumed)"}`]);
+  if (n.source === "behind") rows.push(["Seen via", `${l.via || "UniFi"}${l.via_port ? ` port ${l.via_port}` : ""}, the port ${par ? par.name : "it"} is plugged into${l.medium ? "" : " · Wi-Fi or cable is not known"}`]);
+  if (l.behind) rows.push(["Behind it", `${l.behind} device${l.behind === 1 ? "" : "s"}, found on its UniFi port`]);
   if (l.medium === "wired") rows.push(["Link", ["Wired", l.port ? `port ${l.port}` : "", l.speed ? `${l.speed} Mbps` : "", l.shared > 1 ? `shared with ${l.shared - 1} other device${l.shared === 2 ? "" : "s"}` : ""].filter(Boolean).join(" · ")]);
   if (l.medium === "virtual") rows.push(["Link", `${l.platform || "Virtual"} VM · ${l.how === "port" ? "shares its host's switch port" : "matched by its network card's address"}`]);
   if (l.medium === "wifi") {

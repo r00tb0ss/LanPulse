@@ -265,8 +265,8 @@ function renderList() {
   const on = list.filter((d) => d.online).length;
   $("sOnline").textContent = on;
   $("sOffline").textContent = list.length - on;
-  $("sUntrusted").textContent = list.filter((d) => !d.trusted).length;
-  $("sIssues").textContent = list.filter(hasIssue).length;
+  $("sUntrusted").textContent = list.filter((d) => !d.trusted && !d.muted).length;
+  $("sIssues").textContent = list.filter((d) => hasIssue(d) && !d.muted).length;     // muted devices don't count
   if (typeof renderSidebar === "function") renderSidebar();
 }
 
@@ -387,6 +387,7 @@ function renderPanel(force) {
         <div class="badges">${st}<span class="badge"><i class="${faClass(t)}"></i>${esc(t.label)}</span>
         ${d.trusted ? "" : '<span class="badge warn"><i class="fa-solid fa-user-secret"></i>Not trusted</span>'}
         ${d.watched ? '<span class="badge watch"><i class="fa-solid fa-eye"></i>Watched</span>' : ""}
+        ${d.muted ? '<span class="badge muted-dev" title="Notifications for this device are muted. LanPulse still records everything it does."><i class="fa-solid fa-bell-slash"></i>Muted</span>' : ""}
         ${d.is_gateway ? '<span class="badge">Gateway</span>' : ""}${d.is_self ? '<span class="badge">This host</span>' : ""}</div></div>
     </div>
     <div class="p-sec"><div class="actions">
@@ -398,6 +399,9 @@ function renderPanel(force) {
       <button class="btn ${d.thorough ? "toggle-on" : ""}" id="bThorough" ${d.online || d.thorough ? "" : "disabled"}
         title="Scan all 65,535 ports with full version detection. Finds much more software to check for vulnerabilities; takes a few minutes. Good for lab machines and servers.">
         <i class="fa-solid fa-magnifying-glass-plus"></i>${d.thorough ? "Thorough scans on" : "Thorough scan"}</button>
+      <button class="btn ${d.muted ? "toggle-on" : ""}" id="bMute"
+        title="${d.muted ? "Alerts for this device are muted. Click to turn them back on." : "Stop this device showing in Needs attention and Incidents, and stop alert messages about it. LanPulse keeps recording everything it does."}">
+        <i class="fa-solid ${d.muted ? "fa-bell-slash" : "fa-bell"}"></i>${d.muted ? "Alerts muted" : "Mute alerts"}</button>
     </div></div>
     <div class="p-sec ${smartHtml ? "" : "hidden"}" id="smartBox">${smartHtml}</div>
     <div class="p-sec"><h4>Last 24 hours</h4><div id="histBox">${histHtml}</div></div>
@@ -466,6 +470,10 @@ function renderPanel(force) {
   $("bThorough").onclick = async () => {
     if (await post({thorough: !d.thorough}))
       toast(d.thorough ? "Back to quick scans" : "Thorough scan started. It takes a few minutes; vulnerabilities update when it's done.");
+  };
+  $("bMute").onclick = async () => {
+    if (await post({muted: !d.muted}))
+      toast(d.muted ? "Notifications back on for this device" : "Muted. It stays on the map and its activity is still recorded, but it won't show in Needs attention or Incidents.");
   };
   if ($("bForget")) {
     $("bForget").onclick = async (e) => {
