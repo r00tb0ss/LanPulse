@@ -413,42 +413,46 @@ def main() -> int:
                   if (!bar || !pick || !stage || !find) return null;
                   const rows = [...bar.querySelectorAll('.tp-toolbar-row')];
                   const by = key => rows.find(r => r.dataset.row === key)?.getBoundingClientRect();
-                  const status = by("status"), controls = by("controls"), views = by("views");
+                  const status = by("status"), controls = by("controls"), navigation = by("navigation");
+                  const viewsBox = pick.getBoundingClientRect(), searchBox = find.getBoundingClientRect();
                   return {rowCount: rows.length, viewsInBar: bar.contains(pick), searchInBar: bar.contains(find),
                           stageBelow: stage.getBoundingClientRect().top >= bar.getBoundingClientRect().bottom - 4,
                           rowKeys: rows.map(r => r.dataset.row),
                           statusFirst: rows[0]?.dataset.row === "status",
-                          controlsAndViewsAligned: !!controls && !!views && Math.abs(controls.top - views.top) < 4,
-                          statusAboveControls: !!status && !!controls && status.bottom <= controls.top + 4};
+                          controlsAfterStatus: !!status && !!controls && status.bottom <= controls.top + 4,
+                          navigationAfterControls: !!controls && !!navigation && controls.bottom <= navigation.top + 4,
+                          viewsLeftOfSearch: viewsBox.left < searchBox.left,
+                          viewsAndSearchAligned: Math.abs(viewsBox.top - searchBox.top) < 8};
                 }""")
                 if geo is None:
                     problems.append("[tablet topology] the topology view did not open")
                 else:
-                    if geo["rowCount"] != 5:
-                        problems.append(f"[tablet topology] expected 5 reorderable bars, found {geo['rowCount']}")
+                    if geo["rowCount"] != 3 or set(geo["rowKeys"]) != {"status", "controls", "navigation"}:
+                        problems.append("[tablet topology] expected status, action, and navigation rows")
                     if not geo["viewsInBar"] or not geo["searchInBar"]:
-                        problems.append("[tablet topology] view tabs and device filters must be inside the reorderable toolbar")
+                        problems.append("[tablet topology] view tabs and device finder must remain inside the toolbar")
                     if not geo["stageBelow"]:
                         problems.append("[tablet topology] the topology diagram overlaps the toolbar")
-                    if set(geo["rowKeys"]) != {"controls", "filters", "status", "views", "search"}:
-                        problems.append("[tablet topology] one or more expected toolbar rows are missing")
-                    if not geo["statusFirst"] or not geo["statusAboveControls"]:
-                        problems.append("[tablet topology] source/status strip must sit directly above the main controls")
-                    if geo["controlsAndViewsAligned"]:
-                        problems.append("[tablet topology] compact tablet layout should stack the view tabs below the controls")
-                    if not geo["statusFirst"] or not geo["statusAboveControls"]:
-                        problems.append("[tablet topology] status and controls are not in the expected top order")
+                    if not geo["statusFirst"] or not geo["controlsAfterStatus"]:
+                        problems.append("[tablet topology] status strip must sit above the action toolbar")
+                    if not geo["navigationAfterControls"]:
+                        problems.append("[tablet topology] view and device navigation must sit below the action toolbar")
+                    if not geo["viewsLeftOfSearch"] or not geo["viewsAndSearchAligned"]:
+                        problems.append("[tablet topology] view tabs should be left of the device finder on the same row")
                 page.screenshot(path=os.path.join(ROOT, "browser-tablet-topology.png"))
                 # Desktop default: the longest action bar and all four view modes share one line.
                 page.set_viewport_size({"width": 1400, "height": 900})
                 desktop_toolbar = page.evaluate("""() => {
                   const rows = [...document.querySelectorAll('.topo-bar .tp-toolbar-row')];
                   const box = key => rows.find(r => r.dataset.row === key)?.getBoundingClientRect();
-                  const controls = box('controls'), views = box('views');
-                  return !!controls && !!views && Math.abs(controls.top - views.top) < 4;
+                  const controls = box('controls'), navigation = box('navigation');
+                  const views = document.getElementById('layoutPick').getBoundingClientRect();
+                  const find = document.getElementById('mapFind').getBoundingClientRect();
+                  return !!controls && !!navigation && controls.bottom <= navigation.top + 4 &&
+                         views.left < find.left && Math.abs(views.top - find.top) < 8;
                 }""")
                 if not desktop_toolbar:
-                    problems.append("[desktop topology] view tabs should sit alongside the main controls")
+                    problems.append("[desktop topology] view tabs should be left of the device finder below the action toolbar")
                 page.set_viewport_size({"width": 840, "height": 900})
                 # The side panel keeps its normal size on a tablet and gets wider only when asked.
                 widths = page.evaluate("""() => {
