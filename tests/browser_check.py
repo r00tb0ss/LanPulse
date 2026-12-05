@@ -431,8 +431,10 @@ def main() -> int:
                         problems.append("[tablet topology] one or more expected toolbar rows are missing")
                     if not geo["statusFirst"] or not geo["statusAboveControls"]:
                         problems.append("[tablet topology] source/status strip must sit directly above the main controls")
-                    if not geo["controlsAndViewsAligned"]:
-                        problems.append("[tablet topology] view tabs should share the main controls row on desktop")
+                    if geo["controlsAndViewsAligned"]:
+                        problems.append("[tablet topology] compact tablet layout should stack the view tabs below the controls")
+                    if not geo["statusFirst"] or not geo["statusAboveControls"]:
+                        problems.append("[tablet topology] status and controls are not in the expected top order")
                 page.screenshot(path=os.path.join(ROOT, "browser-tablet-topology.png"))
                 # The side panel keeps its normal size on a tablet and gets wider only when asked.
                 widths = page.evaluate("""() => {
