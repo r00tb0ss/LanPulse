@@ -9,14 +9,9 @@ const H_PILL = {ok: "Working", warn: "Check", bad: "Problem", off: "Not set up"}
 async function loadHealth() {
   const r = await api("/api/health", "GET");
   if (!r) return;
-  const previous = healthData;
   healthData = r;
   renderServiceHealth();
-  if (typeof renderNetworkAttention === "function") renderNetworkAttention();
-  if (previous && r.bad > previous.bad) {
-    const names = r.items.filter((i) => i.state === "bad" && !previous.items.some((p) => p.key === i.key && p.state === "bad")).map((i) => i.name);
-    if (names.length) toast(names.join(", ") + (names.length === 1 ? " needs attention" : " need attention"));
-  }
+  if (typeof renderAttention === "function") renderAttention();
 }
 
 function healthTile(i) {

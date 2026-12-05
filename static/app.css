@@ -1196,8 +1196,8 @@ html[data-pretheme="sand"]{background:#f4efe6}
 
 /* ---- Topology layout ---- */
 .alt-view:has(.topo){padding:0;overflow:hidden}
-.topo{position:absolute;inset:0;display:flex;flex-direction:column;padding-top:108px}
-.topo-bar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:8px 16px;border-bottom:1px solid var(--border);background:var(--panel);font-size:12.5px;z-index:3}
+.topo{position:absolute;inset:0;display:flex;flex-direction:column;padding:0}
+.topo-bar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:8px 16px;border:0;background:transparent;font-size:12.5px;z-index:3}
 .topo-bar select{background:var(--panel2);color:var(--text);border:1px solid var(--border2);border-radius:7px;padding:4px 8px;font-size:12px}
 .tp-lbl{display:flex;align-items:center;gap:6px;color:var(--muted)}
 .tp-spacer{flex:1}
@@ -1755,7 +1755,7 @@ html[data-pretheme="sand"]{background:#f4efe6}
   .views button i{font-size:15px}
   .views .tbadge{right:5px;top:0}
   /* Topology controls remain reachable; selected-node details stay above the map. */
-  .topo{padding-top:56px}
+  .topo{padding:0}
   .topo-bar{gap:6px;padding:7px 9px;max-height:30%;overflow-y:auto;overscroll-behavior:contain}
   .topo-bar button,.topo-bar select,.topo-bar .btn{min-height:38px;max-width:100%}
   .topo-info{
@@ -2114,7 +2114,7 @@ html[data-pretheme="sand"]{background:#f4efe6}
 
 /* Tablet: the device search sits along the bottom (not under the view buttons), so Topology needs less room above
    and must leave room below, or its toolbar floats far from the buttons and the minimap hides behind the search bar. */
-@media (max-width:900px){.topo{padding-top:56px;padding-bottom:64px}}
+@media (max-width:900px){.topo{padding:0}}
 
 /* Side panel: normal size by default (also on tablets), with a button to make it wider */
 .panel .expand{position:absolute;right:62px;top:14px;z-index:2}
