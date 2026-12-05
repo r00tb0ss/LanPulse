@@ -407,17 +407,23 @@ def main() -> int:
                   }
                   const bar = document.querySelector('.topo-bar'), pick = document.getElementById('layoutPick'),
                         stage = document.querySelector('.topo-stage'), find = document.getElementById('mapFind');
-                  if (!bar) return null;
-                  return {gap: bar.getBoundingClientRect().top - pick.getBoundingClientRect().bottom,
-                          overlap: stage.getBoundingClientRect().bottom - find.getBoundingClientRect().top};
+                  if (!bar || !pick || !stage || !find) return null;
+                  const rows = [...bar.querySelectorAll('.tp-toolbar-row')];
+                  return {rowCount: rows.length, viewsInBar: bar.contains(pick), searchInBar: bar.contains(find),
+                          stageBelow: stage.getBoundingClientRect().top >= bar.getBoundingClientRect().bottom - 4,
+                          rowKeys: rows.map(r => r.dataset.row)};
                 }""")
                 if geo is None:
                     problems.append("[tablet topology] the topology view did not open")
                 else:
-                    if geo["gap"] > 40:
-                        problems.append(f"[tablet topology] {geo['gap']:.0f}px of empty space above the toolbar")
-                    if geo["overlap"] > 4:
-                        problems.append(f"[tablet topology] the search bar covers the bottom {geo['overlap']:.0f}px of the diagram")
+                    if geo["rowCount"] != 5:
+                        problems.append(f"[tablet topology] expected 5 reorderable bars, found {geo['rowCount']}")
+                    if not geo["viewsInBar"] or not geo["searchInBar"]:
+                        problems.append("[tablet topology] view tabs and device filters must be inside the reorderable toolbar")
+                    if not geo["stageBelow"]:
+                        problems.append("[tablet topology] the topology diagram overlaps the toolbar")
+                    if set(geo["rowKeys"]) != {"controls", "filters", "status", "views", "search"}:
+                        problems.append("[tablet topology] one or more expected toolbar rows are missing")
                 page.screenshot(path=os.path.join(ROOT, "browser-tablet-topology.png"))
                 # The side panel keeps its normal size on a tablet and gets wider only when asked.
                 widths = page.evaluate("""() => {
