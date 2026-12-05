@@ -2589,6 +2589,8 @@ def build_app(nm: LanPulse) -> FastAPI:
                     pending.append(k)
             elif want != run[k]:
                 pending.append(k)
+        if getattr(nm, "ca_pending_restart", False):
+            pending.append("certificate")
         try:
             ifaces = sorted(n for n in os.listdir("/sys/class/net") if n != "lo")
         except OSError:
@@ -2611,9 +2613,14 @@ def build_app(nm: LanPulse) -> FastAPI:
 
     def ca_view() -> dict:
         """Can the browser download LanPulse's CA certificate? Only the public certificate, never a key.
-        ready: HTTPS is running with LanPulse's CA. pending: HTTPS is switched on and starts at the next restart (the CA
-        is already made, so it can be installed first). off: HTTPS is off. custom: the user's own certificate."""
+        ready: HTTPS is running with LanPulse's CA. pending: the CA is made and is used after the next restart (it can
+        be installed first). off: HTTPS is off. custom: the user's own certificate (they can switch to LanPulse's)."""
         data_dir = Path(nm.data_dir)
+        err = httpscert.LAST_ERROR["text"]
+        if getattr(nm, "ca_pending_restart", False):
+            info = httpscert.ca_info(data_dir)
+            if info:
+                return {"status": "pending", **info}
         if nm.args.cert:
             try:
                 mine = Path(nm.args.cert).resolve() == (data_dir / httpscert.LEAF_CERT).resolve()
@@ -2621,15 +2628,34 @@ def build_app(nm: LanPulse) -> FastAPI:
                 mine = False
             info = httpscert.ca_info(data_dir) if mine else None
             if not info:
-                return {"status": "custom", "cert": str(nm.args.cert)}
+                return {"status": "custom", "cert": str(nm.args.cert), "in_data": mine, "error": err}
             return {"status": "ready", **info}
         if not nm.settings.get("system", {}).get("https"):
             return {"status": "off"}
         own = own_cert_wanted()
         if own:
-            return {"status": "custom", "cert": own}
+            return {"status": "custom", "cert": own, "in_data": False, "error": err}
         info = httpscert.ca_info(data_dir)
-        return {"status": "pending", **info} if info else {"status": "off"}
+        return {"status": "pending", **info} if info else {"status": "off", "error": err}
+
+    @app.post("/api/system/ca/adopt")
+    async def system_ca_adopt():
+        """Use LanPulse's own CA instead of the current certificate (asked for in Settings > System). The old
+        certificate in the data folder is moved aside, never deleted; one elsewhere isn't touched."""
+        if not nm.auth.enabled:
+            return JSONResponse({"error": "Set a login first (Login tab) to change the HTTPS certificate."}, 403)
+        sysset = nm.settings["system"]
+        pair = await asyncio.to_thread(httpscert.adopt, Path(nm.data_dir), nm.net.get("my_ip", "127.0.0.1"), None,
+                                       list(sysset.get("allow_hosts") or []))
+        if not pair or not httpscert.ca_info(Path(nm.data_dir)):
+            return JSONResponse({"error": "Couldn't make LanPulse's certificate authority: "
+                                 + (httpscert.LAST_ERROR["text"] or "unknown error") + "."}, 500)
+        sysset["cert"], sysset["key"] = pair
+        sysset["https"] = True
+        nm.save_settings()
+        nm.ca_pending_restart = True
+        log.info("HTTPS: switched to LanPulse's own certificate authority (applies after a restart)")
+        return system_view()
 
     @app.get("/api/system/ca.crt")
     async def system_ca_download(format: str = "pem"):

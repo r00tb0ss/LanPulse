@@ -114,17 +114,19 @@ def _signed_by_ca(cert: Path, ca: Path) -> bool:
         return False
 
 
-def _is_legacy(cert: Path) -> bool:
-    """The old one-certificate setup: self-signed, CN=lanpulse (install.sh and older LanPulse made these)."""
+def _is_self_signed(cert: Path) -> bool:
+    """Issued by itself. Every certificate install.sh or older LanPulse made is like this (CN=lanpulse, 10 years)."""
     try:
-        subject, issuer = _subject_issuer(cert)
+        out = _openssl("x509", "-in", str(cert), "-noout", "-subject_hash", "-issuer_hash").split()
     except (OSError, RuntimeError, subprocess.SubprocessError):
         return False
-    return subject == issuer == f"CN={LEGACY_CN}"
+    return len(out) == 2 and out[0] == out[1]
 
 
 def is_ours(cert: Path, data_dir: Path) -> bool:
-    """Is this server certificate one LanPulse made (so it may renew or replace it)?"""
+    """May LanPulse renew or replace this server certificate? Yes for cert.pem in LanPulse's own data folder when it
+    is self-signed (what install.sh and older versions made: nothing to keep, browsers warn about it anyway) or signed
+    by LanPulse's CA. A certificate elsewhere, or one issued by any other CA, is the user's and is never touched."""
     try:
         if cert.resolve() != (data_dir / LEAF_CERT).resolve():
             return False
@@ -133,7 +135,7 @@ def is_ours(cert: Path, data_dir: Path) -> bool:
     if not cert.exists():
         return True
     ca = data_dir / CA_CERT
-    return _is_legacy(cert) or (ca.exists() and _signed_by_ca(cert, ca))
+    return _is_self_signed(cert) or (ca.exists() and _signed_by_ca(cert, ca))
 
 
 def _ca_config(host: str, extra_names=()) -> str:
@@ -251,16 +253,35 @@ def make_leaf(data_dir: Path, names: list[str]) -> None:
                  "-set_serial", "0x" + secrets.token_hex(16), "-days", str(LEAF_DAYS), "-extfile", str(ext),
                  "-out", str(t / "cert.pem"))
         old = data_dir / LEAF_CERT
-        if old.exists() and _is_legacy(old):
-            os.replace(old, data_dir / "cert.pem.self-signed-old")   # kept for reference; not used
-            try:
-                os.replace(data_dir / LEAF_KEY, data_dir / "key.pem.self-signed-old")
-            except OSError:
-                pass
+        if old.exists() and not _signed_by_ca(old, ca):
+            backup(data_dir)                                 # kept for reference; not used
         os.chmod(t / "key.pem", 0o600)
         os.replace(t / "key.pem", data_dir / LEAF_KEY)
         os.replace(t / "cert.pem", data_dir / LEAF_CERT)
     log.info("Issued LanPulse's HTTPS server certificate for %s", ", ".join(names))
+
+
+def backup(data_dir: Path) -> str:
+    """Move cert.pem and key.pem aside (never deleted), so a new server certificate can take their place."""
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    for name in (LEAF_CERT, LEAF_KEY):
+        src = Path(data_dir) / name
+        if src.exists():
+            os.replace(src, Path(data_dir) / f"{name}.replaced-{stamp}")
+    return stamp
+
+
+LAST_ERROR = {"text": ""}
+
+
+def adopt(data_dir: Path, ip: str, host: str | None = None, extra_names=()) -> tuple[str, str] | None:
+    """The user asked LanPulse to use its own CA instead of the certificate in its data folder: set the old one aside
+    and issue a new one. A certificate outside the data folder isn't touched (settings just stop pointing at it)."""
+    data_dir = Path(data_dir)
+    cert = data_dir / LEAF_CERT
+    if cert.exists() and not is_ours(cert, data_dir):
+        backup(data_dir)
+    return ensure(data_dir, ip, host, extra_names)
 
 
 def ensure(data_dir: Path, ip: str, host: str | None = None, extra_names=()) -> tuple[str, str] | None:
@@ -280,8 +301,10 @@ def ensure(data_dir: Path, ip: str, host: str | None = None, extra_names=()) -> 
                  or _expires_soon(cert, RENEW_DAYS) or not set(names) <= _leaf_sans(cert))
         if renew:
             make_leaf(data_dir, names)
+        LAST_ERROR["text"] = ""
         return str(cert), str(key)
     except (OSError, RuntimeError, subprocess.SubprocessError) as e:
+        LAST_ERROR["text"] = str(e)[:300]
         log.warning("Couldn't set up LanPulse's HTTPS certificate (%s).", e)
         if cert.exists() and key.exists():
             return str(cert), str(key)

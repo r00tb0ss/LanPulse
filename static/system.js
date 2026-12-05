@@ -3,7 +3,7 @@
 "use strict";
 /* Settings > System: network, scanning and web server options (formerly /etc/default/lanpulse). */
 
-const SYS_LABEL = {iface: "network interface", subnet: "subnet", workers: "parallel scans", port: "port", https: "HTTPS", host: "listen address"};
+const SYS_LABEL = {iface: "network interface", subnet: "subnet", workers: "parallel scans", port: "port", https: "HTTPS", host: "listen address", certificate: "HTTPS certificate"};
 
 async function renderSystem(body) {
   body.innerHTML = `<div class="loading-line"><i class="fa-solid fa-spinner fa-spin"></i>Loading…</div>`;
@@ -98,9 +98,17 @@ function caBlock(ca) {
   if (!ca) return "";
   const head = (small) => `<div class="chan" id="sy_ca"><div class="chan-head"><i class="fa-solid fa-certificate ci"></i><div class="txt">
     <b>HTTPS certificate authority</b><small>${small}</small></div></div>`;
+  const err = ca.error ? `<div class="full upd-note bad"><i class="fa-solid fa-triangle-exclamation"></i><div>LanPulse couldn't make its certificate authority: ${esc(ca.error)}</div></div>` : "";
+  if (ca.status === "off" && ca.error) return head("HTTPS is on but LanPulse couldn't make its certificate.") + `<div class="chan-fields ca-box">${err}</div></div>`;
   if (ca.status === "off") return head("LanPulse is on plain HTTP, so there is no certificate to install yet. Turn on HTTPS: LanPulse makes its own certificate authority straight away, you download and install it here, then restart.") + `
     <div class="chan-fields ca-box"><div class="full btns"><button class="btn primary sm" id="sy_ca_on"><i class="fa-solid fa-lock"></i>Turn on HTTPS</button></div></div></div>`;
-  if (ca.status === "custom") return head(`LanPulse is using your own certificate (<code>${esc(ca.cert || "")}</code>). Install the certificate authority that issued it; LanPulse never replaces it.`) + "</div>";
+  if (ca.status === "custom") return head(`LanPulse is serving <code>${esc(ca.cert || "")}</code>, which it didn't make, so there's no LanPulse CA to download yet.`) + `
+    <div class="chan-fields ca-box">${err}
+      <div class="full muted" style="font-size:12px">If that certificate came from your own certificate authority, keep it and install that CA instead.
+        Otherwise switch to LanPulse's own: it makes the CA now, you download and install it here, then restart.
+        ${ca.in_data ? "The current certificate and key are kept next to it as <code>cert.pem.replaced-&lt;date&gt;</code>." : "Your certificate file isn't touched; LanPulse just stops using it."}</div>
+      <div class="full btns"><button class="btn primary sm" id="sy_ca_adopt"><i class="fa-solid fa-certificate"></i>Use LanPulse's own certificate authority</button></div>
+    </div></div>`;
   const dir = String(ca.path || "/opt/lanpulse/data/lanpulse-ca.pem");
   const lead = ca.status === "pending"
     ? "HTTPS starts when LanPulse restarts (button above). Install this first and the browser won't warn at all after the restart."
@@ -132,6 +140,15 @@ function caBlock(ca) {
 function wireCaBlock() {
   const on = $("sy_ca_on");
   if (on) on.onclick = () => { $("sy_https").checked = true; $("sy_https").dispatchEvent(new Event("input")); $("sySave").click(); };
+  const ad = $("sy_ca_adopt");
+  if (ad) ad.onclick = async () => {
+    if (!confirm("Switch HTTPS to LanPulse's own certificate authority? After the restart browsers warn once until you install the new CA certificate on each device.")) return;
+    ad.disabled = true;
+    const r = await api("/api/system/ca/adopt", "POST", {}, true);
+    if (!r || r.error) { ad.disabled = false; toast(r?.error || "Couldn't switch the certificate."); return; }
+    drawSystem($("setBody"), r);
+    toast("CA ready. Download and install it, then restart LanPulse.");
+  };
   const b = $("sy_ca_copy");
   if (!b) return;
   b.onclick = async () => {

@@ -60,6 +60,18 @@ def openssl(*args):
     subprocess.run(["openssl", *args], check=True, capture_output=True)
 
 
+def issue_from_other_ca(work: pathlib.Path, cert: pathlib.Path, key: pathlib.Path):
+    """A certificate from the user's own CA (not LanPulse's): LanPulse must never replace it."""
+    ca_dir = pathlib.Path(tempfile.mkdtemp(dir=work))
+    openssl("req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "30", "-subj", "/CN=Home Root CA",
+            "-keyout", str(ca_dir / "ca.key"), "-out", str(ca_dir / "ca.pem"))
+    openssl("req", "-new", "-newkey", "rsa:2048", "-nodes", "-subj", "/CN=lanpulse.home.example",
+            "-keyout", str(key), "-out", str(ca_dir / "r.csr"))
+    openssl("x509", "-req", "-in", str(ca_dir / "r.csr"), "-CA", str(ca_dir / "ca.pem"), "-CAkey", str(ca_dir / "ca.key"),
+            "-set_serial", "5", "-days", "30", "-out", str(cert))
+    shutil.rmtree(ca_dir)
+
+
 @unittest.skipUnless(HAVE_OPENSSL, "openssl not installed")
 class LocalCA(unittest.TestCase):
     def setUp(self):
@@ -138,12 +150,11 @@ class LocalCA(unittest.TestCase):
                 "-keyout", str(self.d / "key.pem"), "-out", str(self.d / "cert.pem"))
         self.assertTrue(httpscert.is_ours(self.d / "cert.pem", self.d))
         cert, key = self.make()
-        self.assertTrue((self.d / "cert.pem.self-signed-old").exists())
+        self.assertTrue(list(self.d.glob("cert.pem.replaced-*")), "the old certificate is kept")
         self.assertIsNone(handshake(cert, key, str(self.d / httpscert.CA_CERT), "localhost"))
 
     def test_your_own_certificate_is_never_replaced(self):
-        openssl("req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "30", "-subj", "/CN=my.home.example",
-                "-keyout", str(self.d / "key.pem"), "-out", str(self.d / "cert.pem"))
+        issue_from_other_ca(self.d, self.d / "cert.pem", self.d / "key.pem")
         before = (self.d / "cert.pem").read_bytes()
         self.assertFalse(httpscert.is_ours(self.d / "cert.pem", self.d))
         self.make()
@@ -151,6 +162,25 @@ class LocalCA(unittest.TestCase):
         self.assertFalse((self.d / httpscert.CA_CERT).exists())
         # a certificate somewhere else is not ours either
         self.assertFalse(httpscert.is_ours(pathlib.Path("/etc/ssl/certs/x.pem"), self.d))
+
+    def test_any_self_signed_certificate_in_the_data_folder_is_upgraded(self):
+        # older installs: other names, an IP as the name, no SAN, an EC key, a short validity
+        for args in (["-subj", "/CN=192.168.0.208"], ["-subj", "/CN=NetMapper/O=home"],
+                     ["-subj", "/CN=lanpulse", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1"],
+                     ["-subj", "/C=US/CN=lanpulse.lan", "-days", "365"]):
+            with self.subTest(args=args):
+                for f in self.d.iterdir():
+                    f.unlink()
+                extra = list(args)
+                if "-newkey" not in extra:
+                    extra += ["-newkey", "rsa:2048"]
+                if "-days" not in extra:
+                    extra += ["-days", "3650"]
+                openssl("req", "-x509", "-nodes", *extra, "-keyout", str(self.d / "key.pem"), "-out", str(self.d / "cert.pem"))
+                self.assertTrue(httpscert.is_ours(self.d / "cert.pem", self.d))
+                cert, key = self.make()
+                self.assertTrue((self.d / httpscert.CA_CERT).exists())
+                self.assertIsNone(handshake(cert, key, str(self.d / httpscert.CA_CERT), "localhost"))
 
     def test_fingerprint_matches_openssl(self):
         self.make()
@@ -302,6 +332,56 @@ class CADownloadRoute(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("PRIVATE KEY", body)
         # the server certificate made now is the one used after the restart
         self.assertTrue(httpscert.is_ours(self.d / "cert.pem", self.d))
+
+    async def test_switching_to_lanpulse_ca_from_your_own_certificate(self):
+        import alerts
+        self.nm.save_settings = lambda: None
+        issue_from_other_ca(self.d, self.d / "cert.pem", self.d / "key.pem")
+        before = (self.d / "cert.pem").read_bytes()
+        self.nm.settings = alerts.with_defaults({"system": {"https": True, "cert": str(self.d / "cert.pem"),
+                                                            "key": str(self.d / "key.pem")}})
+        self.nm.args.cert, self.nm.args.key = str(self.d / "cert.pem"), str(self.d / "key.pem")
+        status, v = await self.get("/api/system")
+        self.assertEqual(v["ca"]["status"], "custom")
+        self.assertTrue(v["ca"]["in_data"])
+        status, _ = await self.get("/api/system/ca.crt")
+        self.assertEqual(status, 404)
+        # needs a login
+        self.nm.auth.enabled = False
+        status, _ = await self.post("/api/system/ca/adopt", {})
+        self.assertEqual(status, 403)
+        self.nm.auth.enabled = True
+        status, v = await self.post("/api/system/ca/adopt", {})
+        self.assertEqual(status, 200, v)
+        self.assertEqual(v["ca"]["status"], "pending")
+        self.assertIn("certificate", v["pending"])
+        backups = list(self.d.glob("cert.pem.replaced-*"))
+        self.assertEqual(len(backups), 1)
+        self.assertEqual(backups[0].read_bytes(), before, "the old certificate is kept, not deleted")
+        self.assertTrue(list(self.d.glob("key.pem.replaced-*")))
+        self.assertTrue(httpscert.is_ours(self.d / "cert.pem", self.d))
+        self.assertEqual(self.nm.settings["system"]["cert"], str(self.d / "cert.pem"))
+        status, body = await self.get("/api/system/ca.crt")
+        self.assertEqual(status, 200)
+        self.assertNotIn("PRIVATE KEY", body)
+
+    async def test_switching_leaves_a_certificate_outside_the_data_folder_alone(self):
+        import alerts
+        self.nm.save_settings = lambda: None
+        elsewhere = pathlib.Path(tempfile.mkdtemp(dir=self.d.parent))
+        try:
+            issue_from_other_ca(elsewhere, elsewhere / "c.pem", elsewhere / "k.pem")
+            before = (elsewhere / "c.pem").read_bytes()
+            self.nm.settings = alerts.with_defaults({"system": {"https": True, "cert": str(elsewhere / "c.pem"),
+                                                                "key": str(elsewhere / "k.pem")}})
+            self.nm.args.cert = str(elsewhere / "c.pem")
+            status, v = await self.post("/api/system/ca/adopt", {})
+            self.assertEqual(status, 200, v)
+            self.assertEqual((elsewhere / "c.pem").read_bytes(), before)
+            self.assertEqual(self.nm.settings["system"]["cert"], str(self.d / "cert.pem"))
+            self.assertEqual(v["ca"]["status"], "pending")
+        finally:
+            shutil.rmtree(elsewhere)
 
     async def test_own_certificate_in_settings_is_not_replaced_when_https_is_saved(self):
         import alerts
