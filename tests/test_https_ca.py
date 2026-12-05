@@ -401,10 +401,10 @@ class CADownloadRoute(unittest.IsolatedAsyncioTestCase):
 
     async def test_own_certificate_in_settings_is_not_replaced_when_https_is_saved(self):
         import alerts
-        openssl("req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "30", "-subj", "/CN=mine",
-                "-keyout", str(self.d / "mine.key"), "-out", str(self.d / "mine.pem"))
-        self.nm.settings = alerts.with_defaults({"system": {"https": True, "cert": str(self.d / "mine.pem"),
-                                                            "key": str(self.d / "mine.key")}})
+        # A certificate issued by another CA must remain custom even when stored in LanPulse's data folder.
+        issue_from_other_ca(self.d, self.d / "cert.pem", self.d / "key.pem")
+        self.nm.settings = alerts.with_defaults({"system": {"https": True, "cert": str(self.d / "cert.pem"),
+                                                            "key": str(self.d / "key.pem")}})
         status, v = await self.get("/api/system")
         self.assertEqual(v["ca"]["status"], "custom")
         self.assertFalse((self.d / httpscert.CA_CERT).exists())
