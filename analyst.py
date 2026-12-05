@@ -1185,6 +1185,8 @@ def _lean_sessions(sessions: list) -> tuple[list, dict]:
         if g is None:
             groups[key] = g = {"rec": r, "ids": [], "starts": [], "durations": [], "logins": {}}
         g["ids"].append(r.get("id"))
+        if isinstance(r.get("score"), (int, float)):
+            g.setdefault("scores", []).append(r["score"])
         g["starts"].append(r.get("start"))
         if r.get("duration") is not None:
             g["durations"].append(r["duration"])
@@ -1208,6 +1210,8 @@ def _lean_sessions(sessions: list) -> tuple[list, dict]:
             merged["sessions_per_day"] = _per_day(starts)
         if g["durations"]:
             merged["duration_range"] = [min(g["durations"]), max(g["durations"])]
+        if g.get("scores"):
+            merged["score_range"] = [min(g["scores"]), max(g["scores"])]
         out.append(merged)
     return out, glossary
 
