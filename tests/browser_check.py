@@ -436,6 +436,17 @@ def main() -> int:
                     if not geo["statusFirst"] or not geo["statusAboveControls"]:
                         problems.append("[tablet topology] status and controls are not in the expected top order")
                 page.screenshot(path=os.path.join(ROOT, "browser-tablet-topology.png"))
+                # Desktop default: the longest action bar and all four view modes share one line.
+                page.set_viewport_size({"width": 1400, "height": 900})
+                desktop_toolbar = page.evaluate("""() => {
+                  const rows = [...document.querySelectorAll('.topo-bar .tp-toolbar-row')];
+                  const box = key => rows.find(r => r.dataset.row === key)?.getBoundingClientRect();
+                  const controls = box('controls'), views = box('views');
+                  return !!controls && !!views && Math.abs(controls.top - views.top) < 4;
+                }""")
+                if not desktop_toolbar:
+                    problems.append("[desktop topology] view tabs should sit alongside the main controls")
+                page.set_viewport_size({"width": 840, "height": 900})
                 # The side panel keeps its normal size on a tablet and gets wider only when asked.
                 widths = page.evaluate("""() => {
                   const p = document.getElementById('panel'); p.classList.add('open');
