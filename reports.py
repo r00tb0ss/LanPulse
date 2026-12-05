@@ -26,6 +26,15 @@ _CTRL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 _MD_CELL = re.compile(r"^\s*\|.*\|\s*$")
 
 
+def _signed(points) -> str:
+    """Score evidence points as shown in reports: +25, or -30 for an allowance that lowers the score."""
+    try:
+        n = int(points or 0)
+    except (TypeError, ValueError):
+        return str(points)
+    return f"-{-n}" if n < 0 else f"+{n}"
+
+
 def md_blocks(doc: Doc, text: str):
     """An AI answer's Markdown (headings, bullets, pipe tables, bold, code) as report blocks. Only the structure is kept;
     everything stays escaped text, and indicators are defanged like the rest of the report."""
@@ -218,7 +227,7 @@ def build_sample(a: dict, g: dict | None, inv: dict | None, sessions_note: str =
     if a.get("score_evidence"):
         doc.h("Why this score")
         doc.table(["Indicator", "Points", "Confidence", "Source", "Explanation"],
-                  [[e.get("label"), f"+{e.get('points')}", e.get("confidence"), e.get("source"),
+                  [[e.get("label"), _signed(e.get('points')), e.get("confidence"), e.get("source"),
                     inert((e.get("explanation") or "") + (f" Evidence: {e['evidence']}" if e.get("evidence") else ""), 500)] for e in a["score_evidence"]],
                   [3, 1, 1.4, 2, 6])
     for n in (a.get("notes") or [])[:10]:
@@ -1019,7 +1028,7 @@ def build_malware(samples: dict, details: list[dict], yara: dict | None, hours: 
                 ("Saved as", inert(", ".join(a.get("names") or []))), ("Source addresses", ", ".join(a.get("ips") or [])[:300]),
                 ("Looks like", ", ".join(a.get("families") or [])), ("Behaviour tags", ", ".join(a.get("tags") or []))])
         if a.get("score_evidence"):
-            doc.table(["Why this score", "Points", "Source", "Explanation"], [[e.get("label"), f"+{e.get('points')}", e.get("source"), e.get("explanation")] for e in a["score_evidence"]], [3, 1, 2, 6])
+            doc.table(["Why this score", "Points", "Source", "Explanation"], [[e.get("label"), _signed(e.get('points')), e.get("source"), e.get("explanation")] for e in a["score_evidence"]], [3, 1, 2, 6])
         beh = (a.get("script_analysis") or {}).get("behaviors") or []
         if beh:
             doc.table(["Behaviour", "ATT&CK", "Confidence", "Example"], [[b.get("label"), b.get("attack"), b.get("confidence"),

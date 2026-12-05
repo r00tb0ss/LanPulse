@@ -277,12 +277,12 @@ def find_iocs(text: str, limit: int = 40) -> dict:
 CMD_RULES = [
     ("download", "Downloads a file", "T1105", 25, r"\b(wget|curl|tftp|ftpget|ftp)\b(?!.*://(?:localhost|127\.|\[::1\]))(?!.*\s127\.\d+\.\d+\.\d+).*(://|\s\d+\.\d+\.\d+\.\d+)|\btftp\s+-"),
     ("pipe-to-shell", "Pipes a download straight into a shell", "T1059.004", 35, r"\b(curl|wget)\b[^|;]*\|\s*(sudo\s+)?(ba|da)?sh\b"),
-    ("make-executable", "Makes a file executable", "T1222.002", 15, r"\bchmod\s+(?:[ugoa]*\+x|[0-7]{3,4})\b"),
-    ("run-dropped-file", "Runs a file it just wrote", "T1059.004", 20, r"(?:^|[;&|]\s*|\s)(?:\./[\w.\-]+|sh\s+[\w./][\w./\-]*\.sh|bash\s+[\w./][\w./\-]*)(?:\s|$|;)"),
+    ("make-executable", "Makes a file executable", "T1222.002", 15, r"\bchmod\s+(?:-[A-Za-z]+\s+)*(?:[ugoa]*\+[rwst]*x|(?=[0-7]{3,4}\b)[0-7]*[1357][0-7]*)\b"),
+    ("run-dropped-file", "Runs a file it just wrote", "T1059.004", 20, r"(?:^|[;&|({!]\s*|\b(?:sudo|nohup|exec|then|do|else|setsid)\s+)(?:\./[\w.\-]+|sh\s+[\w./][\w./\-]*\.sh|bash\s+[\w./][\w./\-]*)(?:\s|$|;)"),
     ("reverse-shell", "Opens a reverse shell", "T1059.004", 40, r"bash\s+-i\b[^;\n]*/dev/tcp/|\bnc(?:at)?\b[^;|]*\s-e\b|bash\s+-i\s*>?&|\bmkfifo\b[^\n]*\b(?:nc|ncat|netcat|telnet|openssl|socat)\b|socket\.socket.*connect"),
-    ("persistence-cron", "Installs a scheduled task", "T1053.003", 25, r"\bcrontab\b(?!\s+-l\b)|/etc/cron|/var/spool/cron"),
+    ("persistence-cron", "Installs a scheduled task", "T1053.003", 25, r"\bcrontab\s+(?!-l\b)[-\w./~$\"']|/etc/cron|/var/spool/cron"),
     ("persistence-startup", "Adds itself to startup", "T1546", 25, r"(?:>>?|\btee\b|\bsed\s+-i|\bcp\b|\bmv\b|\bln\s+-s)[^\n]*(?:rc\.local|/etc/init\.d|\.bashrc|\.profile)|update-rc\.d|ld\.so\.preload"),
-    ("ssh-key-plant", "Plants its own SSH key", "T1098.004", 35, r"(?:>>?|\btee\b|\bcp\b|\bmv\b|\binstall\b)[^\n]*authorized_keys|\bssh-copy-id\b"),
+    ("ssh-key-plant", "Plants its own SSH key", "T1098.004", 50, r"(?:>>?|\btee\b|\bcp\b|\bmv\b|\binstall\b)[^\n]*authorized_keys|\bssh-copy-id\b"),
     ("account-change", "Creates or changes accounts and passwords", "T1136.001", 25, r"\b(?:useradd|adduser|usermod|chpasswd)\b|(?:^|[;&|]\s*)(?:sudo\s+)?passwd\b(?!\s+-{1,2}h)"),
     ("recon", "Looks around the system", "T1082", 5, r"\b(uname|lscpu|nproc|hostname|whoami|lspci|lsb_release|free\s+-[mgh]|df\s+-h|uptime)\b|/proc/(cpuinfo|meminfo|version)|/etc/(passwd|issue|os-release|shadow)"),
     ("recon-network", "Looks at the network setup", "T1016", 5, r"\b(ifconfig|ip\s+(a|addr|route)|netstat|ss\s+-|arp\s+-a)\b|/proc/net"),
@@ -291,13 +291,13 @@ CMD_RULES = [
     ("credential-dump-shadow", "Reads the local shadow password database", "T1003.008", 30, r"(?:^|[;&|]\s*)(?:sudo\s+)?(?:cat|less|more|head|tail|grep|awk|sed)\s+[^\n]*/etc/shadow\b"),
     ("ssh-private-key-access", "Reads a local SSH private key", "T1552.004", 30, r"(?:^|[;&|]\s*)(?:sudo\s+)?(?:cat|less|more|head|tail|grep|awk|sed)\s+[^\n]*(?:/root/\.ssh/id_[^\s]*|/home/[^/\s]+/\.ssh/id_[^\s]*)"),
     ("credential-access", "Accesses local credential material (specific technique depends on artifact)", "Evidence-dependent", 0, r"(?:^|[;&|]\s*)(?:sudo\s+)?(?:cat|less|more|head|tail|grep|awk|sed)\s+[^\n]*(?:/etc/shadow|/root/\.ssh/id_[^\s]*|/home/[^/\s]+/\.ssh/id_[^\s]*)"),
-    ("container-escape", "Attempts to access the host from a container", "T1611", 35, r"(?:^|[;&|]\s*)(?:sudo\s+)?nsenter\b|/proc/1/root|mount\s+[^\n]*\s/host(?:\s|$)|(?:docker|curl|wget)[^\n]*/var/run/docker\.sock|curl\s+[^\n]*--unix-socket\s+/var/run/docker\.sock"),
+    ("container-escape", "Attempts to access the host from a container", "T1611", 35, r"(?:^|[;&|]\s*)(?:sudo\s+)?nsenter\b|/proc/1/root|mount\s+[^\n]*\s/host(?:\s|$)|\bdocker\s[^\n;&|]*(?:-H\s*|-v\s*|--volume[=\s]|--host[=\s])(?:unix://)?/var/run/docker\.sock|(?:curl|wget)\s[^\n]*/var/run/docker\.sock|curl\s+[^\n]*--unix-socket\s+/var/run/docker\.sock"),
     ("persistence-systemd", "Enables or installs a systemd service", "T1543.002", 25, r"(?:^|[;&|]\s*)(?:sudo\s+)?systemctl\s+enable\s+[^\s;]+|(?:tee|cp|mv|install)\s+[^\n]*/etc/systemd/system/[^\s;]+\.service|(?:echo|printf)\b[^\n]*>\s*/etc/systemd/system/[^\s;]+\.service"),
     ("miner", "Cryptocurrency mining", "T1496", 40, r"(?:^|[;&|]\s*)(?:sudo\s+)?(?:nohup\s+)?(?:\./)?(?:xmrig|minerd|cpuminer(?:-multi)?)\b|stratum\+(?:tcp|ssl)://"),
     ("ssh-scan", "Scans for exposed SSH servers", "T1046", 30, r"\bzmap\b[^;\n]*-p\s*22|\bmasscan\b[^;\n]*\b22\b"),
     ("ssh-password-attack", "Automates SSH password attempts", "T1110.001", 35, r"\bsshpass\b"),
     ("miner-cleanup", "Removes competing miners or bot processes", "T1489", 15, r"\bkillall\b[^;\n]*(?:minerd|cpuminer|xmrig|kaiten)|\brm\s+-rf\b[^;\n]*(?:cpuminer|minerd|kaiten)"),
-    ("kill-processes", "Kills other processes (often rival malware)", "T1489", 15, r"\b(?:pkill|killall)\b(?!\s+-(?:HUP|USR[12]|0|s\s+(?:HUP|USR[12]))\b)|\bkill\s+-9\b|\bxargs\s+kill\b"),
+    ("kill-processes", "Kills other processes (often rival malware)", "T1489", 15, r"(?:^|[;&|({]\s*|\b(?:sudo|xargs|nohup|exec|then|do|else)\s+|/)(?:pkill|killall)\s+(?!-(?:HUP|USR[12]|0|s\s+(?:HUP|USR[12]))\b)|\bkill\s+-9\b|\bxargs\s+kill\b"),
     ("disable-defenses", "Turns off security tools", "T1562.001", 30, r"ufw\s+disable|setenforce\s+0|iptables\s+-F|service\s+\w*(firewall|apparmor|selinux)\w*\s+stop|systemctl\s+(stop|disable)\s+\w*(firewall|apparmor|auditd)|chattr\s+-i"),
     ("cover-tracks", "Erases its tracks", "T1070.003", 25, r"history\s+-c|unset\s+HISTFILE|HISTSIZE=0|HISTFILE=/dev/null|rm\s+-r?f?\s+[^;]*(?:/var/log/?(?:\*|\s|$|;)|/var/log/(?:wtmp|btmp|lastlog|auth\.log|secure|messages|syslog|audit)|\.bash_history)|(?<![>&\d])>\s*/var/log/(?:wtmp|btmp|lastlog|auth\.log|secure|messages|syslog)|(?:^|[;&|]\s*)(?:sudo\s+)?(?:/usr/bin/)?shred\s+[-\w/~.$]"),
     ("iot-botnet-probe", "Probes for a router or IoT shell (botnet style)", "T1059.004", 20,
@@ -309,9 +309,58 @@ TAG_INFO = {t: {"label": lab, "attack": att, "weight": w} for t, lab, att, w, _ 
 TAG_INFO["lanpulse-scan"] = {"label": "LanPulse's own scan", "attack": "", "weight": 0}
 
 
+_MSG_START = re.compile(r"(?:^|[;&|({]|\b(?:then|do|else)\b)\s*(?:echo|printf)\b")
+_PERSIST_TAGS = ("persistence-cron", "persistence-startup", "persistence-systemd")
+
+
+def _strip_messages(cmd: str) -> str:
+    """Blank the text of echo/printf commands that only print to the terminal. An installer that prints
+    "run: curl https://... | bash" or "sudo ./wizard.sh --upgrade" as advice is not running it. The text stays when
+    the output goes anywhere (> file, | crontab, | sh) or the text runs something itself ($(...) or backticks).
+    One left-to-right pass per message, so the cost stays linear."""
+    if "echo" not in cmd and "printf" not in cmd:
+        return cmd
+    out, pos = [], 0
+    for m in _MSG_START.finditer(cmd):
+        if m.start() < pos:
+            continue
+        i, quote, n = m.end(), "", len(cmd)
+        while i < n:
+            c = cmd[i]
+            if quote:
+                if c == "\\" and quote == '"':
+                    i += 2
+                    continue
+                if c == quote:
+                    quote = ""
+            elif c in "'\"":
+                quote = c
+            elif c == "\\":
+                i += 2
+                continue
+            elif c in ";&|<>)}\n":
+                break
+            i += 1
+        end = min(i, n)
+        span = cmd[m.end():end]
+        # Anything later on the line that redirects or pipes may take this output, as in (crontab -l; echo '...') | crontab -
+        goes_somewhere = re.search(r"[<>]|(?<!\|)\|(?!\|)", cmd[end:]) is not None
+        if goes_somewhere or "$(" in span or "`" in span:
+            continue
+        out.append(cmd[pos:m.end()])
+        out.append(' ""')
+        pos = end
+    out.append(cmd[pos:])
+    return "".join(out)
+
+
 def classify_command(cmd: str) -> list[str]:
-    cmd = cmd.strip()
-    return [t for t, _, _, _, rx in _CMD_RULES if rx.search(cmd)]
+    cmd = _strip_messages(cmd.strip())
+    tags = [t for t, _, _, _, rx in _CMD_RULES if rx.search(cmd)]
+    if re.match(r"(?:sudo\s+)?rm\s+-", cmd) and not re.search(r"[;&|`]|\$\(", cmd):
+        # One rm naming /etc/cron.d/x or a .service file removes a scheduled task; it does not install one.
+        tags = [t for t in tags if t not in _PERSIST_TAGS]
+    return tags
 
 
 def analyze_commands(cmds: list[str]) -> dict:
@@ -549,7 +598,8 @@ def analyze_script(data: bytes) -> dict:
         add("irc-command-exec", "Executes decoded shell commands received over IRC", "T1059.004", "high",
             r"PRIVMSG|base64\s+-d|bash\s+-c")
     cleanup = re.search(r"\bkillall\b[^;\n]{0,500}(?:minerd|cpuminer|xmrig|kaiten)|\brm\s+-rf\b[^;\n]{0,500}(?:cpuminer|minerd|kaiten)", text, re.I)
-    active_miner = re.search(r"^\s*(?:sudo\s+)?(?:nohup\s+)?(?:\./)?(?:xmrig|minerd|cpuminer(?:-multi)?)\b|stratum\+(?:tcp|ssl)://", text, re.I | re.M)
+    # [ \t]* rather than \s*: with re.M, \s* runs across blank lines, so a file of newlines took minutes (quadratic).
+    active_miner = re.search(r"^[ \t]*(?:sudo\s+)?(?:nohup\s+)?(?:\./)?(?:xmrig|minerd|cpuminer(?:-multi)?)\b|stratum\+(?:tcp|ssl)://", text, re.I | re.M)
     if cleanup and not active_miner:
         add("competitor-cleanup", "Kills or removes competing miners and bot processes", "T1489", "high",
             r"killall\b[^;\n]{0,500}(?:minerd|cpuminer|xmrig|kaiten)|rm\s+-rf\b[^;\n]{0,500}(?:cpuminer|minerd|kaiten)")
@@ -700,6 +750,109 @@ def _archive_summary(data: bytes, children: list | None) -> tuple[dict, list]:
     return summary, analysed
 
 
+# Rewrites LanPulse makes so a script reads top to bottom. Every script with variables or loops gets them, so on their
+# own they are not hiding anything; whatever they reveal is still scored through the rewritten commands.
+READABILITY_REWRITES = frozenset({"variables joined", "loop written out for each value"})
+
+# What a maintained installer looks like, beside what it does. Installing services, downloading from named sites,
+# making files executable and tidying up are exactly what installers are for, so in a script that shows several of
+# these traits and none of the behaviours below, those routine actions together count for little.
+_INSTALLER_TRAITS = (
+    ("installs packages with a package manager",
+     re.compile(r"\b(?:apt-get|apt|yum|dnf|zypper|apk|pacman|brew|pip3?|npm)\s+(?:-\S+\s+)*(?:install|add|-S)\b")),
+    ("checks checksums or signatures",
+     re.compile(r"\bsha(?:256|512|1)?sum\b|\bshasum\b|\bgpg\s+(?:--\S+\s+)*--(?:verify|dearmor|import)|signed-by=|\bcosign\s+verify|\bminisign\b")),
+    ("has usage or help text", re.compile(r"\busage\s*\(\)|\bUsage:|--help\b", re.I)),
+    ("stops on errors (set -e)", re.compile(r"^[ \t]*set[ \t]+-[a-z]*e|^[ \t]*set[ \t]+-o[ \t]+errexit", re.M)),
+    ("is organised into functions", None),
+    ("is long and structured (150+ commands)", None),
+)
+ROUTINE_INSTALL_TAGS = frozenset({"download", "pipe-to-shell", "make-executable", "run-dropped-file", "deletes-files",
+                                  "persistence-cron", "persistence-startup", "persistence-systemd", "account-change",
+                                  "kill-processes", "process-discovery", "account-discovery", "recon", "recon-network"})
+ROUTINE_INSTALL_CAP = 20
+
+
+def installer_traits(text: str, command_lines: int) -> list[str]:
+    """Which installer traits a script shows (see _INSTALLER_TRAITS)."""
+    found = [label for label, rx in _INSTALLER_TRAITS if rx is not None and rx.search(text)]
+    if len(re.findall(r"^[ \t]*(?:function[ \t]+)?[A-Za-z_][\w-]*[ \t]*\(\)[ \t]*\{?[ \t]*$", text, re.M)) >= 5:
+        found.append(_INSTALLER_TRAITS[4][0])
+    if command_lines >= 150:
+        found.append(_INSTALLER_TRAITS[5][0])
+    return found
+
+
+# Any one of these means the script is not treated as an ordinary installer, however tidy it looks.
+INSTALLER_BLOCK_TAGS = frozenset({"reverse-shell", "miner", "miner-cleanup", "ssh-key-plant", "ssh-password-attack",
+                                  "ssh-scan", "cover-tracks", "disable-defenses", "credential-dump-shadow",
+                                  "ssh-private-key-access", "credential-access", "container-escape", "iot-botnet-probe"})
+INSTALLER_BLOCK_BEHAVIORS = frozenset({"irc-c2", "ssh-worm", "ssh-passwords", "irc-command-exec", "competitor-cleanup",
+                                       "miner-execution", "credential-access", "firewall-tampering", "boot-persistence",
+                                       "account-tampering", "ssh-key-artifact"})
+_HIDDEN_DROP = re.compile(r"(?:/tmp|/dev/shm|/var/tmp|/run/user/\d+)/\.[\w.-]|(?:^|[\s;&|])\./\.[\w-]", re.M)
+
+
+_LAN_NETS = tuple(ipaddress.ip_network(n) for n in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "127.0.0.0/8",
+                                                     "169.254.0.0/16", "100.64.0.0/10", "::1/128", "fc00::/7", "fe80::/10"))
+
+
+def _off_lan_ip(s: str) -> bool:
+    """True for an IP address outside the LAN and loopback ranges. Installers name names; a download from a bare
+    address on the internet (documentation ranges included, since samples use them) is how droppers fetch payloads."""
+    try:
+        a = ipaddress.ip_address(s)
+    except ValueError:
+        return False
+    return not any(a in n for n in _LAN_NETS if n.version == a.version)
+
+
+def _installer_context(text: str, cmd_lines: list[str], tags: list[str], script_analysis: dict, deob) -> list[str]:
+    """The installer traits of a script that has at least three of them and none of the blocking signs, else []."""
+    if not text or set(tags) & INSTALLER_BLOCK_TAGS:
+        return []
+    if {b["id"] for b in (script_analysis or {}).get("behaviors", [])} & INSTALLER_BLOCK_BEHAVIORS:
+        return []
+    traits = installer_traits(text, len(cmd_lines))
+    if len(traits) < 3:
+        return []
+    urls = [u["value"] for u in (script_analysis or {}).get("iocs", {}).get("urls", [])]
+    if any(_off_lan_ip(re.sub(r"^\w+(?:\+\w+)?://(?:[^@/]*@)?\[?([^/:\]]+).*", r"\1", u)) for u in urls):
+        return []
+    if _HIDDEN_DROP.search(text) or any(_off_lan_ip(ip) for ln in cmd_lines if "download" in classify_command(ln)
+                                        for ip in RE_IP.findall(ln)):
+        return []
+    if any(h["data"][:4] == b"\x7fELF" or h["data"][:2] == b"MZ"
+           for h in staticlook.decode_blobs(text[:400_000])):         # a program hidden inside the script
+        return []
+    return traits
+
+
+_HEREDOC = re.compile(r"<<-?\s*(['\"]?)([A-Za-z_][\w]*)\1")
+
+
+def _command_lines(text: str) -> list[str]:
+    """Lines of a script worth matching against CMD_RULES: no blanks or comments, and no help or banner text that
+    `cat <<EOF` prints to the terminal. A here-document written to a file or piped on (cat > /etc/cron.d/x <<EOF,
+    cat <<EOF | sh) is kept, since what it writes is what the script does."""
+    out, end_word = [], None
+    for ln in text.splitlines():
+        s = ln.strip()
+        if end_word is not None:
+            if s == end_word:
+                end_word = None
+            continue
+        if not s or s.startswith("#"):
+            continue
+        m = _HEREDOC.search(s)
+        if m and re.match(r"(?:\w+=\S*\s+)*cat\b", s) and not re.search(r"[>|]", s[:m.start()] + s[m.end():]):
+            end_word = m.group(2)
+        out.append(ln)
+        if len(out) >= MAX_CMDS:
+            break
+    return out
+
+
 def analyze_sample(data: bytes, nested: bool = False, children: list | None = None) -> dict:
     """Static look at one captured file. Never runs it. An archive is unpacked in memory and each file in it analysed
     (not when nested, which is how its members are analysed); a shell script is also deobfuscated. When children is
@@ -721,13 +874,14 @@ def analyze_sample(data: bytes, nested: bool = False, children: list | None = No
         notes.append(f"Built for {ident['arch']}: aimed at routers and IoT devices rather than PCs.")
     families.extend(family_hints(blob))
     script_tags, script_analysis, deob, archive, archive_files = {}, {}, None, None, []
+    readable, cmd_lines = "", []
     if ident["kind"] in ("script", "text", "web"):
         text = data[:200_000].decode("latin-1", "replace")
         deob = deobfuscation_view(data[:scriptlook.MAX_INPUT].decode("latin-1", "replace"))
         plain = deob.pop("_full")
         readable = plain if deob["changed"] else text
-        lines = [ln for ln in readable.splitlines() if ln.strip() and not ln.strip().startswith("#")][:MAX_CMDS]
-        ca = analyze_commands(lines)
+        cmd_lines = _command_lines(readable)
+        ca = analyze_commands(cmd_lines)
         script_tags = {"tags": ca["tags"], "score": ca["score"]}
         script_analysis = analyze_script(data)
         if deob["changed"]:
@@ -775,10 +929,11 @@ def analyze_sample(data: bytes, nested: bool = False, children: list | None = No
                          "confidence": "heuristic", "source": "text inside the file",
                          "explanation": "Text in the file resembles a known family. A hint, not a verdict."})
         score = min(100, score + 25)
-    if deob and deob["techniques"]:
+    hiding = [t for t in (deob or {}).get("techniques", []) if t["how"] not in READABILITY_REWRITES]
+    if hiding:
         evidence.append({"label": "Obfuscated script", "points": min(10, 100 - min(score, 100)), "confidence": "heuristic",
                          "source": "script deobfuscation",
-                         "explanation": "Hides its commands with " + ", ".join(t["how"] for t in deob["techniques"][:4])
+                         "explanation": "Hides its commands with " + ", ".join(t["how"] for t in hiding[:4])
                                         + ". LanPulse rewrote it by reading alone (T1027)."})
         score = min(100, score + 10)
     if deob and len({b["arch"] for b in deob["arch_binaries"]}) >= 3:
@@ -789,6 +944,26 @@ def analyze_sample(data: bytes, nested: bool = False, children: list | None = No
                          "confidence": "heuristic", "source": "script deobfuscation",
                          "explanation": "Names programs built for several processors, typical of IoT botnet droppers."})
         score = min(100, score + 15)
+    if ident["kind"] == "script" and not families and not hiding:
+        installer = _installer_context(readable, cmd_lines, tags, script_analysis, deob)
+        if installer:
+            raw = sum(e["points"] for e in evidence)
+            routine = sum(TAG_INFO[t]["weight"] for t in script_tags.get("tags", []) if t in ROUTINE_INSTALL_TAGS)
+            arch = sum(e["points"] for e in evidence if e["label"] == "Multi-architecture loader")
+            cut = max(0, routine - ROUTINE_INSTALL_CAP) + arch
+            new = max(0, min(100, raw - cut))
+            if new < score:
+                evidence.append({"label": "Looks like a software installer", "points": new - score, "confidence": "heuristic",
+                                 "source": "script structure",
+                                 "explanation": "It " + ", ".join(installer[:4]) + ", and shows no reverse shell, miner, "
+                                 "planted SSH key, password attack, log wiping, disabled defences, raw-IP download or "
+                                 "hidden file. Installing services, downloading from named sites, making files "
+                                 f"executable and cleaning up are what installers do, so together they count for at most "
+                                 f"{ROUTINE_INSTALL_CAP} points. Static reading cannot prove the installer is trustworthy: "
+                                 "check where it came from."})
+                notes.append("Reads like a software installer (" + ", ".join(installer[:3]) + "), so its routine install "
+                             "steps are scored low. Check that it came from the project it claims to be from.")
+                score = new
     if archive:
         for path, _blob, a in archive_files:
             for fam in a["families"]:

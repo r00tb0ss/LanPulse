@@ -176,6 +176,19 @@ def _split_statements(line: str) -> list[str]:
     return parts
 
 
+def _hides_text(escaped: str) -> bool:
+    """True when escapes spell out letters or digits (\\x77\\x67\\x65\\x74 is wget). Colour codes (\\033[1m), \\n, \\t
+    and a lone escaped symbol (printf '\\076') are how scripts format their output, not a way to hide what they run."""
+    letters = 0
+    for m in re.finditer(r"\\x([0-9a-fA-F]{1,2})|\\([0-7]{3})", escaped):
+        code = int(m.group(1), 16) if m.group(1) else int(m.group(2), 8)
+        if chr(code).isalnum():
+            letters += 1
+            if letters >= 2:
+                return True
+    return False
+
+
 class _Rewriter:
     def __init__(self):
         self.vars: dict[str, str] = {}
@@ -297,7 +310,8 @@ class _Rewriter:
             if s is None or s == m.group("data"):
                 return m.group()
             new = m.group("pre") + "'" + s.replace("'", "'\\''") + "'"
-            self.note("escaped characters", m.group(), new)
+            if _hides_text(m.group("data")):
+                self.note("escaped characters", m.group(), new)
             return new
         text = re.sub(r"(?P<pre>\b(?:printf|echo\s+-[neE]*e[neE]*)\s+)(?P<qq>['\"])(?P<data>(?:(?!(?P=qq))[^\n]){0,4000}?\\(?:x[0-9a-fA-F]|[0-7]{3})(?:(?!(?P=qq))[^\n]){0,4000}?)(?P=qq)",
                       escapes, text)
@@ -317,7 +331,8 @@ class _Rewriter:
             if s is None:
                 return m.group()
             new = "'" + s.replace("'", "'\\''") + "'" if re.search(r"[\s;|&<>]", s) else s
-            self.note("escaped characters", m.group(), new)
+            if _hides_text(m.group("data")):
+                self.note("escaped characters", m.group(), new)
             return new
         text = re.sub(r"\$'(?P<data>(?:[^'\\\n]|\\.){1,4000})'", ansi_c, text)
         return text
@@ -327,7 +342,8 @@ class _Rewriter:
         def ifs(m):
             self.note("${IFS} used as a space", m.group(0), "(a space)")
             return " "
-        text = re.sub(r"\$\{IFS\}|\$IFS\b(?:\$9|\$\{9\})?", ifs, text)
+        # OIFS=${IFS} / OIFS="$IFS" saves the separator before changing it; that is not a space in disguise.
+        text = re.sub(r"(?<!=)(?<!=\")(?:\$\{IFS\}|\$IFS\b(?:\$9|\$\{9\})?)", ifs, text)
 
         def empty_vars(m):
             self.note("empty values inserted into words", m.group(0), m.group(1) + m.group(2))
@@ -341,7 +357,8 @@ class _Rewriter:
             parts = re.findall(r"'[^']*'|\"[^\"]*\"|[^'\"]+", m.group())
             if len(parts) < 2:
                 return m.group()
-            self.note("quotes inside words", m.group(), joined)
+            if re.search(r"\w['\"]+\w", m.group()):        # w'g'et hides a word; "/usr/bin"/x or -d'.' is just quoting
+                self.note("quotes inside words", m.group(), joined)
             return joined
         # One unquoted run, then quoted runs each followed by an optional unquoted run. Two unquoted runs can never sit
         # side by side, so a long word followed by a quote cannot be split every possible way (that backtracking took
