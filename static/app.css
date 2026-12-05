@@ -2593,3 +2593,7 @@ body[data-theme="light"] .inc-row.low,body[data-theme="sand"] .inc-row.low,body[
   .topo-bar.tp-toolbar-default .tp-toolbar-rows{grid-template-columns:minmax(0,1fr);grid-template-areas:"status" "controls" "views" "filters" "search"}
   .topo-bar.tp-toolbar-default .tp-toolbar-row[data-row="views"]{justify-self:start}
 }
+
+/* Keep topology toolbar helper text readable on pale themes. */
+body[data-theme="light"] .topo-bar .tp-chipinfo,body[data-theme="light"] .topo-bar .tp-lbl{color:#334155}
+body[data-theme="sand"] .topo-bar .tp-chipinfo,body[data-theme="sand"] .topo-bar .tp-lbl{color:#55402e}
