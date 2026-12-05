@@ -2610,3 +2610,28 @@ body[data-theme="light"] .inc-row.low,body[data-theme="sand"] .inc-row.low,body[
 .net-attention .na-body{display:grid;gap:2px;min-width:0;flex:1}.net-attention .na-body b{font-size:12.5px}.net-attention .na-body span{font-size:11.5px;color:var(--muted);overflow:hidden;text-overflow:ellipsis;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;line-height:1.4}
 .net-attention .btn{flex:none}
 @media(max-width:640px){.net-attention{left:8px;right:8px;top:8px;padding:8px;gap:8px}.net-attention .na-body span{-webkit-line-clamp:1}}
+
+
+/* Default topology layout: status hugs the header, then the full action bar and
+   view tabs share a line. Filters and device search remain visible underneath.
+   Custom drag ordering falls back to the flexible stacked layout. */
+.topo-bar .tp-toolbar-rows{display:flex;flex-direction:column;gap:5px;min-width:0}
+.topo-bar.tp-toolbar-default .tp-toolbar-rows{
+  display:grid;
+  grid-template-columns:minmax(0,1fr) auto;
+  grid-template-areas:"status status" "controls views" "filters filters" "search search";
+  align-items:center;
+  column-gap:10px;
+  row-gap:5px;
+}
+.topo-bar.tp-toolbar-default .tp-toolbar-row[data-row="status"]{grid-area:status}
+.topo-bar.tp-toolbar-default .tp-toolbar-row[data-row="controls"]{grid-area:controls;min-width:0}
+.topo-bar.tp-toolbar-default .tp-toolbar-row[data-row="views"]{grid-area:views;width:auto;justify-self:end}
+.topo-bar.tp-toolbar-default .tp-toolbar-row[data-row="filters"]{grid-area:filters}
+.topo-bar.tp-toolbar-default .tp-toolbar-row[data-row="search"]{grid-area:search}
+.topo-bar.tp-toolbar-default .tp-toolbar-row[data-row="views"] .layout-pick{width:auto}
+.topo-bar.tp-toolbar-default .tp-toolbar-row[data-row="search"] .mapfind{flex:0 1 460px}
+@media(max-width:900px){
+  .topo-bar.tp-toolbar-default .tp-toolbar-rows{grid-template-columns:minmax(0,1fr);grid-template-areas:"status" "controls" "views" "filters" "search"}
+  .topo-bar.tp-toolbar-default .tp-toolbar-row[data-row="views"]{justify-self:start}
+}

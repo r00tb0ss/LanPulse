@@ -656,9 +656,13 @@ function topoBuildBarLayout() {
   const bar = $("topoBar"); if (!bar) return;
   // Five complete bars: topology actions, color/zone controls, status, view tabs,
   // and device search/filters. The two compact navigation/filter bars are movable too.
-  const defaults = ["controls", "filters", "status", "views", "search"];
+  // Put the source/status strip directly under the app header. Keep the full action bar
+  // first, with view modes beside it; filters and device search remain immediately below.
+  const defaults = ["status", "controls", "views", "filters", "search"];
   let saved = []; try { saved = JSON.parse(localStorage.getItem("lp_topo_toolbar_rows") || "[]"); } catch (_) {}
-  const order = Array.isArray(saved) ? saved.filter((k, i) => defaults.includes(k) && saved.indexOf(k) === i) : [];
+  const previousDefault = ["controls", "filters", "status", "views", "search"];
+  const customOrder = Array.isArray(saved) && saved.length > 0 && JSON.stringify(saved) !== JSON.stringify(previousDefault);
+  const order = customOrder ? saved.filter((k, i) => defaults.includes(k) && saved.indexOf(k) === i) : [];
   for (const key of defaults) if (!order.includes(key)) order.push(key);
   const pick = $("layoutPick"), find = $("mapFind");
   for (const node of [pick, find]) if (node && !node._topoToolbarMarker) {
@@ -687,6 +691,7 @@ function topoBuildBarLayout() {
   reset.className = "btn sm"; reset.textContent = "Reset layout"; reset.title = "Restore the default toolbar bar order";
   editorWrap.appendChild(reset);
   bar.replaceChildren(rows, editorWrap);
+  bar.classList.toggle("tp-toolbar-default", !customOrder);
   const editing = !!TOPO.barEdit; bar.classList.toggle("tp-customizing", editing);
   editor.classList.toggle("on", editing);
   editor.innerHTML = editing ? '<i class="fa-solid fa-check"></i> Done' : '<i class="fa-solid fa-grip"></i> Customize bars';

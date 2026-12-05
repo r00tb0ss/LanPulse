@@ -409,9 +409,14 @@ def main() -> int:
                         stage = document.querySelector('.topo-stage'), find = document.getElementById('mapFind');
                   if (!bar || !pick || !stage || !find) return null;
                   const rows = [...bar.querySelectorAll('.tp-toolbar-row')];
+                  const by = key => rows.find(r => r.dataset.row === key)?.getBoundingClientRect();
+                  const status = by("status"), controls = by("controls"), views = by("views");
                   return {rowCount: rows.length, viewsInBar: bar.contains(pick), searchInBar: bar.contains(find),
                           stageBelow: stage.getBoundingClientRect().top >= bar.getBoundingClientRect().bottom - 4,
-                          rowKeys: rows.map(r => r.dataset.row)};
+                          rowKeys: rows.map(r => r.dataset.row),
+                          statusFirst: rows[0]?.dataset.row === "status",
+                          controlsAndViewsAligned: !!controls && !!views && Math.abs(controls.top - views.top) < 4,
+                          statusAboveControls: !!status && !!controls && status.bottom <= controls.top + 4};
                 }""")
                 if geo is None:
                     problems.append("[tablet topology] the topology view did not open")
@@ -424,7 +429,24 @@ def main() -> int:
                         problems.append("[tablet topology] the topology diagram overlaps the toolbar")
                     if set(geo["rowKeys"]) != {"controls", "filters", "status", "views", "search"}:
                         problems.append("[tablet topology] one or more expected toolbar rows are missing")
+                    if not geo["statusFirst"] or not geo["statusAboveControls"]:
+                        problems.append("[tablet topology] source/status strip must sit directly above the main controls")
+                    if geo["controlsAndViewsAligned"]:
+                        problems.append("[tablet topology] compact tablet layout should stack the view tabs below the controls")
+                    if not geo["statusFirst"] or not geo["statusAboveControls"]:
+                        problems.append("[tablet topology] status and controls are not in the expected top order")
                 page.screenshot(path=os.path.join(ROOT, "browser-tablet-topology.png"))
+                # Desktop default: the longest action bar and all four view modes share one line.
+                page.set_viewport_size({"width": 1400, "height": 900})
+                desktop_toolbar = page.evaluate("""() => {
+                  const rows = [...document.querySelectorAll('.topo-bar .tp-toolbar-row')];
+                  const box = key => rows.find(r => r.dataset.row === key)?.getBoundingClientRect();
+                  const controls = box('controls'), views = box('views');
+                  return !!controls && !!views && Math.abs(controls.top - views.top) < 4;
+                }""")
+                if not desktop_toolbar:
+                    problems.append("[desktop topology] view tabs should sit alongside the main controls")
+                page.set_viewport_size({"width": 840, "height": 900})
                 # The side panel keeps its normal size on a tablet and gets wider only when asked.
                 widths = page.evaluate("""() => {
                   const p = document.getElementById('panel'); p.classList.add('open');
