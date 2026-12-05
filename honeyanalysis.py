@@ -542,13 +542,38 @@ FAMILY_HINTS = [
 ]
 _FAMILY = [(lab, re.compile(strong, re.I), [re.compile(w, re.I) for w in (weak or [])], need,
             re.compile(veto, re.I) if veto else None) for lab, strong, weak, need, veto in FAMILY_HINTS]
+# Families whose strong markers are often only the name of a rival that a dropper kills or deletes. A Mirai or miner
+# dropper that runs "pkill -9 kaiten" was named an IRC botnet although it has nothing to do with IRC. For these, a
+# strong marker counts only outside such lines. (Mining dropper / cleaner script keeps kill lists: that is its point.)
+KILL_TARGET_ONLY = {"IRC-controlled Linux botnet"}
+# A line that kills, deletes or lists rivals to kill: pkill/killall/kill/rm/ps|grep, and a "for x in a b c" whose loop
+# kills within the next few lines.
+_KILL_LINE = re.compile(r"\b(?:pkill|killall|kill|rm|pgrep|pidof)\b|\bps\b[^\n]{0,200}\bgrep\b", re.I)
+_FOR_LIST = re.compile(r"^\s*for\s+\w+\s+in\b", re.I)
+
+
+def _without_kill_lines(text: str) -> str:
+    lines = text.splitlines()
+    keep = []
+    for i, ln in enumerate(lines):
+        if _KILL_LINE.search(ln):
+            continue
+        if _FOR_LIST.search(ln) and any(_KILL_LINE.search(x) for x in lines[i + 1:i + 4]):
+            continue
+        keep.append(ln)
+    return "\n".join(keep)
 
 
 def family_hints(text: str) -> list[str]:
     """Family labels whose markers appear in the file's strings, in FAMILY_HINTS order."""
-    out = []
+    out, cleaned = [], None
     for lab, strong, weak, need, veto in _FAMILY:
-        if strong.search(text) or (weak and not (veto and veto.search(text))
+        hit = strong.search(text)
+        if hit and lab in KILL_TARGET_ONLY:
+            if cleaned is None:
+                cleaned = _without_kill_lines(text)
+            hit = strong.search(cleaned)
+        if hit or (weak and not (veto and veto.search(text))
                                    and sum(1 for w in weak if w.search(text)) >= need):
             out.append(lab)
     return out
