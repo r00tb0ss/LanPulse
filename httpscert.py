@@ -115,12 +115,16 @@ def _signed_by_ca(cert: Path, ca: Path) -> bool:
 
 
 def _is_self_signed(cert: Path) -> bool:
-    """Issued by itself. Every certificate install.sh or older LanPulse made is like this (CN=lanpulse, 10 years)."""
+    """Verify the certificate's own signature, not just that its subject and issuer names match.
+
+    Name hashes alone are not proof: a certificate can be issued by a different CA that deliberately uses the
+    same distinguished name. Never replace such a user certificate.
+    """
     try:
-        out = _openssl("x509", "-in", str(cert), "-noout", "-subject_hash", "-issuer_hash").split()
+        _openssl("verify", "-no_check_time", "-check_ss_sig", "-CAfile", str(cert), str(cert))
+        return True
     except (OSError, RuntimeError, subprocess.SubprocessError):
         return False
-    return len(out) == 2 and out[0] == out[1]
 
 
 def is_ours(cert: Path, data_dir: Path) -> bool:
@@ -263,11 +267,18 @@ def make_leaf(data_dir: Path, names: list[str]) -> None:
 
 def backup(data_dir: Path) -> str:
     """Move cert.pem and key.pem aside (never deleted), so a new server certificate can take their place."""
+    data_dir = Path(data_dir)
     stamp = time.strftime("%Y%m%d-%H%M%S")
+    # Multiple explicit switches/retries can happen in one second. Never overwrite an earlier backup.
+    suffix = 0
+    while any((data_dir / f"{name}.replaced-{stamp}{'-' + str(suffix) if suffix else ''}").exists()
+              for name in (LEAF_CERT, LEAF_KEY)):
+        suffix += 1
+    stamp = f"{stamp}{'-' + str(suffix) if suffix else ''}"
     for name in (LEAF_CERT, LEAF_KEY):
-        src = Path(data_dir) / name
+        src = data_dir / name
         if src.exists():
-            os.replace(src, Path(data_dir) / f"{name}.replaced-{stamp}")
+            os.replace(src, data_dir / f"{name}.replaced-{stamp}")
     return stamp
 
 
