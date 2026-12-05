@@ -2524,9 +2524,14 @@ def build_app(nm: LanPulse) -> FastAPI:
         nm.settings = alerts.apply_update(nm.settings, {"services": {"checks": body.get("checks", [])}})
         nm.save_settings()
         keep = {c["id"] for c in nm.settings["services"]["checks"]}
-        for cid in list(nm.services.state):
-            if cid not in keep:
+        removed = set(nm.services.state) - keep
+        with nm.services.lock:
+            for cid in removed:
                 nm.services.state.pop(cid, None)
+                nm.services.db.execute("DELETE FROM hist WHERE id = ?", (cid,))
+                nm.services.db.execute("DELETE FROM incidents WHERE id = ?", (cid,))
+            if removed:
+                nm.services.db.commit()
         nm.services.dirty = True
         out = await asyncio.to_thread(nm.services.summary)
         out["suggestions"] = nm.services.suggestions()
