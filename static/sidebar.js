@@ -38,12 +38,26 @@ function attentionItems() {
     }
     if (d.watched && !d.online) items.push({kind: "offline", rank: 2, d});
   }
+  for (const check of (typeof svcData !== "undefined" ? (svcData?.checks || []) : [])) {
+    if (check.enabled && check.up === false) items.push({kind: "service", rank: 1, name: check.name, detail: check.err || "Service check is failing"});
+  }
+  for (const issue of (typeof healthData !== "undefined" && healthData ? (healthData.items || []) : [])) {
+    if (issue.state === "bad" || issue.state === "warn") items.push({kind: "health", rank: issue.state === "bad" ? 1 : 3, name: issue.name, detail: issue.detail || "Health source needs attention", severity: issue.state});
+  }
   const fresh = devs.filter((d) => !d.trusted).sort((a, b) => (b.first_seen || 0) - (a.first_seen || 0));
   fresh.forEach((d) => items.push({kind: "new", rank: 4, d}));
   return items.sort((a, b) => a.rank - b.rank);
 }
 
 function attnRow(it) {
+  if (it.kind === "service" || it.kind === "health") {
+    const bad = it.kind === "service" || it.severity === "bad";
+    return `<div class="att ${bad ? "bad" : "medium"}">
+      <div class="att-ic"><i class="fa-solid ${it.kind === "service" ? "fa-heart-pulse" : "fa-triangle-exclamation"}"></i></div>
+      <div class="att-body"><div class="att-t">${esc(it.name)}</div>
+        <div class="att-s">${esc(it.detail || "Needs attention")}</div>
+        <div class="att-act"><button class="btn sm ghost" data-act="services">Review</button></div></div></div>`;
+  }
   const d = it.d, nm = esc(nameOf(d)), id = esc(d.id);
   const open = `<button class="btn sm ghost" data-act="open" data-id="${id}">Open</button>`;
   if (it.kind === "attacker") return `<div class="att bad" data-id="${id}">
@@ -228,6 +242,7 @@ function renderSidebar() {
     b.disabled = true;
     switch (b.dataset.act) {
       case "open": pickDevice(id); break;
+      case "services": $("vSvc")?.click(); break;
       case "trust": if (await api(devApi(id), "POST", {trusted: true})) toast(`${nameOf(devices.get(id) || {ip: id})} is now trusted`); break;
       case "dismiss": if (await api(devApi(id), "POST", {dismiss: b.dataset.text})) toast("Dismissed. You can undo it in the device's details."); break;
       case "wake": if (await api(devApi(id, "/wake"), "POST")) toast("Wake-on-LAN packet sent"); break;
