@@ -713,7 +713,9 @@ function renderTopoBar(d) {
     <span class="tp-spacer"></span>
     <span class="tp-chipinfo" id="tpCount"></span>
     ${wifi ? `<span class="tp-chipinfo"><i class="fa-solid fa-wifi"></i>${wifi} on Wi-Fi${weak.length ? ` · <b class="warn">${weak.length} weak</b>` : ""}</span>` : ""}
-    ${src}${snmpChip}\n    <button class="btn sm tp-customize-btn" id="tpCustomize" type="button" title="Rearrange toolbar groups"><i class="fa-solid fa-grip"></i>Customize layout</button>`;\n  topoBuildBarLayout();
+    ${src}${snmpChip}
+    <button class="btn sm tp-customize-btn" id="tpCustomize" type="button" title="Rearrange toolbar groups"><i class="fa-solid fa-grip"></i>Customize layout</button>`;
+  topoBuildBarLayout();
   $("tpColor").onchange = (e) => { TOPO.color = e.target.value; try { localStorage.setItem("lp_topo_color", TOPO.color); } catch (_) {} renderTopology(); };
   if ($("tpZone")) $("tpZone").onchange = (e) => { TOPO.zone = e.target.value; TOPO.fit = true; renderTopology(); };
   $("tpTraffic").onclick = () => { TOPO.traffic = !TOPO.traffic; if (TOPO.traffic) loadTopoTraffic(); else renderTopology(); };
