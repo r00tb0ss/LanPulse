@@ -407,9 +407,11 @@ def main() -> int:
                   }
                   const bar = document.querySelector('.topo-bar'), pick = document.getElementById('layoutPick'),
                         stage = document.querySelector('.topo-stage'), find = document.getElementById('mapFind');
-                  if (!bar) return null;
-                  return {gap: bar.getBoundingClientRect().top - pick.getBoundingClientRect().bottom,
-                          overlap: stage.getBoundingClientRect().bottom - find.getBoundingClientRect().top};
+                  if (!bar || !pick || !stage || !find) return null;
+                  const rows = [...bar.querySelectorAll('.tp-toolbar-row')];
+                  return {rowCount: rows.length, viewsInBar: bar.contains(pick), searchInBar: bar.contains(find),
+                          stageBelow: stage.getBoundingClientRect().top >= bar.getBoundingClientRect().bottom - 4,
+                          rowKeys: rows.map(r => r.dataset.row)};
                 }""")
                 if geo is None:
                     problems.append("[tablet topology] the topology view did not open")
