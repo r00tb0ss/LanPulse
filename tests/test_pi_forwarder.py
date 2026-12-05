@@ -216,6 +216,15 @@ class EndToEnd(unittest.TestCase):
         path, hdr, body = Handler.log[0]
         self.assertEqual((path, hdr["X-LanPulse-Key"], json.loads(body)["sensor"]), ("/api/honeypot/ingest/hello", "k", "pi"))
 
+    def test_hello_reports_rejected_key(self):
+        import contextlib
+        import io
+        Handler.status = 403
+        errors = io.StringIO()
+        with contextlib.redirect_stderr(errors):
+            self.assertEqual(fwd.Client(self.url, "wrong").hello("pi"), 403)
+        self.assertIn("heartbeat rejected (HTTP 403)", errors.getvalue())
+
     def test_same_file_sent_once(self):
         st = fwd.State(os.path.join(self.tmp.name, "st.json"))
         self.queue(st)
