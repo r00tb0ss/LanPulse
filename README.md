@@ -57,7 +57,7 @@ Licensed under **GPL-2.0-or-later**. Runs on Ubuntu, Debian or a 64-bit Raspberr
 - **Security warnings** for risky services: Telnet, VNC, FTP, exposed databases, Docker API, old SSH, HTTP-only admin pages
 - **Works with many routers**: UniFi, pfSense/OPNsense, OpenWrt/Linux, MikroTik, Fortinet-style firewalls or anything that can send syslog or JSON (see [Supported routers](#supported-routers))
 - **Alerts** by ntfy push, Telegram, webhook (Discord, Slack, Home Assistant), email or IRC
-- **Login** with a hashed password, plus optional HTTPS; changing the password signs out every other session
+- **Login** with a hashed password, plus optional HTTPS; changing the password signs out every other session. With HTTPS on, LanPulse makes its own certificate authority: download it from Settings > System and install it on your devices once, and the browser warning goes away
 - **Verified updates and backups**: downloaded releases are checked against a published SHA-256 checksum before they are installed, the previous version is restored automatically if an update fails, and data backups are verified archives you create and download from Settings
 - **Works offline**: map and icon libraries are stored locally
 - **Responsive dashboard:** phone-friendly section navigation, stacked investigation panels, touch-sized controls, and mobile layouts across Network, Threats, DNS, Vulnerabilities, Services, Red Team and Honeypot. The live attack map keeps its geographic view, animated attack paths, filters and layers, with expanded/full-screen viewing available on smaller screens.

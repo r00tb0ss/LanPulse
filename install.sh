@@ -321,7 +321,8 @@ if [[ ! -f /etc/default/lanpulse && ! -f "$DEST/data/settings.json" && -z "$UPGR
       -keyout "$DEST/data/key.pem" -out "$DEST/data/cert.pem" 2>/dev/null
     chmod 600 "$DEST/data/key.pem"
     HTTPS_ARGS="--cert $DEST/data/cert.pem --key $DEST/data/key.pem"
-    echo "    Your browser will warn about the certificate the first time; choose to continue."
+    echo "    Your browser will warn about the certificate the first time; choose to continue. To stop the warning,"
+    echo "    download LanPulse's CA certificate in Settings > System and install it on your devices."
   fi
 fi
 

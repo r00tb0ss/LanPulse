@@ -53,11 +53,12 @@ function drawSystem(body, v, note = "") {
       <div class="chan-fields">
         <label>Port<input id="sy_port" type="number" min="1" max="65535" value="${esc(s.port)}"></label>
         <label>Listen on<select id="sy_host">${opt("0.0.0.0", "All network addresses", s.host)}${opt("::", "All addresses (IPv4 + IPv6)", s.host)}${opt("127.0.0.1", "This machine only", s.host)}</select></label>
-        <label class="full chk-line"><input type="checkbox" id="sy_https" ${s.https ? "checked" : ""}> HTTPS with a self-signed certificate (recommended: keeps your password private on the network)</label>
+        <label class="full chk-line"><input type="checkbox" id="sy_https" ${s.https ? "checked" : ""}> HTTPS with LanPulse's own certificate (recommended: keeps your password private on the network)</label>
         <label class="full">Extra host names <span class="muted">(only needed without a login, e.g. lanpulse.mydomain.com)</span>
           <input id="sy_hosts" value="${esc((s.allow_hosts || []).join(", "))}" placeholder="none"></label>
         <div class="full muted" style="font-size:12px" id="sy_warn"></div>
       </div></div>
+    ${caBlock(v.ca)}
 
     <p class="hint" style="font-size:12px">Locked out after changing the port or HTTPS? On the LanPulse machine run
       <code>sudo /opt/lanpulse/venv/bin/python /opt/lanpulse/app.py --data-dir /opt/lanpulse/data --reset-web</code> then
@@ -71,7 +72,7 @@ function drawSystem(body, v, note = "") {
     if (port !== +run.port && v.ufw) msgs.push(`The ufw firewall is on. Allow the new port first, or you won't be able to connect:
       <code>sudo ufw allow from 192.168.0.0/16 to any port ${port} proto tcp</code>`);
     if (port !== +run.port || https !== run.https) msgs.push(`After restarting, LanPulse will be at <b>${https ? "https" : "http"}://${esc(location.hostname)}:${port}</b>.`);
-    if (https && !run.https) msgs.push("Your browser will warn about the self-signed certificate the first time; choose to continue.");
+    if (https && !run.https) msgs.push("Your browser will warn about the certificate the first time; choose to continue, then download the CA certificate here so the warning goes away.");
     if (host === "127.0.0.1") msgs.push(`<span style="color:#fca5a5">"This machine only" means you can't open LanPulse from other computers.</span>`);
     $("sy_warn").innerHTML = msgs.join("<br>");
   };
@@ -89,6 +90,48 @@ function drawSystem(body, v, note = "") {
     toast(r.pending.length ? "Saved. Restart LanPulse to apply the network and web server changes." : "Saved and applied");
   };
   if ($("sysRestart")) $("sysRestart").onclick = () => restartLanPulse(v);
+  wireCaBlock();
+}
+
+// Settings > System > HTTPS certificate authority: download LanPulse's CA certificate (public part only).
+function caBlock(ca) {
+  if (!ca) return "";
+  const head = (small) => `<div class="chan" id="sy_ca"><div class="chan-head"><i class="fa-solid fa-certificate ci"></i><div class="txt">
+    <b>HTTPS certificate authority</b><small>${small}</small></div></div>`;
+  if (ca.status === "off") return head("Turn on HTTPS above and restart LanPulse. It then makes its own certificate authority, and you can download it here so browsers stop warning.") + "</div>";
+  if (ca.status === "custom") return head(`LanPulse is using your own certificate (<code>${esc(ca.cert || "")}</code>). Install the certificate authority that issued it; LanPulse never replaces it.`) + "</div>";
+  const dir = String(ca.path || "/opt/lanpulse/data/lanpulse-ca.pem");
+  return head("Install this on a device once and the browser warning goes away, also after LanPulse renews its server certificate.") + `
+    <div class="chan-fields ca-box">
+      <div class="full btns">
+        <a class="btn primary sm" id="sy_ca_dl" href="/api/system/ca.crt" download="lanpulse-ca.crt"><i class="fa-solid fa-download"></i>Download the CA certificate</a>
+        <a class="btn ghost sm" href="/api/system/ca.crt?format=der" download="lanpulse-ca.cer" title="Same certificate in binary (DER) form, for devices that won't take the .crt">.cer (DER)</a>
+      </div>
+      <div class="full ca-fp"><span class="muted">SHA-256 fingerprint</span>
+        <code id="sy_ca_fp">${esc(ca.fingerprint_sha256)}</code>
+        <button class="btn ghost sm" id="sy_ca_copy" title="Copy the fingerprint"><i class="fa-regular fa-copy"></i></button></div>
+      <div class="full muted" style="font-size:12px">${esc(ca.subject || "")}${ca.not_after ? ` · valid until ${esc(ca.not_after)}` : ""}</div>
+      <div class="full muted" style="font-size:12px">Before trusting it, check the fingerprint matches on the LanPulse machine:
+        <code>sudo openssl x509 -in ${esc(dir)} -noout -fingerprint -sha256</code></div>
+      <details class="full ca-how"><summary>How to install it</summary><ul>
+        <li><b>Windows</b> (Chrome, Edge): open the file, <i>Install Certificate</i>, <i>Local Machine</i>, place it in <i>Trusted Root Certification Authorities</i>.</li>
+        <li><b>macOS</b>: open the file to add it to Keychain Access (System), double-click it, <i>Trust</i>, <i>When using this certificate: Always Trust</i>.</li>
+        <li><b>iPhone / iPad</b>: download it in Safari, install it in <i>Settings, Profile Downloaded</i>, then turn it on in <i>Settings, General, About, Certificate Trust Settings</i>.</li>
+        <li><b>Android</b>: <i>Settings, Security, Encryption &amp; credentials, Install a certificate, CA certificate</i>.</li>
+        <li><b>Firefox</b> (its own list on every system): <i>Settings, Privacy &amp; Security, Certificates, View Certificates, Authorities, Import</i>, tick <i>Trust this CA to identify websites</i>.</li>
+        <li><b>Linux</b>: <code>sudo cp lanpulse-ca.crt /usr/local/share/ca-certificates/ &amp;&amp; sudo update-ca-certificates</code> (Chrome on Linux: <i>chrome://certificate-manager</i>, <i>Custom</i>, import).</li>
+      </ul>
+      <p class="muted" style="font-size:12px">This CA can only vouch for local names (<code>localhost</code>, <code>.local</code>, <code>.lan</code>, <code>.home.arpa</code>, <code>.internal</code>, this machine's name) and private addresses, so even a stolen copy of its key couldn't impersonate a real web site. Its key never leaves the LanPulse machine. Restart your browser after installing.</p></details>
+    </div></div>`;
+}
+
+function wireCaBlock() {
+  const b = $("sy_ca_copy");
+  if (!b) return;
+  b.onclick = async () => {
+    try { await navigator.clipboard.writeText($("sy_ca_fp").textContent.trim()); toast("Fingerprint copied"); }
+    catch (_) { toast("Select the fingerprint and copy it"); }
+  };
 }
 
 async function restartLanPulse(v) {
