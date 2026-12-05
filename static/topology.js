@@ -647,42 +647,72 @@ function renderTopology() {
 
 function topoBuildBarLayout() {
   const bar = $("topoBar"); if (!bar) return;
-  const keys = ["filters","view","activity","layout","status"], defaults = {primary:["filters","view"],secondary:["activity","layout","status"]};
-  let saved={}; try { saved=JSON.parse(localStorage.getItem("lp_topo_toolbar_layout")||"{}")||{}; } catch(_){}
-  const valid=a=>Array.isArray(a)?a.filter((k,i)=>keys.includes(k)&&a.indexOf(k)===i):[];
-  let primary=valid(saved.primary), secondary=valid(saved.secondary);
-  for(const k of keys) if(!primary.includes(k)&&!secondary.includes(k)) (defaults.primary.includes(k)?primary:secondary).push(k);
-  if(!primary.length) primary=defaults.primary.slice(); if(!secondary.length) secondary=defaults.secondary.slice();
-  const nodes={
-    filters:[bar.querySelector(".tp-lbl"),$("tpZone")].filter(Boolean),
-    view:["tpZoomOut","tpZoomIn","tpFit","tpRefresh","tpFlip"].map($).filter(Boolean),
-    activity:["tpTraffic","tpChanges","tpZones","tpExport"].map($).filter(Boolean),
-    layout:["tpSpread","tpResetPos"].map($).filter(Boolean),
-    status:[...bar.querySelectorAll(".tp-chipinfo,.tp-src")].filter(n=>n.id!=="tpCount").concat([$ ("tpCount")].filter(Boolean))
+  // These are three complete toolbar bars. Keep each bar's controls together;
+  // users reorder the bars, not individual buttons.
+  const defaults = ["controls", "filters", "status"];
+  let saved = []; try { saved = JSON.parse(localStorage.getItem("lp_topo_toolbar_rows") || "[]"); } catch (_) {}
+  const order = Array.isArray(saved) ? saved.filter((k, i) => defaults.includes(k) && saved.indexOf(k) === i) : [];
+  for (const key of defaults) if (!order.includes(key)) order.push(key);
+  const nodes = {
+    filters: [bar.querySelector(".tp-lbl"), $("tpZone")].filter(Boolean),
+    controls: ["tpTraffic","tpChanges","tpZones","tpExport","tpSpread","tpResetPos","tpZoomOut","tpZoomIn","tpFit","tpRefresh","tpFlip"].map($).filter(Boolean),
+    status: [...bar.querySelectorAll(".tp-chipinfo,.tp-src")].filter(n => n.id !== "tpCount").concat([$ ("tpCount")].filter(Boolean))
   };
-  const editor=$("tpCustomize"), rows=document.createElement("div"); rows.className="tp-toolbar-rows";
-  const makeRow=(name,list)=>{const row=document.createElement("div");row.className="tp-toolbar-row";row.dataset.row=name;
-    const label=document.createElement("span");label.className="tp-toolbar-row-label";label.textContent=name==="primary"?"TOP ROW":"SECOND ROW";row.appendChild(label);
-    for(const key of list){const group=document.createElement("div");group.className="tp-toolbar-group";group.dataset.group=key;
-      const handle=document.createElement("button");handle.type="button";handle.className="tp-toolbar-handle";handle.title="Drag to move this group";handle.setAttribute("aria-label","Move "+key+" controls");handle.innerHTML='<i class="fa-solid fa-grip-vertical"></i>';group.appendChild(handle);
-      const content=document.createElement("div");content.className="tp-toolbar-content";for(const node of nodes[key]||[])content.appendChild(node);group.appendChild(content);row.appendChild(group);}
-    rows.appendChild(row);};
-  makeRow("primary",primary);makeRow("secondary",secondary);
-  const editorWrap=document.createElement("div");editorWrap.className="tp-toolbar-editor";editorWrap.appendChild(editor);
-  const reset=document.createElement("button");reset.type="button";reset.id="tpToolbarReset";reset.className="btn sm";reset.textContent="Reset layout";reset.title="Restore the default toolbar arrangement";editorWrap.appendChild(reset);
-  bar.replaceChildren(rows,editorWrap);
-  const editing=!!TOPO.barEdit;bar.classList.toggle("tp-customizing",editing);editor.classList.toggle("on",editing);
-  editor.innerHTML=editing?'<i class="fa-solid fa-check"></i> Done':'<i class="fa-solid fa-grip"></i> Customize layout';reset.hidden=!editing;
-  rows.querySelectorAll(".tp-toolbar-group").forEach(g=>{g.querySelector(".tp-toolbar-handle").hidden=!editing;});
-  const persist=()=>{const layout={primary:[...rows.querySelector('[data-row="primary"]').querySelectorAll(":scope > .tp-toolbar-group")].map(g=>g.dataset.group),secondary:[...rows.querySelector('[data-row="secondary"]').querySelectorAll(":scope > .tp-toolbar-group")].map(g=>g.dataset.group)};try{localStorage.setItem("lp_topo_toolbar_layout",JSON.stringify(layout));}catch(_){}};
-  editor.onclick=()=>{TOPO.barEdit=!TOPO.barEdit;topoBuildBarLayout();};
-  reset.onclick=()=>{try{localStorage.removeItem("lp_topo_toolbar_layout");}catch(_){}TOPO.barEdit=false;topoBuildBarLayout();};
-  let moving=null;
-  bar.addEventListener("pointerdown",e=>{const h=e.target.closest(".tp-toolbar-handle");if(!TOPO.barEdit||!h)return;e.preventDefault();moving=h.closest(".tp-toolbar-group");moving.classList.add("tp-moving");try{h.setPointerCapture(e.pointerId);}catch(_){}});
-  bar.addEventListener("pointermove",e=>{if(!moving)return;const hit=document.elementFromPoint(e.clientX,e.clientY),target=hit?.closest(".tp-toolbar-group"),row=hit?.closest(".tp-toolbar-row");
-    if(target&&target!==moving&&rows.contains(target)){const r=target.getBoundingClientRect();target.parentElement.insertBefore(moving,e.clientX<r.left+r.width/2?target:target.nextSibling);}
-    else if(row&&rows.contains(row)&&!row.contains(moving))row.appendChild(moving);});
-  const finish=()=>{if(!moving)return;moving.classList.remove("tp-moving");moving=null;persist();};bar.addEventListener("pointerup",finish);bar.addEventListener("pointercancel",finish);
+  const editor = $("tpCustomize"), rows = document.createElement("div"); rows.className = "tp-toolbar-rows";
+  for (const key of order) {
+    const row = document.createElement("div"); row.className = "tp-toolbar-row"; row.dataset.row = key;
+    const handle = document.createElement("button"); handle.type = "button"; handle.className = "tp-toolbar-row-handle";
+    handle.title = "Drag to move this entire toolbar bar"; handle.setAttribute("aria-label", "Move " + key + " toolbar bar");
+    handle.innerHTML = '<i class="fa-solid fa-grip-vertical"></i>'; row.appendChild(handle);
+    const content = document.createElement("div"); content.className = "tp-toolbar-row-content";
+    for (const node of nodes[key] || []) content.appendChild(node);
+    row.appendChild(content); rows.appendChild(row);
+  }
+  const editorWrap = document.createElement("div"); editorWrap.className = "tp-toolbar-editor"; editorWrap.appendChild(editor);
+  const reset = document.createElement("button"); reset.type = "button"; reset.id = "tpToolbarReset";
+  reset.className = "btn sm"; reset.textContent = "Reset layout"; reset.title = "Restore the default toolbar bar order";
+  editorWrap.appendChild(reset);
+  bar.replaceChildren(rows, editorWrap);
+  const editing = !!TOPO.barEdit; bar.classList.toggle("tp-customizing", editing);
+  editor.classList.toggle("on", editing);
+  editor.innerHTML = editing ? '<i class="fa-solid fa-check"></i> Done' : '<i class="fa-solid fa-grip"></i> Customize bars';
+  reset.hidden = !editing;
+  rows.querySelectorAll(".tp-toolbar-row-handle").forEach(h => { h.hidden = !editing; });
+  const persist = () => {
+    const next = [...rows.querySelectorAll(":scope > .tp-toolbar-row")].map(r => r.dataset.row);
+    try { localStorage.setItem("lp_topo_toolbar_rows", JSON.stringify(next)); } catch (_) {}
+  };
+  editor.onclick = () => { TOPO.barEdit = !TOPO.barEdit; topoBuildBarLayout(); };
+  reset.onclick = () => { try { localStorage.removeItem("lp_topo_toolbar_rows"); } catch (_) {} TOPO.barEdit = false; topoBuildBarLayout(); };
+  let moving = null;
+  const onDown = e => {
+    const h = e.target.closest(".tp-toolbar-row-handle");
+    if (!TOPO.barEdit || !h || !rows.contains(h)) return;
+    e.preventDefault(); moving = h.closest(".tp-toolbar-row"); moving.classList.add("tp-moving");
+    try { h.setPointerCapture(e.pointerId); } catch (_) {}
+  };
+  const onMove = e => {
+    if (!moving) return;
+    const hit = document.elementFromPoint(e.clientX, e.clientY);
+    const target = hit && hit.closest(".tp-toolbar-row");
+    if (!target || target === moving || !rows.contains(target)) return;
+    const r = target.getBoundingClientRect();
+    rows.insertBefore(moving, e.clientY < r.top + r.height / 2 ? target : target.nextSibling);
+  };
+  const finish = () => {
+    if (!moving) return;
+    moving.classList.remove("tp-moving"); moving = null; persist();
+  };
+  // Replace listeners on each render rather than accumulating duplicate handlers.
+  if (bar._topoRowHandlers) {
+    bar.removeEventListener("pointerdown", bar._topoRowHandlers.down);
+    bar.removeEventListener("pointermove", bar._topoRowHandlers.move);
+    bar.removeEventListener("pointerup", bar._topoRowHandlers.finish);
+    bar.removeEventListener("pointercancel", bar._topoRowHandlers.finish);
+  }
+  bar._topoRowHandlers = {down: onDown, move: onMove, finish};
+  bar.addEventListener("pointerdown", onDown); bar.addEventListener("pointermove", onMove);
+  bar.addEventListener("pointerup", finish); bar.addEventListener("pointercancel", finish);
 }
 
 function renderTopoBar(d) {
