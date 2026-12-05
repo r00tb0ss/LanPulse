@@ -2560,47 +2560,20 @@ body[data-theme="light"] .inc-row.low,body[data-theme="sand"] .inc-row.low,body[
 .chips-wrap .svc b{font-weight:700}
 
 
-/* Topology toolbar customization */
-.tp-toolbar-rows{display:flex;flex:1 1 100%;flex-direction:column;gap:5px;min-width:0}
-.tp-toolbar-row{display:flex;align-items:center;gap:6px;flex-wrap:wrap;min-height:30px}
-.tp-toolbar-row-label{display:none;font:600 9px Inter,system-ui,sans-serif;letter-spacing:.09em;color:var(--dim);padding:0 3px}
-.tp-toolbar-group{display:flex;align-items:center;gap:5px;min-width:0}
-.tp-toolbar-content{display:flex;align-items:center;gap:6px;flex-wrap:wrap;min-width:0}
-.tp-toolbar-handle{display:none;align-items:center;justify-content:center;width:24px;height:28px;flex:0 0 24px;border:1px dashed var(--border2);border-radius:5px;background:var(--panel2);color:var(--accent);cursor:grab;touch-action:none}
-.tp-toolbar-editor{display:flex;align-items:center;gap:6px;margin-left:auto}
-.tp-toolbar-editor #tpToolbarReset[hidden]{display:none}
-.tp-toolbar-editor .btn,.tp-customize-btn{white-space:nowrap}
-.tp-customizing .tp-toolbar-row{padding:5px;border:1px dashed var(--border2);border-radius:8px;background:color-mix(in srgb,var(--panel2) 45%,transparent)}
-.tp-customizing .tp-toolbar-row-label{display:block;width:100%}
-.tp-customizing .tp-toolbar-group{padding:3px;border:1px solid var(--border);border-radius:7px;background:var(--panel)}
-.tp-customizing .tp-toolbar-handle{display:inline-flex}
-.tp-toolbar-group.tp-moving{opacity:.55;outline:2px solid var(--accent)}
-@media(max-width:700px){.tp-toolbar-editor{margin-left:0}.tp-toolbar-row{align-items:stretch}.tp-toolbar-group{max-width:100%}.tp-toolbar-content{gap:5px}.tp-toolbar-handle{min-height:38px;width:30px;flex-basis:30px}}
-
-
-/* Topology toolbar: reorder the three complete bars as units. */
-.tp-toolbar-rows{display:flex;flex:1 1 100%;flex-direction:column;gap:5px;min-width:0}
-.tp-toolbar-row{display:flex;align-items:center;gap:7px;flex-wrap:wrap;min-height:30px;min-width:0}
-.tp-toolbar-row-content{display:flex;align-items:center;gap:6px;flex-wrap:wrap;min-width:0;flex:1}
-.tp-toolbar-row-handle{display:none;align-items:center;justify-content:center;width:25px;height:28px;flex:0 0 25px;border:1px dashed var(--border2);border-radius:5px;background:var(--panel2);color:var(--accent);cursor:grab;touch-action:none}
-.tp-toolbar-editor{display:flex;align-items:center;gap:6px;margin-left:auto}
-.tp-toolbar-editor #tpToolbarReset[hidden]{display:none}
-.tp-toolbar-editor .btn,.tp-customize-btn{white-space:nowrap}
-.tp-customizing .tp-toolbar-row{padding:5px;border:1px dashed var(--border2);border-radius:8px;background:color-mix(in srgb,var(--panel2) 45%,transparent)}
-.tp-customizing .tp-toolbar-row-handle{display:inline-flex}
-.tp-toolbar-row.tp-moving{opacity:.55;outline:2px solid var(--accent);background:var(--panel2)}
-@media(max-width:700px){.tp-toolbar-editor{margin-left:0}.tp-toolbar-row{align-items:stretch}.tp-toolbar-row-content{gap:5px}.tp-toolbar-row-handle{min-height:38px;width:30px;flex-basis:30px}}
-
-
-/* The view tabs and device finder join the topology toolbar while Topology is active. */
+/* Compact topology toolbar: status above, every control kept together at the top. */
+.tp-toolbar-rows{display:flex;flex:1 1 100%;flex-direction:row;flex-wrap:wrap;align-items:center;gap:6px;min-width:0}
+.tp-toolbar-row,.tp-toolbar-row-content{display:contents}
 .topo-bar .layout-pick,.topo-bar .mapfind{position:static;inset:auto;z-index:auto;width:auto;max-width:100%;margin:0;box-shadow:none}
 .topo-bar .layout-pick{flex:0 0 auto}
-.topo-bar .mapfind{flex:0 1 460px;min-width:min(280px,100%);padding:0}
-.topo-bar .tp-toolbar-row[data-row="views"],.topo-bar .tp-toolbar-row[data-row="search"]{width:100%}
-.topo-bar .tp-toolbar-row[data-row="search"] .tp-toolbar-row-content{width:100%}
-.topo-bar .tp-toolbar-row[data-row="search"] .mapfind{flex:0 1 460px}
-@media(max-width:700px){.topo-bar .mapfind{flex:1 1 100%;min-width:0}.topo-bar .tp-toolbar-row[data-row="search"] .mapfind{width:100%}}
-
+.topo-bar .mapfind{display:flex;flex:0 1 500px;min-width:min(280px,100%);padding:0}
+.topo-bar .tp-toolbar-row[data-row="status"]{display:block;flex:1 1 100%;min-width:0}
+.topo-bar .tp-toolbar-row[data-row="status"] .tp-toolbar-row-content{display:flex;align-items:center;flex-wrap:wrap;gap:6px}
+.topo-bar .tp-toolbar-row[data-row="controls"],.topo-bar .tp-toolbar-row[data-row="views"],.topo-bar .tp-toolbar-row[data-row="filters"],.topo-bar .tp-toolbar-row[data-row="search"]{display:contents}
+@media(max-width:700px){
+  .tp-toolbar-rows{align-items:stretch;gap:6px}
+  .topo-bar .mapfind{flex:1 1 100%;min-width:0;width:100%}
+  .topo-bar .layout-pick{max-width:100%}
+}
 
 /* Network tab attention banner for down checks and unhealthy LanPulse sources. */
 .mapwrap{position:relative}
