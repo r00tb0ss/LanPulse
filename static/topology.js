@@ -645,18 +645,32 @@ function renderTopology() {
 }
 
 
+function topoRestoreHeaderBars() {
+  for (const id of ["layoutPick", "mapFind"]) {
+    const node = $(id), marker = node && node._topoToolbarMarker;
+    if (node && marker && marker.parentNode) { marker.parentNode.replaceChild(node, marker); delete node._topoToolbarMarker; }
+  }
+}
+
 function topoBuildBarLayout() {
   const bar = $("topoBar"); if (!bar) return;
-  // These are three complete toolbar bars. Keep each bar's controls together;
-  // users reorder the bars, not individual buttons.
-  const defaults = ["controls", "filters", "status"];
+  // Five complete bars: topology actions, color/zone controls, status, view tabs,
+  // and device search/filters. The two compact navigation/filter bars are movable too.
+  const defaults = ["controls", "filters", "status", "views", "search"];
   let saved = []; try { saved = JSON.parse(localStorage.getItem("lp_topo_toolbar_rows") || "[]"); } catch (_) {}
   const order = Array.isArray(saved) ? saved.filter((k, i) => defaults.includes(k) && saved.indexOf(k) === i) : [];
   for (const key of defaults) if (!order.includes(key)) order.push(key);
+  const pick = $("layoutPick"), find = $("mapFind");
+  for (const node of [pick, find]) if (node && !node._topoToolbarMarker) {
+    const marker = document.createComment("topology toolbar position");
+    node.parentNode.insertBefore(marker, node); node._topoToolbarMarker = marker;
+  }
   const nodes = {
     filters: [bar.querySelector(".tp-lbl"), $("tpZone")].filter(Boolean),
     controls: ["tpTraffic","tpChanges","tpZones","tpExport","tpSpread","tpResetPos","tpZoomOut","tpZoomIn","tpFit","tpRefresh","tpFlip"].map($).filter(Boolean),
-    status: [...bar.querySelectorAll(".tp-chipinfo,.tp-src")].filter(n => n.id !== "tpCount").concat([$ ("tpCount")].filter(Boolean))
+    status: [...bar.querySelectorAll(".tp-chipinfo,.tp-src")].filter(n => n.id !== "tpCount").concat([$ ("tpCount")].filter(Boolean)),
+    views: [pick].filter(Boolean),
+    search: [find].filter(Boolean)
   };
   const editor = $("tpCustomize"), rows = document.createElement("div"); rows.className = "tp-toolbar-rows";
   for (const key of order) {
@@ -744,7 +758,7 @@ function renderTopoBar(d) {
     <span class="tp-chipinfo" id="tpCount"></span>
     ${wifi ? `<span class="tp-chipinfo"><i class="fa-solid fa-wifi"></i>${wifi} on Wi-Fi${weak.length ? ` · <b class="warn">${weak.length} weak</b>` : ""}</span>` : ""}
     ${src}${snmpChip}
-    <button class="btn sm tp-customize-btn" id="tpCustomize" type="button" title="Rearrange toolbar groups"><i class="fa-solid fa-grip"></i>Customize layout</button>`;
+    <button class="btn sm tp-customize-btn" id="tpCustomize" type="button" title="Rearrange all five toolbar bars"><i class="fa-solid fa-grip"></i>Customize bars</button>`;
   topoBuildBarLayout();
   $("tpColor").onchange = (e) => { TOPO.color = e.target.value; try { localStorage.setItem("lp_topo_color", TOPO.color); } catch (_) {} renderTopology(); };
   if ($("tpZone")) $("tpZone").onchange = (e) => { TOPO.zone = e.target.value; TOPO.fit = true; renderTopology(); };

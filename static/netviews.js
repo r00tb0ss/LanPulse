@@ -130,6 +130,7 @@ function setLayout(mode) {
 }
 
 function applyLayoutMode() {
+  if (netLayout !== "topo" && typeof topoRestoreHeaderBars === "function") topoRestoreHeaderBars();
   const graph = !["tiles", "table", "topo"].includes(netLayout);
   if (netLayout === "topo" && typeof TOPO !== "undefined") TOPO.fit = true;
   $("map").classList.toggle("hidden", !graph);

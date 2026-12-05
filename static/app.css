@@ -2590,3 +2590,13 @@ body[data-theme="light"] .inc-row.low,body[data-theme="sand"] .inc-row.low,body[
 .tp-customizing .tp-toolbar-row-handle{display:inline-flex}
 .tp-toolbar-row.tp-moving{opacity:.55;outline:2px solid var(--accent);background:var(--panel2)}
 @media(max-width:700px){.tp-toolbar-editor{margin-left:0}.tp-toolbar-row{align-items:stretch}.tp-toolbar-row-content{gap:5px}.tp-toolbar-row-handle{min-height:38px;width:30px;flex-basis:30px}}
+
+
+/* The view tabs and device finder join the topology toolbar while Topology is active. */
+.topo-bar .layout-pick,.topo-bar .mapfind{position:static;inset:auto;z-index:auto;width:auto;max-width:100%;margin:0;box-shadow:none}
+.topo-bar .layout-pick{flex:0 0 auto}
+.topo-bar .mapfind{flex:0 1 460px;min-width:min(280px,100%);padding:0}
+.topo-bar .tp-toolbar-row[data-row="views"],.topo-bar .tp-toolbar-row[data-row="search"]{width:100%}
+.topo-bar .tp-toolbar-row[data-row="search"] .tp-toolbar-row-content{width:100%}
+.topo-bar .tp-toolbar-row[data-row="search"] .mapfind{flex:0 1 460px}
+@media(max-width:700px){.topo-bar .mapfind{flex:1 1 100%;min-width:0}.topo-bar .tp-toolbar-row[data-row="search"] .mapfind{width:100%}}
