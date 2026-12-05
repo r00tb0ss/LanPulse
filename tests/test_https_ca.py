@@ -63,9 +63,11 @@ def openssl(*args):
 def issue_from_other_ca(work: pathlib.Path, cert: pathlib.Path, key: pathlib.Path):
     """A certificate from the user's own CA (not LanPulse's): LanPulse must never replace it."""
     ca_dir = pathlib.Path(tempfile.mkdtemp(dir=work))
-    openssl("req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "30", "-subj", "/CN=Home Root CA",
+    # Deliberately give the issuing CA and leaf the same subject. Matching subject/issuer names do not
+    # make the leaf self-signed: its signature is made with the CA's different private key.
+    openssl("req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "30", "-subj", "/CN=lanpulse",
             "-keyout", str(ca_dir / "ca.key"), "-out", str(ca_dir / "ca.pem"))
-    openssl("req", "-new", "-newkey", "rsa:2048", "-nodes", "-subj", "/CN=lanpulse.home.example",
+    openssl("req", "-new", "-newkey", "rsa:2048", "-nodes", "-subj", "/CN=lanpulse",
             "-keyout", str(key), "-out", str(ca_dir / "r.csr"))
     openssl("x509", "-req", "-in", str(ca_dir / "r.csr"), "-CA", str(ca_dir / "ca.pem"), "-CAkey", str(ca_dir / "ca.key"),
             "-set_serial", "5", "-days", "30", "-out", str(cert))
@@ -181,6 +183,20 @@ class LocalCA(unittest.TestCase):
                 cert, key = self.make()
                 self.assertTrue((self.d / httpscert.CA_CERT).exists())
                 self.assertIsNone(handshake(cert, key, str(self.d / httpscert.CA_CERT), "localhost"))
+
+    def test_backup_never_overwrites_a_previous_backup(self):
+        (self.d / "cert.pem").write_bytes(b"first certificate")
+        (self.d / "key.pem").write_bytes(b"first key")
+        httpscert.backup(self.d)
+        (self.d / "cert.pem").write_bytes(b"second certificate")
+        (self.d / "key.pem").write_bytes(b"second key")
+        httpscert.backup(self.d)
+        cert_backups = sorted(self.d.glob("cert.pem.replaced-*"))
+        key_backups = sorted(self.d.glob("key.pem.replaced-*"))
+        self.assertEqual(len(cert_backups), 2)
+        self.assertEqual(len(key_backups), 2)
+        self.assertEqual({p.read_bytes() for p in cert_backups}, {b"first certificate", b"second certificate"})
+        self.assertEqual({p.read_bytes() for p in key_backups}, {b"first key", b"second key"})
 
     def test_fingerprint_matches_openssl(self):
         self.make()
