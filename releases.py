@@ -143,3 +143,41 @@ def download(url: str, dest: Path, max_bytes: int, expected_sha256: str) -> int:
         dest.unlink(missing_ok=True)
         raise ValueError("The downloaded release failed SHA-256 verification.")
     return size
+
+
+def notes_url(version: str) -> str:
+    """Release notes page for one version (GitHub keeps every LanPulse release)."""
+    v = str(version or "").lstrip("vV")
+    return f"https://github.com/{GITHUB_REPO}/releases/tag/v{urllib.parse.quote(v, safe='.-')}" if v else ""
+
+
+def published_sha256(version: str) -> dict:
+    """The SHA-256 published with release v<version> on GitHub or GitLab, to check a manually uploaded lanpulse.zip:
+    {sha256, source} when found, {missing: True} when neither host has that release with a checksum, or
+    {error} when neither could be asked."""
+    v = str(version or "").lstrip("vV")
+    if not re.fullmatch(r"[0-9][0-9A-Za-z.\-]{0,40}", v):
+        return {"missing": True}
+    tag = urllib.parse.quote("v" + v, safe="")
+    urls = (("GitHub", "github", f"https://api.github.com/repos/{GITHUB_REPO}/releases/tags/{tag}"),
+            ("GitLab", "gitlab", f"https://gitlab.com/api/v4/projects/{urllib.parse.quote(GITLAB_PROJECT, safe='')}/releases/{tag}"))
+    answered, errors = False, []
+    for label, kind, url in urls:
+        try:
+            with _open(url, 15) as r:
+                d = _parse(kind, json.loads(r.read(2_000_000)))
+            answered = True
+            if not d.get("checksum_url"):
+                continue
+            with _open(d["checksum_url"], 15) as r:
+                m = re.match(r"^([a-fA-F0-9]{64})\s", r.read(4096).decode("ascii", "replace") + " ")
+            if m:
+                return {"sha256": m.group(1).lower(), "source": label}
+        except urllib.error.HTTPError as e:
+            if e.code == 404:
+                answered = True
+            else:
+                errors.append(f"{label} answered {e.code}")
+        except Exception as e:
+            errors.append(f"{label}: couldn't reach it ({e.__class__.__name__})")
+    return {"missing": True} if answered else {"error": "; ".join(errors) or "no answer"}

@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Copyright (C) 2026 The LanPulse authors
 "use strict";
-/* Settings > Update: upload a LanPulse release (.zip), check it, install it, follow progress. */
+/* Settings > Update: status, check for a new release, automatic updates, upload a release (.zip + .sha256),
+   install it, follow progress. */
 
 let updPoll = null;
 let updTarget = "";
@@ -16,13 +17,68 @@ async function renderUpdate(body) {
   if (!u) { body.innerHTML = `<p class="hint">Updates aren't available here.</p>`; return; }
   drawUpdate(body, u);
   if (u.state === "installing" || u.state === "queued") startUpdatePoll(body);
+  else if (!(u.check && u.check.t) || Date.now() / 1000 - u.check.t > UPD_STALE) checkLatest(body, true);
 }
+
+const UPD_STALE = 6 * 3600;   // re-check for a new release when the tab opens and the last check is older than this
+
+function updWhen(t) {
+  if (!t) return "";
+  const d = new Date(t * 1000);
+  return d.toLocaleString([], {dateStyle: "short", timeStyle: "medium"});
+}
+
+// The one status line at the top: what happened last, and what's out there.
+function updBanner(u, busy) {
+  if (busy) return `<div class="upd-note busy upd-banner"><i class="fa-solid fa-spinner fa-spin"></i><div><b>${esc(u.message || "Installing…")}</b>
+      <span>The dashboard will disconnect while LanPulse restarts, then reload by itself.</span>
+      <div class="btns" style="margin-top:8px"><button class="btn sm" onclick="location.reload()"><i class="fa-solid fa-rotate"></i>Reload page</button></div></div></div>`;
+  const c = u.check || {}, a = u.attempt || {};
+  const checked = c.t ? ` Checked ${esc(updWhen(c.t))}.` : "";
+  const tried = a.to ? `Tried v${esc(a.from)} -> v${esc(a.to)}${a.how === "automatic" ? " (automatic update)" : ""}. ` : "";
+  const note = (cls, icon, title, text, extra = "") =>
+    `<div class="upd-note ${cls} upd-banner"><i class="fa-solid ${icon}"></i><div><b>${title}</b><span>${text}</span>${extra}</div></div>`;
+  if (u.outcome === "rollback_failed")
+    return note("bad", "fa-circle-xmark", "Update failed and the rollback couldn't be verified",
+      `${tried}${esc(u.message)}`, `<span class="upd-sub">On the server, run <code>sudo systemctl status lanpulse</code> and see the update log below.</span>`);
+  if (u.outcome === "rolled_back")
+    return note("bad", "fa-rotate-left", `Update failed, v${esc(a.from || u.current)} was restored`,
+      `${tried}Your previous version was put back automatically, checked and is running. The update log below says what went wrong.`);
+  if (u.outcome === "not_installed")
+    return note("warn", "fa-triangle-exclamation", "Update not installed", `${tried}${esc(u.message)} Nothing was changed.`);
+  const recentDone = a.result === "done" && a.to === u.current && Date.now() / 1000 - (a.settled_t || a.t || 0) < 7 * 86400;
+  if (u.outcome === "done" || recentDone)
+    return note("ok", "fa-circle-check", "Updated",
+      a.to === u.current ? `Updated v${esc(a.from)} -> v${esc(a.to)}${a.how === "automatic" ? " automatically" : ""}.${checked}` : `${esc(u.message || "Update installed.")} You're on v${esc(u.current)}.${checked}`);
+  if (c.newer) return note("info", "fa-circle-arrow-up", `v${esc(c.version)} is available`,
+      `You're on v${esc(u.current)}.${checked}`);
+  if (c.error) return note("warn", "fa-cloud-bolt", "Couldn't check for updates", `${esc(c.error)}${checked}`);
+  if (c.version) return note("ok", "fa-circle-check", "Up to date", `v${esc(u.current)} is the newest release.${checked}`);
+  return note("", "fa-circle-question", "Not checked yet", "Check for updates to see whether a newer release is out.");
+}
+
+function updVerified(staged) {
+  if (staged.verified === "published")
+    return `<span class="upd-ver ok"><i class="fa-solid fa-shield-halved"></i>Matches the checksum published on ${esc(staged.verified_by || "the release page")} for v${esc(staged.version)}</span>`;
+  if (staged.verified === "sha256_file")
+    return `<span class="upd-ver ok"><i class="fa-solid fa-file-shield"></i>Matches the .sha256 file you chose (v${esc(staged.version)} isn't a published release)</span>`;
+  return `<span class="upd-ver warn"><i class="fa-solid fa-triangle-exclamation"></i>Not checked against a published checksum. ${esc(staged.verify_note || "")} Only install it if you trust where it came from.</span>`;
+}
+
+const UPD_AUTO = [
+  ["off", "Off"],
+  ["notify", "Tell me when a new release is out"],
+  ["install", "Install new releases automatically (overnight)"],
+];
 
 function drawUpdate(body, u, staged = u.staged, note = "") {
   const busy = u.state === "installing" || u.state === "queued";
   const blocked = !u.updater ? "updater" : !u.login ? "login" : "";
-  const recentDone = u.state === "done" && Date.now() / 1000 - (u.state_t || 0) < 600;
   const kind = staged ? (staged.kind || (verCmp(staged.version, u.current) > 0 ? "newer" : verCmp(staged.version, u.current) < 0 ? "older" : "same")) : "";
+  const c = u.check || {}, auto = u.auto || {mode: "off"};
+  const notesVer = c.newer ? c.version : u.current;
+  const notesUrl = c.newer ? c.notes_url : u.notes_url;
+  const offerDownload = c.newer && !busy && !(staged && staged.version === c.version);
   body.innerHTML = `
     <div class="upd-head"><i class="fa-solid fa-wave-square"></i><div><b>LanPulse v${esc(u.current)}</b>
       <span>is running on this server</span></div></div>
@@ -33,31 +89,40 @@ function drawUpdate(body, u, staged = u.staged, note = "") {
     ${blocked === "login" ? `<div class="upd-note warn"><i class="fa-solid fa-lock"></i><div>
       <b>Set a login first.</b> An update runs with administrator rights, so LanPulse only allows it when the dashboard is
       password protected. <button class="linkbtn" id="updToLogin">Go to Login</button></div></div>` : ""}
-    ${busy ? `<div class="upd-note busy"><i class="fa-solid fa-spinner fa-spin"></i><div><b>${esc(u.message || "Installing…")}</b>
-      <span>The dashboard will disconnect while LanPulse restarts, then reload by itself.</span>
-      <div class="btns" style="margin-top:8px"><button class="btn sm" onclick="location.reload()"><i class="fa-solid fa-rotate"></i>Reload page</button></div></div></div>` : ""}
-    ${u.state === "failed" ? `<div class="upd-note bad"><i class="fa-solid fa-triangle-exclamation"></i><div><b>${esc(u.message)}</b></div></div>` : ""}
-    ${recentDone ? `<div class="upd-note ok"><i class="fa-solid fa-circle-check"></i><div><b>${esc(u.message)}</b>
-      <span>You're on v${esc(u.current)}.</span></div></div>` : ""}
+    ${updBanner(u, busy)}
     ${note ? `<div class="upd-note bad"><i class="fa-solid fa-triangle-exclamation"></i><div>${esc(note)}</div></div>` : ""}
+    ${!busy ? `<div class="upd-latest" id="updLatest">
+        <button class="btn" id="updCheck"><i class="fa-solid fa-rotate"></i>${c.t ? "Check again" : "Check for updates"}</button>
+        ${offerDownload ? `<button class="btn primary" id="updFetch" ${blocked ? "disabled" : ""}><i class="fa-solid fa-download"></i>Download v${esc(c.version)}</button>` : ""}
+        ${notesUrl ? `<a class="upd-notes" href="${esc(notesUrl)}" target="_blank" rel="noopener">Release notes for v${esc(notesVer)}</a>` : ""}
+      </div>` : ""}
     ${staged && !busy ? `<div class="upd-staged">
         <div><span class="muted">Ready to install</span><b>v${esc(staged.version)}</b>
-          <span class="upd-kind ${kind}">${kind === "newer" ? "newer" : kind === "older" ? "older than yours" : "same version (reinstall)"}</span></div>
+          <span class="upd-kind ${kind}">${kind === "newer" ? "newer" : kind === "older" ? "older than yours" : "same version (reinstall)"}</span>
+          ${updVerified(staged)}</div>
         <div class="btns"><button class="btn" id="updDiscard">Remove</button>
           <button class="btn primary" id="updApply" ${blocked ? "disabled" : ""}><i class="fa-solid fa-download"></i>Install v${esc(staged.version)}</button></div>
       </div>` : ""}
-    ${!busy ? `<div class="upd-latest" id="updLatest">
-        <button class="btn" id="updCheck" ${blocked ? "disabled" : ""}><i class="fa-solid fa-cloud-arrow-down"></i>Check for updates</button>
-        <span class="muted">Looks at the LanPulse releases on GitLab and GitHub and offers the newest. Or choose a file yourself below.</span></div>` : ""}
+    ${!busy ? `<div class="upd-auto">
+        <label for="updAuto">Automatic updates</label>
+        <select id="updAuto">${UPD_AUTO.map(([v, l]) => `<option value="${v}" ${auto.mode === v ? "selected" : ""} ${v === "install" && blocked ? "disabled" : ""}>${l}</option>`).join("")}</select>
+        <span class="hint">${auto.mode === "install"
+          ? "Checks twice a day. A newer release is downloaded, checked against its published checksum and installed between 03:00 and 05:00 (server time) with the same backup and automatic rollback. A version that failed once is not retried, and a file you staged yourself is left alone."
+          : auto.mode === "notify" ? "Checks twice a day and sends one alert to your notification channels when a new release is out. Nothing is installed without you."
+          : "Nothing is checked or installed in the background."}</span>
+        ${auto.note ? `<span class="upd-auto-note"><i class="fa-solid fa-circle-info"></i>${esc(auto.note)}</span>` : ""}
+      </div>` : ""}
     ${!busy ? `<label class="upd-drop ${blocked ? "off" : ""}" id="updDrop">
-        <input type="file" id="updFile" accept=".zip,application/zip" ${blocked ? "disabled" : ""}>
+        <input type="file" id="updFile" multiple accept=".zip,.sha256,application/zip,text/plain" ${blocked ? "disabled" : ""}>
         <i class="fa-solid fa-file-zipper"></i>
         <b>${staged ? "Choose a different file" : "Choose the update file"}</b>
-        <span>the <code>lanpulse.zip</code> you were given, or drop it here</span>
+        <span>the <code>lanpulse.zip</code> release package (and its <code>.sha256</code>), or drop them here</span>
       </label>
-      <p class="hint" style="margin-top:10px">Your devices, history, settings and login are kept. Downloaded releases are checked against the publisher's SHA-256 checksum.
-        The staged file is checked again by the root updater before installation. Your current version is backed up first,
-        and if anything goes wrong it's restored automatically. Only install manually supplied files from a source you trust.</p>` : ""}
+      <p class="hint" style="margin-top:10px">Your devices, history, settings and login are kept. Downloaded releases are checked against the
+        SHA-256 checksum published with the release. An uploaded package is checked against the checksum published on GitHub or GitLab
+        for that version (or, for a version that isn't published, the <code>.sha256</code> you upload with it), and the root updater
+        checks the staged file again before installing. Your current version is backed up first, and if anything goes wrong it's
+        restored automatically. Only install manually supplied files from a source you trust.</p>` : ""}
     ${u.log ? `<details class="upd-log" ${busy || u.state === "failed" ? "open" : ""}><summary>Update log</summary><pre>${esc(u.log)}</pre></details>` : ""}`;
 
   $("updToLogin")?.addEventListener("click", () => { setTab = "account"; renderSettings(); });
@@ -69,26 +134,52 @@ function drawUpdate(body, u, staged = u.staged, note = "") {
     const r = await api("/api/update/apply", "POST");
     if (r) { drawUpdate(body, r); startUpdatePoll(body); }
   });
-  $("updCheck")?.addEventListener("click", () => checkLatest(body, u));
+  $("updCheck")?.addEventListener("click", () => checkLatest(body));
+  const f = $("updFetch");
+  if (f) f.onclick = async () => {
+    f.disabled = true; f.innerHTML = `<i class="fa-solid fa-spinner fa-spin"></i>Downloading…`;
+    const st = await api("/api/update/fetch", "POST");
+    if (st) renderUpdate(body);   // shows the staged file with its Install button
+    else { f.disabled = false; f.innerHTML = `<i class="fa-solid fa-download"></i>Download v${esc(c.version)}`; }
+  };
+  $("updAuto")?.addEventListener("change", async (e) => {
+    const mode = e.target.value;
+    if (mode === "install" && !confirm("Install new LanPulse releases automatically, overnight? Each one is checked against its published SHA-256 checksum, your current version is backed up first, and a failed update is rolled back.")) {
+      e.target.value = auto.mode; return;
+    }
+    const r = await api("/api/update/auto", "POST", {mode});
+    if (r) { drawUpdate(body, r, r.staged); toast(mode === "off" ? "Automatic updates are off" : "Automatic updates saved"); }
+    else e.target.value = auto.mode;
+  });
   const file = $("updFile"), drop = $("updDrop");
-  if (file) file.addEventListener("change", () => file.files[0] && uploadUpdate(body, u, file.files[0]));
+  if (file) file.addEventListener("change", () => file.files.length && uploadUpdate(body, u, [...file.files]));
   if (drop && !blocked) {
     drop.addEventListener("dragover", (e) => { e.preventDefault(); drop.classList.add("over"); });
     drop.addEventListener("dragleave", () => drop.classList.remove("over"));
-    drop.addEventListener("drop", (e) => { e.preventDefault(); drop.classList.remove("over"); const f = e.dataTransfer.files[0]; if (f) uploadUpdate(body, u, f); });
+    drop.addEventListener("drop", (e) => { e.preventDefault(); drop.classList.remove("over"); const fl = [...e.dataTransfer.files]; if (fl.length) uploadUpdate(body, u, fl); });
   }
 }
 
-async function uploadUpdate(body, u, f) {
+// One or two files: the release zip, and optionally its .sha256 (checked on the server before the zip is staged).
+async function uploadUpdate(body, u, files) {
+  const zip = files.find((f) => /\.zip$/i.test(f.name) || f.type === "application/zip");
+  const sum = files.find((f) => /\.sha256(sum)?$/i.test(f.name));
+  if (!zip) { drawUpdate(body, u, u.staged, sum ? "Choose the lanpulse.zip together with its .sha256 file." : "Choose the lanpulse.zip release package."); return; }
+  const headers = {"Content-Type": "application/zip"};
+  if (sum) {
+    const m = (await sum.text()).match(/^\s*([a-fA-F0-9]{64})\b/);
+    if (!m) { drawUpdate(body, u, u.staged, `${sum.name} doesn't contain a SHA-256 checksum.`); return; }
+    headers["X-LanPulse-SHA256"] = m[1].toLowerCase();
+  }
   const drop = $("updDrop");
-  if (drop) drop.innerHTML = `<i class="fa-solid fa-spinner fa-spin"></i><b>Uploading and checking ${esc(f.name)}…</b>`;
+  if (drop) drop.innerHTML = `<i class="fa-solid fa-spinner fa-spin"></i><b>Uploading and checking ${esc(zip.name)}${sum ? ` with ${esc(sum.name)}` : ""}…</b>`;
   try {
-    const r = await fetch("/api/update/upload", {method: "POST", body: f, headers: {"Content-Type": "application/zip"}});
+    const r = await fetch("/api/update/upload", {method: "POST", body: zip, headers});
     if (r.status === 401) { location.href = "/login"; return; }
     const j = await r.json().catch(() => ({error: `Upload failed (${r.status})`}));
     if (!updOpen()) return;
     if (!r.ok) { drawUpdate(body, u, u.staged, j.error || "Upload failed."); return; }
-    drawUpdate(body, {...u, state: "", message: ""}, j);
+    drawUpdate(body, {...u, state: "", message: "", outcome: ""}, j);
   } catch (_) {
     drawUpdate(body, u, u.staged, "Couldn't upload the file. Check your connection and try again.");
   }
@@ -151,36 +242,15 @@ function showUpdatedBar(version) {
 }
 
 
-// "Check for updates": ask for the newest release; if it's newer, offer to download it into the staging slot
-// (then the usual Install button appears, so nothing installs without a click).
-async function checkLatest(body, u) {
-  const box = $("updLatest");
-  if (!box) return;
-  box.innerHTML = `<div class="loading-line"><i class="fa-solid fa-spinner fa-spin"></i>Checking for updates…</div>`;
-  const r = await api("/api/update/check?force=true", "GET");
-  if (!$("updLatest")) return;
-  if (!r || r.error) {
-    box.innerHTML = `<div class="upd-note bad"><i class="fa-solid fa-triangle-exclamation"></i><div>${esc((r && r.error) || "Couldn't check for updates.")}</div></div>
-      <button class="btn" id="updCheck"><i class="fa-solid fa-rotate"></i>Try again</button>`;
-    $("updCheck").onclick = () => checkLatest(body, u);
-    return;
-  }
-  const notes = (r.notes || "").trim();
-  box.innerHTML = r.newer
-    ? `<div class="upd-note ok"><i class="fa-solid fa-circle-arrow-up"></i><div><b>v${esc(r.version)} is available</b>
-        <span>You're on v${esc(u.current)}.${r.size ? ` Download is about ${(r.size / 1048576).toFixed(1)} MB.` : ""}</span>
-        ${notes ? `<details class="upd-log"><summary>What's new</summary><pre>${esc(notes)}</pre></details>` : ""}
-        <div class="btns" style="margin-top:8px"><button class="btn primary" id="updFetch" ${r.asset_url ? "" : "disabled"}><i class="fa-solid fa-download"></i>Download v${esc(r.version)}</button>
-          ${r.url ? `<a class="btn" href="${esc(r.url)}" target="_blank" rel="noopener">Release page</a>` : ""}</div>
-        ${r.asset_url ? "" : '<span class="muted">This release has no lanpulse.zip attached yet.</span>'}</div></div>`
-    : `<div class="upd-note ok"><i class="fa-solid fa-circle-check"></i><div><b>You're up to date</b><span>v${esc(u.current)} is the newest release.</span></div></div>
-       <button class="btn" id="updCheck"><i class="fa-solid fa-rotate"></i>Check again</button>`;
-  const again = $("updCheck"); if (again) again.onclick = () => checkLatest(body, u);
-  const f = $("updFetch");
-  if (f) f.onclick = async () => {
-    f.disabled = true; f.innerHTML = `<i class="fa-solid fa-spinner fa-spin"></i>Downloading…`;
-    const st = await api("/api/update/fetch", "POST");
-    if (st) renderUpdate(body);   // shows the staged file with its Install button
-    else { f.disabled = false; f.innerHTML = `<i class="fa-solid fa-download"></i>Download v${esc(r.version)}`; }
-  };
+// "Check again": ask for the newest release now. The answer (and when it was asked) is kept on the server, so the
+// banner shows it; a newer release gets a Download button, and nothing installs without a click.
+async function checkLatest(body, quiet = false) {
+  const btn = $("updCheck");
+  if (btn) { btn.disabled = true; btn.innerHTML = `<i class="fa-solid fa-rotate fa-spin"></i>Checking…`; }
+  const r = await api(`/api/update/check?force=${quiet ? "false" : "true"}`, "GET");
+  if (!updOpen()) return;
+  const u = await api("/api/update", "GET");
+  if (!updOpen() || !u) return;
+  if (u.state === "installing" || u.state === "queued") return;
+  drawUpdate(body, u, u.staged, r ? "" : "Couldn't check for updates.");
 }
