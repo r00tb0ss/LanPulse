@@ -2558,3 +2558,21 @@ body[data-theme="light"] .inc-row.low,body[data-theme="sand"] .inc-row.low,body[
 .bl-more{display:contents}.bl-more.hidden{display:none}
 .bl-more-btn{font-size:11.5px;align-self:center}
 .chips-wrap .svc b{font-weight:700}
+
+
+/* Topology toolbar customization */
+.tp-toolbar-rows{display:flex;flex:1 1 100%;flex-direction:column;gap:5px;min-width:0}
+.tp-toolbar-row{display:flex;align-items:center;gap:6px;flex-wrap:wrap;min-height:30px}
+.tp-toolbar-row-label{display:none;font:600 9px Inter,system-ui,sans-serif;letter-spacing:.09em;color:var(--dim);padding:0 3px}
+.tp-toolbar-group{display:flex;align-items:center;gap:5px;min-width:0}
+.tp-toolbar-content{display:flex;align-items:center;gap:6px;flex-wrap:wrap;min-width:0}
+.tp-toolbar-handle{display:none;align-items:center;justify-content:center;width:24px;height:28px;flex:0 0 24px;border:1px dashed var(--border2);border-radius:5px;background:var(--panel2);color:var(--accent);cursor:grab;touch-action:none}
+.tp-toolbar-editor{display:flex;align-items:center;gap:6px;margin-left:auto}
+.tp-toolbar-editor #tpToolbarReset[hidden]{display:none}
+.tp-toolbar-editor .btn,.tp-customize-btn{white-space:nowrap}
+.tp-customizing .tp-toolbar-row{padding:5px;border:1px dashed var(--border2);border-radius:8px;background:color-mix(in srgb,var(--panel2) 45%,transparent)}
+.tp-customizing .tp-toolbar-row-label{display:block;width:100%}
+.tp-customizing .tp-toolbar-group{padding:3px;border:1px solid var(--border);border-radius:7px;background:var(--panel)}
+.tp-customizing .tp-toolbar-handle{display:inline-flex}
+.tp-toolbar-group.tp-moving{opacity:.55;outline:2px solid var(--accent)}
+@media(max-width:700px){.tp-toolbar-editor{margin-left:0}.tp-toolbar-row{align-items:stretch}.tp-toolbar-group{max-width:100%}.tp-toolbar-content{gap:5px}.tp-toolbar-handle{min-height:38px;width:30px;flex-basis:30px}}
