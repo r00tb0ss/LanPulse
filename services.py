@@ -140,7 +140,9 @@ class ServiceMonitor:
                 ok, ms, err = self._demo_result(c)
             else:
                 ok, ms, err = await asyncio.to_thread(run_check, c)
-            self.record(c, ok, ms, err)
+            # A check can finish after the user removes it. Do not recreate orphaned history.
+            if any(x.get("id") == c["id"] for x in self.checks):
+                self.record(c, ok, ms, err)
         finally:
             self.running.discard(c["id"])
 
@@ -204,9 +206,12 @@ class ServiceMonitor:
                     row["incidents"] = [{"down": d, "up": u, "err": e} for d, u, e in self.db.execute(
                         "SELECT down, up, err FROM incidents WHERE id = ? ORDER BY down DESC LIMIT 5", (c["id"],))]
                 out.append(row)
-        ups = sum(1 for r in out if r["up"] is True)
-        downs = sum(1 for r in out if r["up"] is False)
-        return {"checks": out, "up": ups, "down": downs, "total": len(out), "t": now}
+        # Paused checks are configured but are not part of the active up/down denominator.
+        enabled = [r for r in out if r.get("enabled", True)]
+        ups = sum(1 for r in enabled if r["up"] is True)
+        downs = sum(1 for r in enabled if r["up"] is False)
+        return {"checks": out, "up": ups, "down": downs, "total": len(enabled),
+                "configured": len(out), "paused": len(out) - len(enabled), "t": now}
 
     def history(self, cid: str, hours: int = 24) -> list:
         with self.lock:

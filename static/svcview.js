@@ -25,9 +25,9 @@ function renderServices() {
   const ups = s.checks.filter((c) => c.up24 != null);
   const avg = ups.length ? ups.reduce((a, c) => a + c.up24, 0) / ups.length : null;
   $("svcKpis").innerHTML = `
-    <div class="kpi"><span class="k-lbl">Up</span><span class="k-num" style="color:#86efac">${s.up}</span><span class="k-sub">of ${s.total} checks</span></div>
+    <div class="kpi"><span class="k-lbl">Checks up</span><span class="k-num" style="color:#86efac">${s.up}</span><span class="k-sub">of ${s.total} enabled checks${s.paused ? ` · ${s.paused} paused` : ""}</span></div>
     <div class="kpi ${s.down ? "danger" : ""}"><span class="k-lbl">Down</span><span class="k-num">${s.down}</span>
-      <span class="k-sub">${s.down ? esc(s.checks.filter((c) => c.up === false).map((c) => c.name).join(", ")) : "everything's answering"}</span></div>
+      <span class="k-sub">${s.down ? esc(s.checks.filter((c) => c.enabled && c.up === false).map((c) => c.name).join(", ")) : "no enabled checks are down"}</span></div>
     <div class="kpi"><span class="k-lbl">Uptime</span><span class="k-num">${avg == null ? "—" : avg.toFixed(avg >= 99.95 ? 0 : 2) + "%"}</span><span class="k-sub">average, last 24h</span></div>
     <div class="kpi"><span class="k-lbl">Incidents</span><span class="k-num">${s.checks.reduce((a, c) => a + (c.incidents || []).filter((i) => Date.now() / 1000 - i.down < 7 * 86400).length, 0)}</span><span class="k-sub">last 7 days</span></div>`;
   const sg = s.suggestions || [];
@@ -40,7 +40,8 @@ function renderServices() {
       <button class="btn primary" id="svcAddEmpty"><i class="fa-solid fa-plus"></i>Add a check</button></div>`;
   if ($("svcAddEmpty")) $("svcAddEmpty").onclick = () => editService(null);
   const badge = $("svcBadge");
-  if (badge) { badge.textContent = String(s.down); badge.classList.toggle("hidden", !s.down || view === "svc"); }
+  if (badge) { const count = s.down + (typeof healthData !== "undefined" && healthData ? healthData.bad : 0); badge.textContent = String(count); badge.classList.toggle("hidden", !count || view === "svc"); }
+  renderNetworkAttention();
 }
 
 function svcCard(c) {
@@ -62,6 +63,7 @@ function svcCard(c) {
     ${last ? `<div class="svc-inc muted"><i class="fa-solid fa-clock-rotate-left"></i> Last outage ${ago(last.down)}${last.up ? `, lasted ${esc(durText(last.up - last.down))}` : ", still down"}${last.err ? ` (${esc(last.err)})` : ""}</div>` : ""}
     <div class="svc-act"><button class="btn sm ghost" data-act="test"><i class="fa-solid fa-vial"></i>Test</button>
       <button class="btn sm ghost" data-act="edit"><i class="fa-solid fa-pen"></i>Edit</button>
+      <button class="btn sm ghost" data-act="remove"><i class="fa-solid fa-trash"></i>Remove</button>
       <button class="btn sm ghost" data-act="pause">${c.enabled ? '<i class="fa-solid fa-pause"></i>Pause' : '<i class="fa-solid fa-play"></i>Resume'}</button></div>
   </div>`;
 }
@@ -76,16 +78,40 @@ function durText(s) {
 }
 
 function onServicesLive(msg) {
-  if (!svcData) { svcData = {...msg, suggestions: []}; }
+  const previous = new Map((svcData?.checks || []).map((c) => [c.id, c]));
+  const newlyDown = msg.checks.filter((c) => c.enabled && c.up === false && previous.get(c.id)?.up !== false);
+  if (!svcData) svcData = {...msg, suggestions: []};
   else {
-    const byId = new Map(msg.checks.map((c) => [c.id, c]));
-    svcData.checks = svcData.checks.map((c) => byId.has(c.id) ? {...c, ...pick(byId.get(c.id), ["up", "since", "ms", "err", "fails", "enabled"])} : c);
-    Object.assign(svcData, {up: msg.up, down: msg.down, total: msg.total});
+    const old = new Map(svcData.checks.map((c) => [c.id, c]));
+    svcData.checks = msg.checks.map((c) => ({...(old.get(c.id) || {}), ...c}));
+    Object.assign(svcData, {up: msg.up, down: msg.down, total: msg.total, configured: msg.configured, paused: msg.paused});
   }
+  if (newlyDown.length && previous.size) toast(newlyDown.map((c) => c.name).join(", ") + (newlyDown.length === 1 ? " is down" : " are down"));
   if (view === "svc" && !svcEditing) renderServices();
-  else { const b = $("svcBadge"); if (b) { b.textContent = String(msg.down); b.classList.toggle("hidden", !msg.down || view === "svc"); } }
+  else { const b = $("svcBadge"); if (b) { const count = msg.down + (typeof healthData !== "undefined" && healthData ? healthData.bad : 0); b.textContent = String(count); b.classList.toggle("hidden", !count || view === "svc"); } }
+  renderNetworkAttention();
 }
 const pick = (o, keys) => Object.fromEntries(keys.filter((k) => k in o).map((k) => [k, o[k]]));
+
+function renderNetworkAttention() {
+  const box = $("netAttention");
+  if (!box) return;
+  const serviceDown = (svcData?.checks || []).filter((c) => c.enabled && c.up === false);
+  const healthIssues = (typeof healthData !== "undefined" && healthData ? healthData.items.filter((i) => i.state === "bad" || i.state === "warn") : []);
+  const issues = serviceDown.map((c) => ({name: c.name, detail: c.err || "Service check is failing", severity: "bad"})).concat(healthIssues.map((i) => ({name: i.name, detail: i.detail, severity: i.state})));
+  box.classList.toggle("hidden", !issues.length);
+  if (!issues.length) { box.innerHTML = ""; return; }
+  const bad = issues.some((i) => i.severity === "bad");
+  box.className = "net-attention " + (bad ? "bad" : "warn");
+  box.replaceChildren();
+  const icon = document.createElement("span"); icon.className = "na-icon"; icon.innerHTML = '<i class="fa-solid ' + (bad ? "fa-triangle-exclamation" : "fa-circle-exclamation") + '"></i>';
+  const body = document.createElement("div"); body.className = "na-body";
+  const title = document.createElement("b"); title.textContent = "Needs attention · " + issues.length + " issue" + (issues.length === 1 ? "" : "s");
+  const detail = document.createElement("span"); detail.textContent = issues.slice(0, 3).map((i) => i.name + ": " + i.detail).join(" · ") + (issues.length > 3 ? " · +" + (issues.length - 3) + " more" : "");
+  body.append(title, detail);
+  const button = document.createElement("button"); button.className = "btn sm"; button.type = "button"; button.textContent = "Review"; button.onclick = () => $("vSvc")?.click();
+  box.append(icon, body, button);
+}
 
 async function saveChecks(checks) {
   const r = await api("/api/services", "POST", {checks});
@@ -172,6 +198,10 @@ function closeSvcForm() { svcEditing = null; $("svcForm").classList.add("hidden"
     const b = e.target.closest("[data-act]"); if (!b) return;
     const c = svcData.checks.find((x) => x.id === b.closest("[data-id]").dataset.id); if (!c) return;
     if (b.dataset.act === "edit") editService(c);
+    else if (b.dataset.act === "remove") {
+      if (!confirm("Remove \"" + c.name + "\" and its configured check?")) return;
+      if (await saveChecks(svcData.checks.filter((x) => x.id !== c.id).map(stripCheck))) toast(c.name + " removed");
+    }
     else if (b.dataset.act === "pause") saveChecks(svcData.checks.map((x) => stripCheck(x.id === c.id ? {...x, enabled: !x.enabled} : x)));
     else if (b.dataset.act === "test") {
       b.disabled = true;

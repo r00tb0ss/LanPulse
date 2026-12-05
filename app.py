@@ -73,7 +73,7 @@ from runtime_telemetry import RuntimeTelemetry
 import fingerprint
 from smart import SmartDetect
 
-VERSION = "1.39.68"
+VERSION = "1.39.69"
 
 from concurrent.futures import ThreadPoolExecutor as _Pool
 ALERT_POOL = _Pool(max_workers=4, thread_name_prefix="lanpulse-alert")   # alerts can be raised from any thread, so they don't depend on the event loop
@@ -2521,12 +2521,18 @@ def build_app(nm: LanPulse) -> FastAPI:
     @app.post("/api/services")
     async def services_save(request: Request):
         body = await request.json()
+        previous_ids = {c["id"] for c in nm.settings.get("services", {}).get("checks", [])}
         nm.settings = alerts.apply_update(nm.settings, {"services": {"checks": body.get("checks", [])}})
         nm.save_settings()
         keep = {c["id"] for c in nm.settings["services"]["checks"]}
-        for cid in list(nm.services.state):
-            if cid not in keep:
+        removed = (previous_ids | set(nm.services.state)) - keep
+        with nm.services.lock:
+            for cid in removed:
                 nm.services.state.pop(cid, None)
+                nm.services.db.execute("DELETE FROM hist WHERE id = ?", (cid,))
+                nm.services.db.execute("DELETE FROM incidents WHERE id = ?", (cid,))
+            if removed:
+                nm.services.db.commit()
         nm.services.dirty = True
         out = await asyncio.to_thread(nm.services.summary)
         out["suggestions"] = nm.services.suggestions()
