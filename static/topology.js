@@ -660,8 +660,9 @@ function topoBuildBarLayout() {
   // first, with view modes beside it; filters and device search remain immediately below.
   const defaults = ["status", "controls", "views", "filters", "search"];
   let saved = []; try { saved = JSON.parse(localStorage.getItem("lp_topo_toolbar_rows") || "[]"); } catch (_) {}
-  const customOrder = Array.isArray(saved) && saved.length > 0;
-  const order = Array.isArray(saved) ? saved.filter((k, i) => defaults.includes(k) && saved.indexOf(k) === i) : [];
+  const previousDefault = ["controls", "filters", "status", "views", "search"];
+  const customOrder = Array.isArray(saved) && saved.length > 0 && JSON.stringify(saved) !== JSON.stringify(previousDefault);
+  const order = customOrder ? saved.filter((k, i) => defaults.includes(k) && saved.indexOf(k) === i) : [];
   for (const key of defaults) if (!order.includes(key)) order.push(key);
   const pick = $("layoutPick"), find = $("mapFind");
   for (const node of [pick, find]) if (node && !node._topoToolbarMarker) {
