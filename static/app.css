@@ -2576,3 +2576,17 @@ body[data-theme="light"] .inc-row.low,body[data-theme="sand"] .inc-row.low,body[
 .tp-customizing .tp-toolbar-handle{display:inline-flex}
 .tp-toolbar-group.tp-moving{opacity:.55;outline:2px solid var(--accent)}
 @media(max-width:700px){.tp-toolbar-editor{margin-left:0}.tp-toolbar-row{align-items:stretch}.tp-toolbar-group{max-width:100%}.tp-toolbar-content{gap:5px}.tp-toolbar-handle{min-height:38px;width:30px;flex-basis:30px}}
+
+
+/* Topology toolbar: reorder the three complete bars as units. */
+.tp-toolbar-rows{display:flex;flex:1 1 100%;flex-direction:column;gap:5px;min-width:0}
+.tp-toolbar-row{display:flex;align-items:center;gap:7px;flex-wrap:wrap;min-height:30px;min-width:0}
+.tp-toolbar-row-content{display:flex;align-items:center;gap:6px;flex-wrap:wrap;min-width:0;flex:1}
+.tp-toolbar-row-handle{display:none;align-items:center;justify-content:center;width:25px;height:28px;flex:0 0 25px;border:1px dashed var(--border2);border-radius:5px;background:var(--panel2);color:var(--accent);cursor:grab;touch-action:none}
+.tp-toolbar-editor{display:flex;align-items:center;gap:6px;margin-left:auto}
+.tp-toolbar-editor #tpToolbarReset[hidden]{display:none}
+.tp-toolbar-editor .btn,.tp-customize-btn{white-space:nowrap}
+.tp-customizing .tp-toolbar-row{padding:5px;border:1px dashed var(--border2);border-radius:8px;background:color-mix(in srgb,var(--panel2) 45%,transparent)}
+.tp-customizing .tp-toolbar-row-handle{display:inline-flex}
+.tp-toolbar-row.tp-moving{opacity:.55;outline:2px solid var(--accent);background:var(--panel2)}
+@media(max-width:700px){.tp-toolbar-editor{margin-left:0}.tp-toolbar-row{align-items:stretch}.tp-toolbar-row-content{gap:5px}.tp-toolbar-row-handle{min-height:38px;width:30px;flex-basis:30px}}
