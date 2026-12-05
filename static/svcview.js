@@ -40,7 +40,7 @@ function renderServices() {
       <button class="btn primary" id="svcAddEmpty"><i class="fa-solid fa-plus"></i>Add a check</button></div>`;
   if ($("svcAddEmpty")) $("svcAddEmpty").onclick = () => editService(null);
   const badge = $("svcBadge");
-  if (badge) { badge.textContent = String(s.down); badge.classList.toggle("hidden", !s.down || view === "svc"); }
+  if (badge) { const count = s.down + (typeof healthData !== "undefined" && healthData ? healthData.bad : 0); badge.textContent = String(count); badge.classList.toggle("hidden", !count || view === "svc"); }
   renderNetworkAttention();
 }
 
@@ -88,7 +88,7 @@ function onServicesLive(msg) {
   }
   if (newlyDown.length && previous.size) toast(newlyDown.map((c) => c.name).join(", ") + (newlyDown.length === 1 ? " is down" : " are down"));
   if (view === "svc" && !svcEditing) renderServices();
-  else { const b = $("svcBadge"); if (b) { b.textContent = String(msg.down); b.classList.toggle("hidden", !msg.down || view === "svc"); } }
+  else { const b = $("svcBadge"); if (b) { const count = msg.down + (typeof healthData !== "undefined" && healthData ? healthData.bad : 0); b.textContent = String(count); b.classList.toggle("hidden", !count || view === "svc"); } }
   renderNetworkAttention();
 }
 const pick = (o, keys) => Object.fromEntries(keys.filter((k) => k in o).map((k) => [k, o[k]]));
