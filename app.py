@@ -72,7 +72,7 @@ from runtime_telemetry import RuntimeTelemetry
 import fingerprint
 from smart import SmartDetect
 
-VERSION = "1.39.60"
+VERSION = "1.39.64"
 
 from concurrent.futures import ThreadPoolExecutor as _Pool
 ALERT_POOL = _Pool(max_workers=4, thread_name_prefix="lanpulse-alert")   # alerts can be raised from any thread, so they don't depend on the event loop

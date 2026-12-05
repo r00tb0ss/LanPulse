@@ -371,7 +371,7 @@ class Topology:
                 # UniFi doesn't list it right now (switched off, asleep, out of range): keep it where UniFi last saw it rather
                 # than hanging it off the gateway, which piled every absent device onto one crowded fan of cables
                 prev = remembered.get(nid)
-                if isinstance(prev, dict) and prev.get("s") in ("unifi", "snmp", "vm") and prev.get("p") in nodes and prev.get("p") != nid:
+                if isinstance(prev, dict) and prev.get("s") in ("unifi", "snmp", "vm", "behind") and prev.get("p") in nodes and prev.get("p") != nid:
                     parent = prev["p"]
                     n["source"] = "remembered"
                     if prev.get("m") in ("wired", "wifi", "virtual") and not n["link"]:
@@ -381,6 +381,7 @@ class Topology:
             n["parent"] = parent
 
         self._place_vms(nodes, devs, manual, gateway)
+        _place_behind_impl(nodes, manual, ud, snmp_par)
 
         # break cycles: anything that doesn't reach the gateway is re-parented to it
         for nid, n in nodes.items():
@@ -542,6 +543,46 @@ def _place_vms_impl(nodes: dict, devs: dict, manual: dict, gateway) -> None:
     for nid, m in manual.items():
         if m.get("role") == "host" and nid in nodes:
             nodes[nid]["kind"] = "host"
+
+
+def _place_behind_impl(nodes: dict, manual: dict, ud: dict, snmp_par: dict) -> None:
+    """Devices behind an access point or switch that UniFi doesn't manage (a TP-Link Archer in access point mode, a Dell
+    switch) hang under it. UniFi can't see past such a device: everything behind it shows up as a wired client on the
+    UniFi port the device is plugged into. So when one UniFi port is shared by exactly one access point or switch of
+    another make and some ordinary devices, those devices sit behind that access point or switch."""
+    ports: dict = {}
+    for nid, n in nodes.items():
+        l = n.get("link") or {}
+        if n["source"] == "unifi" and l.get("medium") == "wired" and (l.get("shared") or l.get("vms")):    # a VM host's port was shared too
+            ports.setdefault((n["parent"], l.get("port")), []).append(nid)
+    for (up, port), ids in ports.items():
+        holders = [i for i in ids if nodes[i]["kind"] in ("ap", "switch") and norm_mac(nodes[i]["mac"]) not in ud]
+        if len(holders) != 1:        # none, or several (which is behind which?): leave it to "Connected to"
+            continue
+        hid = holders[0]
+        h = nodes[hid]
+        moved = [i for i in ids if i != hid and nodes[i]["kind"] in ("client", "host") and not (manual.get(i) or {}).get("parent")]
+        if not moved:
+            continue
+        upname = nodes.get(up, {}).get("name", "")
+        for i in moved:
+            n = nodes[i]
+            l = n.get("link") or {}
+            n["parent"], n["source"] = hid, "behind"
+            sp = snmp_par.get(i)
+            own_port = sp[1].get("port") if sp and sp[0] == hid else None       # the switch's own table says which port
+            medium = (manual.get(i) or {}).get("medium")
+            n["link"] = {"medium": medium if medium in ("wired", "wifi") else "wired" if own_port or h["kind"] == "switch" else "",
+                         "port": own_port, "via": upname, "via_port": port}
+            if l.get("vms"):
+                n["link"]["vms"] = l["vms"]
+            for k in ("rate_dn", "rate_up"):    # the UniFi port's counters are the access point's or switch's cable, not this device's
+                n.pop(k, None)
+        hl = h.get("link") or {}
+        # what goes through the UniFi port is the access point or switch and everything behind it
+        if hl.get("port_dn") is not None or hl.get("port_up") is not None:
+            h["rate_dn"], h["rate_up"] = hl.get("port_dn"), hl.get("port_up")
+        h["link"] = {**hl, "shared": 0, "port_dn": None, "port_up": None, "behind": len(moved)}
 
 
 def _client_rate(c: dict):
