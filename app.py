@@ -45,6 +45,7 @@ from fastapi.staticfiles import StaticFiles
 from starlette.middleware.gzip import GZipMiddleware
 
 import alerts
+import httpscert
 from auth import Auth
 from history import History
 from timeline import Timeline
@@ -72,7 +73,7 @@ from runtime_telemetry import RuntimeTelemetry
 import fingerprint
 from smart import SmartDetect
 
-VERSION = "1.39.60"
+VERSION = "1.39.62"
 
 from concurrent.futures import ThreadPoolExecutor as _Pool
 ALERT_POOL = _Pool(max_workers=4, thread_name_prefix="lanpulse-alert")   # alerts can be raised from any thread, so they don't depend on the event loop
@@ -2447,7 +2448,36 @@ def build_app(nm: LanPulse) -> FastAPI:
             ufw = False
         return {"system": {k: v for k, v in sysset.items() if not k.startswith("_") and k not in ("cert", "key")},
                 "running": run, "pending": pending, "interfaces": ifaces, "ufw": ufw, "demo": nm.args.demo,
-                "version": VERSION}
+                "version": VERSION, "ca": ca_view()}
+
+    def ca_view() -> dict:
+        """Can the browser download LanPulse's CA certificate? Only the public certificate, never a key."""
+        data_dir = Path(nm.data_dir)
+        if not nm.args.cert:
+            return {"status": "off"}
+        try:
+            mine = Path(nm.args.cert).resolve() == (data_dir / httpscert.LEAF_CERT).resolve()
+        except OSError:
+            mine = False
+        info = httpscert.ca_info(data_dir) if mine else None
+        if not info:
+            return {"status": "custom", "cert": str(nm.args.cert)}
+        return {"status": "ready", **info}
+
+    @app.get("/api/system/ca.crt")
+    async def system_ca_download(format: str = "pem"):
+        if ca_view()["status"] != "ready":
+            return JSONResponse({"error": "LanPulse isn't using its own certificate authority (HTTPS is off, or you "
+                                          "gave it your own certificate)."}, 404)
+        data_dir = Path(nm.data_dir)
+        if format == "der":
+            body, name = httpscert.ca_der(data_dir), "lanpulse-ca.cer"
+        else:
+            body, name = (httpscert.ca_pem(data_dir) or "").encode("ascii"), "lanpulse-ca.crt"
+        if not body:
+            return JSONResponse({"error": "The CA certificate couldn't be read."}, 500)
+        return Response(body, media_type="application/x-x509-ca-cert",
+                        headers={"Content-Disposition": f'attachment; filename="{name}"', "Cache-Control": "no-store"})
 
     @app.get("/api/system")
     async def system_get():
@@ -3553,24 +3583,6 @@ def port_in_use(host: str, port: int) -> bool:
             return True
 
 
-def ensure_cert(data_dir: Path, ip: str) -> tuple[str, str] | None:
-    """Self-signed certificate for HTTPS (made once, kept in the data folder)."""
-    cert, key = data_dir / "cert.pem", data_dir / "key.pem"
-    if cert.exists() and key.exists():
-        return str(cert), str(key)
-    host = socket.gethostname()
-    try:
-        subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "3650", "-subj", "/CN=lanpulse",
-                        "-addext", f"subjectAltName=IP:{ip},DNS:{host},DNS:localhost",
-                        "-keyout", str(key), "-out", str(cert)], capture_output=True, timeout=60, check=True)
-        os.chmod(key, 0o600)
-        log.info("Created a self-signed HTTPS certificate in %s", data_dir)
-        return str(cert), str(key)
-    except (OSError, subprocess.SubprocessError) as e:
-        log.warning("Couldn't create an HTTPS certificate (%s); serving plain HTTP.", e)
-        return None
-
-
 # Command-line options that now live in Settings > System. They're read once (moved into settings) and after that
 # the dashboard is where they're changed.
 CLI_SYSTEM = ("host", "port", "iface", "subnet", "interval", "offline_after", "rescan", "top_ports", "workers")
@@ -3669,10 +3681,12 @@ def main():
     load_ieee(args.data_dir)
     nm = LanPulse(args)
     if system.get("https"):
-        if system.get("cert") and system.get("key") and Path(system["cert"]).exists() and Path(system["key"]).exists():
-            args.cert, args.key = system["cert"], system["key"]
+        data_dir = Path(args.data_dir)
+        own = system.get("cert") and system.get("key") and Path(system["cert"]).exists() and Path(system["key"]).exists()
+        if own and not httpscert.is_ours(Path(system["cert"]), data_dir):
+            args.cert, args.key = system["cert"], system["key"]          # the user's own certificate: never touched
         else:
-            pair = ensure_cert(Path(args.data_dir), nm.net.get("my_ip", "127.0.0.1"))
+            pair = httpscert.ensure(data_dir, nm.net.get("my_ip", "127.0.0.1"), extra_names=args.allow_host)
             if pair:
                 args.cert, args.key = pair
     if not nm.auth.enabled:

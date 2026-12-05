@@ -230,6 +230,8 @@ a.icon-btn{text-decoration:none}
 .chan-fields .full{grid-column:1/-1}
 .chan-fields label{font-size:11px;color:var(--muted);display:grid;gap:4px}
 .chan-fields label.chk{display:flex;align-items:center;gap:6px;font-size:12px}
+.ca-box .btns{display:flex;gap:8px;flex-wrap:wrap}.ca-fp{display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:12px}
+.ca-fp code{word-break:break-all;font-size:11.5px;user-select:all}.ca-how ul{margin:6px 0;padding-left:18px;font-size:12px;line-height:1.55}.ca-how summary{cursor:pointer;font-size:12px}
 .modal input:not([type=checkbox]),.modal select{width:100%;background:var(--bg);border:1px solid var(--border);border-radius:8px;padding:8px 10px;outline:none}
 .modal input:focus{border-color:var(--accent2)}
 .test-res{font-size:12px}.test-res.ok{color:#86efac}.test-res.bad{color:#fca5a5}
