@@ -2620,7 +2620,8 @@ body[data-theme="light"] .inc-row.low,body[data-theme="sand"] .inc-row.low,body[
   display:grid;
   grid-template-columns:minmax(0,1fr) auto;
   grid-template-areas:"status status" "controls views" "filters filters" "search search";
-  align-items:center;
+  /* Keep the shorter view-tabs row top-aligned with the taller controls row. */
+  align-items:start;
   column-gap:10px;
   row-gap:5px;
 }
