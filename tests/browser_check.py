@@ -409,9 +409,14 @@ def main() -> int:
                         stage = document.querySelector('.topo-stage'), find = document.getElementById('mapFind');
                   if (!bar || !pick || !stage || !find) return null;
                   const rows = [...bar.querySelectorAll('.tp-toolbar-row')];
+                  const by = key => rows.find(r => r.dataset.row === key)?.getBoundingClientRect();
+                  const status = by("status"), controls = by("controls"), views = by("views");
                   return {rowCount: rows.length, viewsInBar: bar.contains(pick), searchInBar: bar.contains(find),
                           stageBelow: stage.getBoundingClientRect().top >= bar.getBoundingClientRect().bottom - 4,
-                          rowKeys: rows.map(r => r.dataset.row)};
+                          rowKeys: rows.map(r => r.dataset.row),
+                          statusFirst: rows[0]?.dataset.row === "status",
+                          controlsAndViewsAligned: !!controls && !!views && Math.abs(controls.top - views.top) < 4,
+                          statusAboveControls: !!status && !!controls && status.bottom <= controls.top + 4};
                 }""")
                 if geo is None:
                     problems.append("[tablet topology] the topology view did not open")
@@ -424,6 +429,10 @@ def main() -> int:
                         problems.append("[tablet topology] the topology diagram overlaps the toolbar")
                     if set(geo["rowKeys"]) != {"controls", "filters", "status", "views", "search"}:
                         problems.append("[tablet topology] one or more expected toolbar rows are missing")
+                    if not geo["statusFirst"] or not geo["statusAboveControls"]:
+                        problems.append("[tablet topology] source/status strip must sit directly above the main controls")
+                    if not geo["controlsAndViewsAligned"]:
+                        problems.append("[tablet topology] view tabs should share the main controls row on desktop")
                 page.screenshot(path=os.path.join(ROOT, "browser-tablet-topology.png"))
                 # The side panel keeps its normal size on a tablet and gets wider only when asked.
                 widths = page.evaluate("""() => {
