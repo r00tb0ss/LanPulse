@@ -84,39 +84,22 @@ function durText(s) {
 }
 
 function onServicesLive(msg) {
-  const previous = new Map((svcData?.checks || []).map((c) => [c.id, c]));
-  const newlyDown = msg.checks.filter((c) => c.enabled && c.up === false && previous.get(c.id)?.up !== false);
   if (!svcData) svcData = {...msg, suggestions: []};
   else {
     const old = new Map(svcData.checks.map((c) => [c.id, c]));
     svcData.checks = msg.checks.map((c) => ({...(old.get(c.id) || {}), ...c}));
     Object.assign(svcData, {up: msg.up, down: msg.down, total: msg.total, configured: msg.configured, paused: msg.paused});
   }
-  if (newlyDown.length && previous.size) toast(newlyDown.map((c) => c.name).join(", ") + (newlyDown.length === 1 ? " is down" : " are down"));
   if (view === "svc" && !svcEditing) renderServices();
   else { const b = $("svcBadge"); if (b) { const count = msg.down + (typeof healthData !== "undefined" && healthData ? healthData.bad : 0); b.textContent = String(count); b.classList.toggle("hidden", !count || view === "svc"); } }
-  renderNetworkAttention();
+  if (typeof renderAttention === "function") renderAttention();
 }
 const pick = (o, keys) => Object.fromEntries(keys.filter((k) => k in o).map((k) => [k, o[k]]));
 
 function renderNetworkAttention() {
   const box = $("netAttention");
-  if (!box) return;
-  const serviceDown = (svcData?.checks || []).filter((c) => c.enabled && c.up === false);
-  const healthIssues = (typeof healthData !== "undefined" && healthData ? healthData.items.filter((i) => i.state === "bad" || i.state === "warn") : []);
-  const issues = serviceDown.map((c) => ({name: c.name, detail: c.err || "Service check is failing", severity: "bad"})).concat(healthIssues.map((i) => ({name: i.name, detail: i.detail, severity: i.state})));
-  box.classList.toggle("hidden", !issues.length);
-  if (!issues.length) { box.innerHTML = ""; return; }
-  const bad = issues.some((i) => i.severity === "bad");
-  box.className = "net-attention " + (bad ? "bad" : "warn");
-  box.replaceChildren();
-  const icon = document.createElement("span"); icon.className = "na-icon"; icon.innerHTML = '<i class="fa-solid ' + (bad ? "fa-triangle-exclamation" : "fa-circle-exclamation") + '"></i>';
-  const body = document.createElement("div"); body.className = "na-body";
-  const title = document.createElement("b"); title.textContent = "Needs attention · " + issues.length + " issue" + (issues.length === 1 ? "" : "s");
-  const detail = document.createElement("span"); detail.textContent = issues.slice(0, 3).map((i) => i.name + ": " + i.detail).join(" · ") + (issues.length > 3 ? " · +" + (issues.length - 3) + " more" : "");
-  body.append(title, detail);
-  const button = document.createElement("button"); button.className = "btn sm"; button.type = "button"; button.textContent = "Review"; button.onclick = () => $("vSvc")?.click();
-  box.append(icon, body, button);
+  if (box) { box.classList.add("hidden"); box.replaceChildren(); }
+  if (typeof renderAttention === "function") renderAttention();
 }
 
 async function saveChecks(checks) {
