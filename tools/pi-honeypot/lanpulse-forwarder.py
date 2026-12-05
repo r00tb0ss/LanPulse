@@ -159,9 +159,13 @@ class Client:
         return status
 
     def hello(self, sensor: str) -> int:
-        """Tells LanPulse this sensor is alive (so the Add sensor card turns green before the first attack)."""
-        status, _ = self.post("/api/honeypot/ingest/hello", json.dumps({"sensor": sensor, "v": 1}).encode(),
-                              {"Content-Type": "application/json"})
+        """Tells LanPulse this sensor is alive and reports rejected heartbeats instead of failing silently."""
+        status, body = self.post("/api/honeypot/ingest/hello", json.dumps({"sensor": sensor, "v": 1}).encode(),
+                                 {"Content-Type": "application/json"})
+        if status != 200:
+            detail = body.decode("utf-8", "replace").strip().replace("\\n", " ")[:240]
+            print(f"LanPulse heartbeat rejected (HTTP {status})" + (f": {detail}" if detail else ""),
+                  file=sys.stderr, flush=True)
         return status
 
     def send_file(self, path: str, ip: str, f: dict) -> int:
