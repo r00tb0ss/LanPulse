@@ -22,12 +22,18 @@ function svcState(c) {
 function renderServices() {
   const s = svcData;
   if (!s) return;
+  const enabled = s.checks.filter((c) => c.enabled);
+  const upCount = enabled.filter((c) => c.up === true).length;
+  const downChecks = enabled.filter((c) => c.up === false);
+  const downCount = downChecks.length;
+  const checkingCount = enabled.length - upCount - downCount;
   const ups = s.checks.filter((c) => c.up24 != null);
   const avg = ups.length ? ups.reduce((a, c) => a + c.up24, 0) / ups.length : null;
   $("svcKpis").innerHTML = `
-    <div class="kpi"><span class="k-lbl">Checks up</span><span class="k-num" style="color:#86efac">${s.up}</span><span class="k-sub">of ${s.total} enabled checks${s.paused ? ` · ${s.paused} paused` : ""}</span></div>
-    <div class="kpi ${s.down ? "danger" : ""}"><span class="k-lbl">Down</span><span class="k-num">${s.down}</span>
-      <span class="k-sub">${s.down ? esc(s.checks.filter((c) => c.enabled && c.up === false).map((c) => c.name).join(", ")) : "no enabled checks are down"}</span></div>
+    <div class="kpi"><span class="k-lbl">Checks up now</span><span class="k-num" style="color:#86efac">${upCount}</span>
+      <span class="k-sub">of ${enabled.length} enabled · ${downCount} down · ${checkingCount} checking${s.paused ? ` · ${s.paused} paused` : ""}</span></div>
+    <div class="kpi ${downCount ? "danger" : ""}"><span class="k-lbl">Down</span><span class="k-num">${downCount}</span>
+      <span class="k-sub">${downCount ? esc(downChecks.map((c) => c.name).join(", ")) : "no enabled checks are down"}</span></div>
     <div class="kpi"><span class="k-lbl">Uptime</span><span class="k-num">${avg == null ? "—" : avg.toFixed(avg >= 99.95 ? 0 : 2) + "%"}</span><span class="k-sub">average, last 24h</span></div>
     <div class="kpi"><span class="k-lbl">Incidents</span><span class="k-num">${s.checks.reduce((a, c) => a + (c.incidents || []).filter((i) => Date.now() / 1000 - i.down < 7 * 86400).length, 0)}</span><span class="k-sub">last 7 days</span></div>`;
   const sg = s.suggestions || [];
@@ -40,7 +46,7 @@ function renderServices() {
       <button class="btn primary" id="svcAddEmpty"><i class="fa-solid fa-plus"></i>Add a check</button></div>`;
   if ($("svcAddEmpty")) $("svcAddEmpty").onclick = () => editService(null);
   const badge = $("svcBadge");
-  if (badge) { const count = s.down + (typeof healthData !== "undefined" && healthData ? healthData.bad : 0); badge.textContent = String(count); badge.classList.toggle("hidden", !count || view === "svc"); }
+  if (badge) { const count = downCount + (typeof healthData !== "undefined" && healthData ? healthData.bad : 0); badge.textContent = String(count); badge.classList.toggle("hidden", !count || view === "svc"); }
   renderNetworkAttention();
 }
 
