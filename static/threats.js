@@ -716,63 +716,130 @@ async function onThreatSummary(s) {
 
 /* ------------------------------------------------------------ attacker investigation */
 
-let ipAiState = {ip: "", loading: false, answer: "", error: "", provider: "", model: "", local: false};
+let ipAiState = {ip: "", job: null};
+let ipAiPoll = null;
 
-function ipAiHtml(d) {
-  const s = ipAiState.ip === d.ip ? ipAiState : {ip: d.ip, loading: false, answer: "", error: ""};
-  let html = '<div class="p-sec ip-ai"><h4><i class="fa-solid fa-robot"></i> AI security investigation</h4>' +
-    '<p class="muted" style="font-size:12px;margin:4px 0 10px">AI can use complete available threat and honeypot evidence, including attempted credentials and raw events. Hosted providers require your explicit one-time approval before any evidence is sent; local Ollama stays on your network. Public attacker IPs are never scanned.</p>';
-  if (s.answer) {
-    html += '<div class="muted" style="font-size:11px;margin-bottom:6px">' +
-      (s.local ? 'Local AI' : 'Provider') + ' · ' + esc(s.provider) + ' · ' + esc(s.model) + '</div>' +
-      '<div style="white-space:pre-wrap;line-height:1.55;overflow-wrap:anywhere">' + esc(s.answer) + '</div>';
+function ipAiDuration(s) {
+  s = Math.max(0, Math.round(Number(s) || 0));
+  return s < 60 ? s + "s" : Math.floor(s / 60) + "m " + String(s % 60).padStart(2, "0") + "s";
+}
+
+/* What a running investigation is doing right now, so a slow local model never looks frozen. */
+function ipAiPhase(j) {
+  const t = ipAiDuration(j.phase_s), tok = (v) => Number(v || 0).toLocaleString();
+  const part = /^chunk (\d+)\/(\d+)/.exec(j.step || "");
+  const where = part ? `Reading evidence part ${part[1]} of ${part[2]}: ` : /^combining/.test(j.step || "") ? "Combining its notes: " : "";
+  if (j.stop) return "Stopping…";
+  switch (j.phase) {
+    case "collecting": return "Gathering the evidence LanPulse holds for this address…";
+    case "waiting":
+      return where ? `${where}waiting for the model (${t}).`
+        : `Waiting for the model to start answering (${t}). It loads into memory and reads about ${tok(j.prompt_tokens)} tokens of evidence${j.context ? ` in a ${tok(j.context)}-token context` : ""}; a large local model can take a few minutes. It gives up after ${Math.round(Number(j.first_reply_s || 600) / 60)} minutes with no reply.`;
+    case "thinking": return `${where}the model is thinking (${tok(j.thinking_tokens)} tokens so far, ${t}).`.replace(/^t/, "T");
+    case "writing": return where ? `${where}the model is writing notes.` : "The model is writing its answer.";
+    default: return "Starting…";
   }
-  if (s.error) html += '<div class="finding"><span class="sev high">AI</span><span>' + esc(s.error) + '</span></div>';
-  html += (window.lpAiModelSelectHtml ? window.lpAiModelSelectHtml("ipAiModel") : "");
-  html += '<textarea id="ipAiQuestion" rows="2" placeholder="' +
-    (s.answer ? 'Ask a follow-up about this IP…' : 'Optional: focus the investigation on a specific concern…') +
-    '" style="width:100%;margin:8px 0"></textarea>' +
-    '<button class="btn" id="bIpAiRun" ' + (s.loading ? 'disabled' : '') + '><i class="fa-solid ' +
-    (s.loading ? 'fa-spinner fa-spin' : 'fa-wand-magic-sparkles') + '"></i>' +
-    (s.loading ? 'Investigating…' : s.answer ? 'Ask follow-up' : 'Ask AI to investigate') + '</button>';
-  html += '</div>';
+}
+
+function ipAiLiveHtml(ip) {
+  const j = ipAiState.ip === ip ? ipAiState.job : null;
+  if (!j || j.state === "none") return "";
+  const running = j.state === "running";
+  const meta = (j.local ? "Local AI" : "Provider") + " · " + esc(j.provider || "") + " · " + esc(j.model || "") +
+    (j.elapsed_s != null && running ? " · " + ipAiDuration(j.elapsed_s) : "") +
+    (j.evidence_before_chars && j.evidence_chars ? ` · evidence ${Number(j.evidence_before_chars).toLocaleString()} → ${Number(j.evidence_chars).toLocaleString()} characters after merging repeats` : "");
+  let html = '<div class="muted" style="font-size:11px;margin-bottom:6px">' + meta + "</div>";
+  if (running) {
+    html += '<p class="muted" aria-live="polite" style="font-size:12px;margin:0 0 8px"><i class="fa-solid fa-spinner fa-spin"></i> ' + ipAiPhase(j) + "</p>";
+    if (j.draft) html += '<div style="white-space:pre-wrap;line-height:1.55;overflow-wrap:anywhere">' + esc(j.draft) + "</div>";
+    return html;
+  }
+  if (j.state === "partial" || j.state === "stopped")
+    html += '<div class="finding"><span class="sev medium">' + (j.state === "stopped" ? "Stopped" : "Partial") + "</span><span>" +
+      (j.answer ? "This is what the AI finished before it " + (j.state === "stopped" ? "was stopped" : "went quiet") + ". It is incomplete." : "") + "</span></div>";
+  if (j.answer) html += '<div style="white-space:pre-wrap;line-height:1.55;overflow-wrap:anywhere">' + esc(j.answer) + "</div>";
+  if (j.error) html += '<div class="finding"><span class="sev high">AI</span><span>' + esc(j.error) + "</span></div>";
   return html;
 }
 
+function ipAiButtonHtml(ip) {
+  const j = ipAiState.ip === ip ? ipAiState.job : null;
+  if (j && j.state === "running")
+    return '<i class="fa-solid fa-stop"></i>' + (j.stop ? "Stopping…" : "Stop investigating");
+  return '<i class="fa-solid fa-wand-magic-sparkles"></i>' + (j && j.answer ? "Ask follow-up" : "Ask AI to investigate");
+}
+
+function ipAiHtml(d) {
+  const j = ipAiState.ip === d.ip ? ipAiState.job : null;
+  let html = '<div class="p-sec ip-ai"><h4><i class="fa-solid fa-robot"></i> AI security investigation</h4>' +
+    '<p class="muted" style="font-size:12px;margin:4px 0 10px">AI can use complete available threat and honeypot evidence, including attempted credentials and raw events. Hosted providers require your explicit one-time approval before any evidence is sent; local Ollama stays on your network. Public attacker IPs are never scanned.</p>';
+  html += '<div id="ipAiLive">' + ipAiLiveHtml(d.ip) + "</div>";
+  html += (window.lpAiModelSelectHtml ? window.lpAiModelSelectHtml("ipAiModel") : "");
+  html += '<textarea id="ipAiQuestion" rows="2" placeholder="' +
+    (j && j.answer ? 'Ask a follow-up about this IP…' : 'Optional: focus the investigation on a specific concern…') +
+    '" style="width:100%;margin:8px 0"></textarea>' +
+    '<button class="btn" id="bIpAiRun"' + (j && j.stop && j.state === "running" ? " disabled" : "") + ">" + ipAiButtonHtml(d.ip) + "</button>";
+  html += "</div>";
+  return html;
+}
+
+/* Update only the AI box while polling, so a question being typed and the scroll position stay put. */
+function ipAiShow(ip, job) {
+  clearTimeout(ipAiPoll);
+  if (ipAiState.ip !== ip) return;
+  ipAiState.job = job;
+  if (selectedIp !== ip) return;
+  const live = $("ipAiLive"), btn = $("bIpAiRun");
+  if (live) live.innerHTML = ipAiLiveHtml(ip);
+  if (btn) { btn.innerHTML = ipAiButtonHtml(ip); btn.disabled = !!(job && job.state === "running" && job.stop); }
+  if (job && job.state === "running") ipAiPoll = setTimeout(async () => {
+    const n = await api("/api/threats/ip/" + encodeURIComponent(ip) + "/ai", "GET", null, true);
+    if (n && !n.error) ipAiShow(ip, n);
+    else if (ipAiState.ip === ip) ipAiPoll = setTimeout(() => ipAiShow(ip, ipAiState.job), 4000);
+  }, 2000);
+}
+
 async function runIpAi(d, question) {
+  const running = ipAiState.ip === d.ip && ipAiState.job && ipAiState.job.state === "running";
+  if (running) {
+    const s = await api("/api/threats/ip/" + encodeURIComponent(d.ip) + "/ai", "POST", {stop: true}, true);
+    if (s && !s.error) ipAiShow(d.ip, s);
+    return;
+  }
   // The server independently blocks hosted evidence until consent is saved. Ask before
   // calling the focused-IP endpoint too, not only from the main analyst drawer.
   if (window.lpEnsureCloudEvidenceConsent && !(await window.lpEnsureCloudEvidenceConsent())) return;
-  if (ipAiState.ip !== d.ip) ipAiState = {ip: d.ip, loading: false, answer: "", error: "", provider: "", model: "", local: false};
-  ipAiState.loading = true;
-  ipAiState.error = "";
-  renderIpPanel(d);
+  ipAiState = {ip: d.ip, job: {state: "running", phase: "starting"}};
+  ipAiShow(d.ip, ipAiState.job);
   const result = await api('/api/threats/ip/' + encodeURIComponent(d.ip) + '/ai', 'POST',
-    {question: question || "", model: window.lpAiModelValue ? window.lpAiModelValue("ipAiModel") : ""});
-  if (selectedIp !== d.ip) { if (ipAiState.ip === d.ip) ipAiState.loading = false; return; }
-  ipAiState.loading = false;
+    {question: question || "", background: true, model: window.lpAiModelValue ? window.lpAiModelValue("ipAiModel") : ""}, true);
   if (!result || result.error) {
-    ipAiState.error = result?.error || "The AI investigation could not be completed.";
-    ipAiState.answer = "";
-  } else {
-    ipAiState.answer = result.answer || "";
-    ipAiState.provider = result.provider || "";
-    ipAiState.model = result.model || "";
-    ipAiState.local = !!result.local;
+    ipAiShow(d.ip, {state: "failed", error: result?.error || "The AI investigation could not be started."});
+    return;
   }
-  renderIpPanel(d);
+  if ($("ipAiQuestion")) $("ipAiQuestion").value = "";
+  ipAiShow(d.ip, result);
+}
+
+/* Pick up an investigation that is still running (or just finished) when the panel opens again. */
+async function ipAiResume(ip) {
+  const j = await api("/api/threats/ip/" + encodeURIComponent(ip) + "/ai", "GET", null, true);
+  if (!j || j.error || j.state === "none" || selectedIp !== ip) return;
+  if (ipAiState.ip !== ip || !ipAiState.job || ipAiState.job.state !== "running") ipAiState = {ip, job: j};
+  ipAiShow(ip, j);
 }
 
 async function openIp(ip) {
   selected = null; selectedIp = ip;
   clearInterval(historyTimer);
-  if (ipAiState.ip !== ip) ipAiState = {ip, loading: false, answer: "", error: "", provider: "", model: "", local: false};
+  if (ipAiState.ip !== ip) { clearTimeout(ipAiPoll); ipAiState = {ip, job: null}; }
   $("panelBody").innerHTML = `<div class="loading-line"><i class="fa-solid fa-spinner fa-spin"></i>Looking up ${esc(ip)}…</div>`;
   $("panel").classList.add("open");
   $("panel").setAttribute("aria-hidden", "false");
   const d = await api(`/api/threats/ip/${encodeURIComponent(ip)}`, "GET");
   if (!d || selectedIp !== ip) return;
   renderIpPanel(d);
+  ipAiResume(ip);
   if (view === "threats" && d.geo && d.geo.lat != null) flyTo([d.geo.lon, d.geo.lat], Math.max(geoView().zoom, 4));
   if (d.intel_pending) {      // local evidence and outside reputation fill in independently
     const renderUpdate = (change) => {
