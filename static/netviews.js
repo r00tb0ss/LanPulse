@@ -165,6 +165,7 @@ function flagsHtml(d) {
     d.trusted ? "" : '<i class="fa-solid fa-user-secret" style="color:#f87171" title="Not trusted yet"></i>',
     rk <= 1 ? `<i class="fa-solid fa-triangle-exclamation" style="color:${rk ? "#fbbf24" : "#f87171"}" title="Security warning"></i>` : "",
     d.watched ? '<i class="fa-solid fa-eye" style="color:#38bdf8" title="Watched"></i>' : "",
+    d.muted ? '<i class="fa-solid fa-bell-slash" style="color:#94a3b8" title="Notifications muted"></i>' : "",
   ].join("");
 }
 
