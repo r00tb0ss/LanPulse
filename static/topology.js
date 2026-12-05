@@ -738,6 +738,9 @@ function renderTopoBar(d) {
   const snmpChip = sn.configured ? (sn.ok ? `<span class="tp-src ok" title="${esc(sn.error)}"><i class="fa-solid fa-circle-check"></i>SNMP · ${sn.hosts} devices · ${sn.links} LLDP links</span>`
     : `<span class="tp-src bad" title="${esc(sn.error)}"><i class="fa-solid fa-triangle-exclamation"></i>SNMP: ${esc(tx(sn.error, 60))}</span>`) : "";
   const zones = d.zones.length > 1 || TOPO.zone ? `<select id="tpZone" title="Show one zone"><option value="">All zones</option>${d.zones.map((z) => `<option ${TOPO.zone === z.name ? "selected" : ""} value="${esc(z.name)}">${esc(z.name)}${z.vlan ? ` (VLAN ${z.vlan})` : ""} · ${z.count}</option>`).join("")}</select>` : "";
+  // Reattach the view tabs and device finder before replacing toolbar markup;
+  // otherwise a topology refresh would destroy the moved DOM nodes.
+  topoRestoreHeaderBars();
   $("topoBar").innerHTML = `
     <label class="tp-lbl">Color by <select id="tpColor">${TOPO_COLORS.map(([k, n]) => `<option value="${k}" ${TOPO.color === k ? "selected" : ""}>${n}</option>`).join("")}</select></label>
     ${zones}
