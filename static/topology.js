@@ -644,6 +644,47 @@ function renderTopology() {
   if (TOPO.sel) renderTopoInfo();
 }
 
+
+function topoBuildBarLayout() {
+  const bar = $("topoBar"); if (!bar) return;
+  const keys = ["filters","view","activity","layout","status"], defaults = {primary:["filters","view"],secondary:["activity","layout","status"]};
+  let saved={}; try { saved=JSON.parse(localStorage.getItem("lp_topo_toolbar_layout")||"{}")||{}; } catch(_){}
+  const valid=a=>Array.isArray(a)?a.filter((k,i)=>keys.includes(k)&&a.indexOf(k)===i):[];
+  let primary=valid(saved.primary), secondary=valid(saved.secondary);
+  for(const k of keys) if(!primary.includes(k)&&!secondary.includes(k)) (defaults.primary.includes(k)?primary:secondary).push(k);
+  if(!primary.length) primary=defaults.primary.slice(); if(!secondary.length) secondary=defaults.secondary.slice();
+  const nodes={
+    filters:[bar.querySelector(".tp-lbl"),$("tpZone")].filter(Boolean),
+    view:["tpZoomOut","tpZoomIn","tpFit","tpRefresh","tpFlip"].map($).filter(Boolean),
+    activity:["tpTraffic","tpChanges","tpZones","tpExport"].map($).filter(Boolean),
+    layout:["tpSpread","tpResetPos"].map($).filter(Boolean),
+    status:[...bar.querySelectorAll(".tp-chipinfo,.tp-src")].filter(n=>n.id!=="tpCount").concat([$ ("tpCount")].filter(Boolean))
+  };
+  const editor=$("tpCustomize"), rows=document.createElement("div"); rows.className="tp-toolbar-rows";
+  const makeRow=(name,list)=>{const row=document.createElement("div");row.className="tp-toolbar-row";row.dataset.row=name;
+    const label=document.createElement("span");label.className="tp-toolbar-row-label";label.textContent=name==="primary"?"TOP ROW":"SECOND ROW";row.appendChild(label);
+    for(const key of list){const group=document.createElement("div");group.className="tp-toolbar-group";group.dataset.group=key;
+      const handle=document.createElement("button");handle.type="button";handle.className="tp-toolbar-handle";handle.title="Drag to move this group";handle.setAttribute("aria-label","Move "+key+" controls");handle.innerHTML='<i class="fa-solid fa-grip-vertical"></i>';group.appendChild(handle);
+      const content=document.createElement("div");content.className="tp-toolbar-content";for(const node of nodes[key]||[])content.appendChild(node);group.appendChild(content);row.appendChild(group);}
+    rows.appendChild(row);};
+  makeRow("primary",primary);makeRow("secondary",secondary);
+  const editorWrap=document.createElement("div");editorWrap.className="tp-toolbar-editor";editorWrap.appendChild(editor);
+  const reset=document.createElement("button");reset.type="button";reset.id="tpToolbarReset";reset.className="btn sm";reset.textContent="Reset layout";reset.title="Restore the default toolbar arrangement";editorWrap.appendChild(reset);
+  bar.replaceChildren(rows,editorWrap);
+  const editing=!!TOPO.barEdit;bar.classList.toggle("tp-customizing",editing);editor.classList.toggle("on",editing);
+  editor.innerHTML=editing?'<i class="fa-solid fa-check"></i> Done':'<i class="fa-solid fa-grip"></i> Customize layout';reset.hidden=!editing;
+  rows.querySelectorAll(".tp-toolbar-group").forEach(g=>{g.querySelector(".tp-toolbar-handle").hidden=!editing;});
+  const persist=()=>{const layout={primary:[...rows.querySelector('[data-row="primary"]').querySelectorAll(":scope > .tp-toolbar-group")].map(g=>g.dataset.group),secondary:[...rows.querySelector('[data-row="secondary"]').querySelectorAll(":scope > .tp-toolbar-group")].map(g=>g.dataset.group)};try{localStorage.setItem("lp_topo_toolbar_layout",JSON.stringify(layout));}catch(_){}};
+  editor.onclick=()=>{TOPO.barEdit=!TOPO.barEdit;topoBuildBarLayout();};
+  reset.onclick=()=>{try{localStorage.removeItem("lp_topo_toolbar_layout");}catch(_){}TOPO.barEdit=false;topoBuildBarLayout();};
+  let moving=null;
+  bar.addEventListener("pointerdown",e=>{const h=e.target.closest(".tp-toolbar-handle");if(!TOPO.barEdit||!h)return;e.preventDefault();moving=h.closest(".tp-toolbar-group");moving.classList.add("tp-moving");try{h.setPointerCapture(e.pointerId);}catch(_){}});
+  bar.addEventListener("pointermove",e=>{if(!moving)return;const hit=document.elementFromPoint(e.clientX,e.clientY),target=hit?.closest(".tp-toolbar-group"),row=hit?.closest(".tp-toolbar-row");
+    if(target&&target!==moving&&rows.contains(target)){const r=target.getBoundingClientRect();target.parentElement.insertBefore(moving,e.clientX<r.left+r.width/2?target:target.nextSibling);}
+    else if(row&&rows.contains(row)&&!row.contains(moving))row.appendChild(moving);});
+  const finish=()=>{if(!moving)return;moving.classList.remove("tp-moving");moving=null;persist();};bar.addEventListener("pointerup",finish);bar.addEventListener("pointercancel",finish);
+}
+
 function renderTopoBar(d) {
   const u = d.sources.unifi, weak = weakClients(d), wifi = d.nodes.filter((n) => (n.link || {}).medium === "wifi").length;
   const src = u.configured ? (u.ok ? `<span class="tp-src ok"><i class="fa-solid fa-circle-check"></i>UniFi · ${u.devices} devices · ${u.clients} clients</span>`
@@ -672,7 +713,7 @@ function renderTopoBar(d) {
     <span class="tp-spacer"></span>
     <span class="tp-chipinfo" id="tpCount"></span>
     ${wifi ? `<span class="tp-chipinfo"><i class="fa-solid fa-wifi"></i>${wifi} on Wi-Fi${weak.length ? ` · <b class="warn">${weak.length} weak</b>` : ""}</span>` : ""}
-    ${src}${snmpChip}`;
+    ${src}${snmpChip}\n    <button class="btn sm tp-customize-btn" id="tpCustomize" type="button" title="Rearrange toolbar groups"><i class="fa-solid fa-grip"></i>Customize layout</button>`;\n  topoBuildBarLayout();
   $("tpColor").onchange = (e) => { TOPO.color = e.target.value; try { localStorage.setItem("lp_topo_color", TOPO.color); } catch (_) {} renderTopology(); };
   if ($("tpZone")) $("tpZone").onchange = (e) => { TOPO.zone = e.target.value; TOPO.fit = true; renderTopology(); };
   $("tpTraffic").onclick = () => { TOPO.traffic = !TOPO.traffic; if (TOPO.traffic) loadTopoTraffic(); else renderTopology(); };
