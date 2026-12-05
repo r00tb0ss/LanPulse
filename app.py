@@ -1823,7 +1823,22 @@ def build_app(nm: LanPulse) -> FastAPI:
             body = None
         question = str(body.get("question", ""))[:500] if isinstance(body, dict) else ""
         model = str(body.get("model", ""))[:120] if isinstance(body, dict) else ""
+        if isinstance(body, dict) and body.get("stop"):
+            return await asyncio.to_thread(analyst.stop_ip_investigation, ip)
+        if isinstance(body, dict) and body.get("background"):
+            # Runs in the background and is polled, so a slow local model shows progress instead of a spinner
+            # and the browser's request never times out.
+            r = await asyncio.to_thread(analyst.start_ip_investigation, nm, ip, question, model)
+            return JSONResponse(r, 400) if r.get("error") and not r.get("consent_required") else r
         return await asyncio.to_thread(analyst.investigate_ip, nm, ip, question, model)
+
+    @app.get("/api/threats/ip/{ip}/ai")
+    async def threat_ip_ai_progress(ip: str):
+        try:
+            ip = str(ipaddress.ip_address(ip))
+        except ValueError:
+            return JSONResponse({"error": "Not a valid IP address"}, 400)
+        return analyst.ip_investigation(ip)
 
     @app.post("/api/scans/authorized-public")
     async def authorized_public_scan(request: Request):
