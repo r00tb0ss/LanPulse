@@ -685,7 +685,10 @@ function renderSettings() {
         <label>Repeat password<input id="aRep" type="password" autocomplete="new-password"></label>
       </div>
       <div class="modal-foot"><span class="test-res bad" id="aErr"></span>
-        <button class="btn primary" id="bAcct"><i class="fa-solid fa-key"></i>${on ? "Change login" : "Set login"}</button></div>`;
+        <button class="btn primary" id="bAcct"><i class="fa-solid fa-key"></i>${on ? "Change login" : "Set login"}</button></div>
+      <p class="hint" style="margin-top:14px"><i class="fa-solid fa-certificate"></i> Browser warns about the certificate?
+        <a href="#" id="aToCa">Download LanPulse's CA certificate</a> (Settings &gt; System) and install it once.</p>`;
+    $("aToCa").onclick = (e) => { e.preventDefault(); setTab = "system"; renderSettings(); };
     $("bAcct").onclick = async () => {
       const nw = $("aNew").value;
       if (nw.length < 8) { $("aErr").textContent = "Use at least 8 characters."; return; }

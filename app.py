@@ -73,7 +73,7 @@ from runtime_telemetry import RuntimeTelemetry
 import fingerprint
 from smart import SmartDetect
 
-VERSION = "1.39.64"
+VERSION = "1.39.65"
 
 from concurrent.futures import ThreadPoolExecutor as _Pool
 ALERT_POOL = _Pool(max_workers=4, thread_name_prefix="lanpulse-alert")   # alerts can be raised from any thread, so they don't depend on the event loop
@@ -2601,23 +2601,39 @@ def build_app(nm: LanPulse) -> FastAPI:
                 "running": run, "pending": pending, "interfaces": ifaces, "ufw": ufw, "demo": nm.args.demo,
                 "version": VERSION, "ca": ca_view()}
 
+    def own_cert_wanted() -> str:
+        """The path of a certificate the user supplied (LanPulse never replaces it), or ""."""
+        sysset = nm.settings.get("system", {})
+        cert = sysset.get("cert")
+        if cert and sysset.get("key") and Path(cert).exists() and not httpscert.is_ours(Path(cert), Path(nm.data_dir)):
+            return str(cert)
+        return ""
+
     def ca_view() -> dict:
-        """Can the browser download LanPulse's CA certificate? Only the public certificate, never a key."""
+        """Can the browser download LanPulse's CA certificate? Only the public certificate, never a key.
+        ready: HTTPS is running with LanPulse's CA. pending: HTTPS is switched on and starts at the next restart (the CA
+        is already made, so it can be installed first). off: HTTPS is off. custom: the user's own certificate."""
         data_dir = Path(nm.data_dir)
-        if not nm.args.cert:
+        if nm.args.cert:
+            try:
+                mine = Path(nm.args.cert).resolve() == (data_dir / httpscert.LEAF_CERT).resolve()
+            except OSError:
+                mine = False
+            info = httpscert.ca_info(data_dir) if mine else None
+            if not info:
+                return {"status": "custom", "cert": str(nm.args.cert)}
+            return {"status": "ready", **info}
+        if not nm.settings.get("system", {}).get("https"):
             return {"status": "off"}
-        try:
-            mine = Path(nm.args.cert).resolve() == (data_dir / httpscert.LEAF_CERT).resolve()
-        except OSError:
-            mine = False
-        info = httpscert.ca_info(data_dir) if mine else None
-        if not info:
-            return {"status": "custom", "cert": str(nm.args.cert)}
-        return {"status": "ready", **info}
+        own = own_cert_wanted()
+        if own:
+            return {"status": "custom", "cert": own}
+        info = httpscert.ca_info(data_dir)
+        return {"status": "pending", **info} if info else {"status": "off"}
 
     @app.get("/api/system/ca.crt")
     async def system_ca_download(format: str = "pem"):
-        if ca_view()["status"] != "ready":
+        if ca_view()["status"] not in ("ready", "pending"):
             return JSONResponse({"error": "LanPulse isn't using its own certificate authority (HTTPS is off, or you "
                                           "gave it your own certificate)."}, 404)
         data_dir = Path(nm.data_dir)
@@ -2651,6 +2667,10 @@ def build_app(nm: LanPulse) -> FastAPI:
                                               "Pick a different port."}, 400)
         nm.settings["system"] = {**nm.settings["system"], **new}
         nm.save_settings()
+        if new.get("https") and not nm.args.cert and not own_cert_wanted():
+            # make the CA now, so it can be downloaded and installed before the restart that turns HTTPS on
+            await asyncio.to_thread(httpscert.ensure, Path(nm.data_dir), nm.net.get("my_ip", "127.0.0.1"),
+                                    None, list(new.get("allow_hosts") or []))
         # these apply immediately
         for k in ("interval", "offline_after", "rescan", "top_ports"):
             setattr(nm.args, k, new[k])

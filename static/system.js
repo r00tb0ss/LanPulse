@@ -25,6 +25,7 @@ function drawSystem(body, v, note = "") {
     ${v.pending.length ? `<div class="upd-note warn"><i class="fa-solid fa-rotate"></i><div><b>Restart LanPulse to apply:</b>
       ${v.pending.map((k) => esc(SYS_LABEL[k] || k)).join(", ")}.
       <div class="btns" style="margin-top:8px"><button class="btn primary sm" id="sysRestart"><i class="fa-solid fa-power-off"></i>Restart now</button></div></div></div>` : ""}
+    ${caBlock(v.ca)}
 
     <div class="chan"><div class="chan-head"><i class="fa-solid fa-satellite-dish ci"></i><div class="txt"><b>Scanning</b>
       <small>Applies right away.</small></div></div>
@@ -58,7 +59,6 @@ function drawSystem(body, v, note = "") {
           <input id="sy_hosts" value="${esc((s.allow_hosts || []).join(", "))}" placeholder="none"></label>
         <div class="full muted" style="font-size:12px" id="sy_warn"></div>
       </div></div>
-    ${caBlock(v.ca)}
 
     <p class="hint" style="font-size:12px">Locked out after changing the port or HTTPS? On the LanPulse machine run
       <code>sudo /opt/lanpulse/venv/bin/python /opt/lanpulse/app.py --data-dir /opt/lanpulse/data --reset-web</code> then
@@ -85,7 +85,7 @@ function drawSystem(body, v, note = "") {
       iface: $("sy_iface").value, subnet: $("sy_subnet").value.trim(), port: +$("sy_port").value, host: $("sy_host").value,
       https: $("sy_https").checked, allow_hosts: $("sy_hosts").value.split(/[\s,]+/).filter(Boolean)};
     const r = await api("/api/system", "POST", payload, true);
-    if (!r || r.error) { $("syRes").className = "test-res bad"; $("syRes").textContent = r?.error || "Couldn't save."; return; }
+    if (!r || r.error) { $("syRes").className = "test-res bad"; $("syRes").textContent = r?.error || "Couldn't save."; toast(r?.error || "Couldn't save."); return; }
     drawSystem(body, r);
     toast(r.pending.length ? "Saved. Restart LanPulse to apply the network and web server changes." : "Saved and applied");
   };
@@ -98,10 +98,14 @@ function caBlock(ca) {
   if (!ca) return "";
   const head = (small) => `<div class="chan" id="sy_ca"><div class="chan-head"><i class="fa-solid fa-certificate ci"></i><div class="txt">
     <b>HTTPS certificate authority</b><small>${small}</small></div></div>`;
-  if (ca.status === "off") return head("Turn on HTTPS above and restart LanPulse. It then makes its own certificate authority, and you can download it here so browsers stop warning.") + "</div>";
+  if (ca.status === "off") return head("LanPulse is on plain HTTP, so there is no certificate to install yet. Turn on HTTPS: LanPulse makes its own certificate authority straight away, you download and install it here, then restart.") + `
+    <div class="chan-fields ca-box"><div class="full btns"><button class="btn primary sm" id="sy_ca_on"><i class="fa-solid fa-lock"></i>Turn on HTTPS</button></div></div></div>`;
   if (ca.status === "custom") return head(`LanPulse is using your own certificate (<code>${esc(ca.cert || "")}</code>). Install the certificate authority that issued it; LanPulse never replaces it.`) + "</div>";
   const dir = String(ca.path || "/opt/lanpulse/data/lanpulse-ca.pem");
-  return head("Install this on a device once and the browser warning goes away, also after LanPulse renews its server certificate.") + `
+  const lead = ca.status === "pending"
+    ? "HTTPS starts when LanPulse restarts (button above). Install this first and the browser won't warn at all after the restart."
+    : "Install this on a device once and the browser warning goes away, also after LanPulse renews its server certificate.";
+  return head(lead) + `
     <div class="chan-fields ca-box">
       <div class="full btns">
         <a class="btn primary sm" id="sy_ca_dl" href="/api/system/ca.crt" download="lanpulse-ca.crt"><i class="fa-solid fa-download"></i>Download the CA certificate</a>
@@ -126,6 +130,8 @@ function caBlock(ca) {
 }
 
 function wireCaBlock() {
+  const on = $("sy_ca_on");
+  if (on) on.onclick = () => { $("sy_https").checked = true; $("sy_https").dispatchEvent(new Event("input")); $("sySave").click(); };
   const b = $("sy_ca_copy");
   if (!b) return;
   b.onclick = async () => {

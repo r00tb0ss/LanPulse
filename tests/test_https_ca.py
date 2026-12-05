@@ -259,5 +259,60 @@ class CADownloadRoute(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(status, 404)
 
 
+    async def post(self, path, payload):
+        import json
+        body = json.dumps(payload).encode()
+        headers = [(b"host", b"127.0.0.1"), (b"cookie", b"nm_session=test-session"), (b"content-type", b"application/json"),
+                   (b"content-length", str(len(body)).encode())]
+        scope = {"type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1", "method": "POST", "scheme": "http",
+                 "path": path, "raw_path": path.encode(), "query_string": b"", "headers": headers,
+                 "client": ("127.0.0.1", 12345), "server": ("127.0.0.1", 80)}
+        sent, out = False, []
+
+        async def receive():
+            nonlocal sent
+            if not sent:
+                sent = True
+                return {"type": "http.request", "body": body, "more_body": False}
+            return {"type": "http.disconnect"}
+
+        async def send(m):
+            out.append(m)
+        await self.app(scope, receive, send)
+        start = next(m for m in out if m["type"] == "http.response.start")
+        return start["status"], json.loads(b"".join(m.get("body", b"") for m in out if m["type"] == "http.response.body"))
+
+    async def test_turning_https_on_makes_the_ca_downloadable_before_the_restart(self):
+        import alerts
+        from unittest import mock
+        self.nm.settings = alerts.with_defaults({})
+        self.nm.save_settings = lambda: None
+        status, v = await self.get("/api/system")
+        self.assertEqual(v["ca"]["status"], "off")
+        payload = {k: v["system"][k] for k in v["system"]}
+        payload["https"] = True
+        with mock.patch("app.port_in_use", return_value=False):
+            status, v = await self.post("/api/system", payload)
+        self.assertEqual(status, 200, v)
+        self.assertIn("https", v["pending"])
+        self.assertEqual(v["ca"]["status"], "pending")
+        self.assertTrue((self.d / httpscert.CA_CERT).exists())
+        status, body = await self.get("/api/system/ca.crt")
+        self.assertEqual(status, 200)
+        self.assertNotIn("PRIVATE KEY", body)
+        # the server certificate made now is the one used after the restart
+        self.assertTrue(httpscert.is_ours(self.d / "cert.pem", self.d))
+
+    async def test_own_certificate_in_settings_is_not_replaced_when_https_is_saved(self):
+        import alerts
+        openssl("req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "30", "-subj", "/CN=mine",
+                "-keyout", str(self.d / "mine.key"), "-out", str(self.d / "mine.pem"))
+        self.nm.settings = alerts.with_defaults({"system": {"https": True, "cert": str(self.d / "mine.pem"),
+                                                            "key": str(self.d / "mine.key")}})
+        status, v = await self.get("/api/system")
+        self.assertEqual(v["ca"]["status"], "custom")
+        self.assertFalse((self.d / httpscert.CA_CERT).exists())
+
+
 if __name__ == "__main__":
     unittest.main()
