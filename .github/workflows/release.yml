@@ -37,7 +37,13 @@ jobs:
           git checkout --detach "$MAIN_SHA"
           VER=$(grep -m1 -oP '^VERSION = "\K[^"]+' app.py)
           if gh release view "v$VER" >/dev/null 2>&1; then
-            echo "v$VER already released; nothing to publish."
+            DRAFT=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/v$VER" --jq '.draft')
+            if [ "$DRAFT" = "true" ]; then
+              echo "Publishing existing draft release v$VER."
+              gh release edit "v$VER" --draft=false
+            else
+              echo "v$VER is already published; nothing to do."
+            fi
             exit 0
           fi
           git archive --prefix=lanpulse/ "$MAIN_SHA" -o /tmp/lanpulse.zip --format=zip
