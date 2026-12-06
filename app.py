@@ -1116,16 +1116,22 @@ class LanPulse:
                         network_id = str(network["id"])
                         cidr = str(network["cidr"])
                         iface = str(network.get("iface") or "")
-                        if network["scan_method"] == "arp":
-                            gw = str(network.get("gateway") or "")
-                            segment, pairs = await asyncio.to_thread(arp_sweep, cidr, iface, gw, network_id)
-                            imposters = self.local.check_sweep(pairs, time.time())
-                            self.local.check_conflicts(pairs, time.time())
-                            for mac in imposters:
-                                if segment.get(mac, {}).get("ip") == gw:
-                                    segment.pop(mac, None)
-                        else:
-                            segment = await asyncio.to_thread(routed_ip_sweep, cidr, network_id, iface)
+                        try:
+                            if network["scan_method"] == "arp":
+                                gw = str(network.get("gateway") or "")
+                                segment, pairs = await asyncio.to_thread(arp_sweep, cidr, iface, gw, network_id)
+                                imposters = self.local.check_sweep(pairs, time.time())
+                                self.local.check_conflicts(pairs, time.time())
+                                for mac in imposters:
+                                    if segment.get(mac, {}).get("ip") == gw:
+                                        segment.pop(mac, None)
+                            else:
+                                segment = await asyncio.to_thread(routed_ip_sweep, cidr, network_id, iface)
+                        except Exception as exc:
+                            log.exception("Discovery failed for network %s (%s)", cidr, network_id)
+                            gate["unavailable"].append({**network, "status": "scan-error",
+                                                        "reason": f"Discovery failed on {iface or 'selected route'}: {str(exc)[:240]}"})
+                            continue
                         for key, device in segment.items():
                             previous = found.get(key)
                             if previous:
