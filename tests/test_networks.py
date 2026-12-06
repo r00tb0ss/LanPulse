@@ -1,8 +1,10 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Tests for multi-network inventory discovery."""
 import unittest
+from types import SimpleNamespace
+from unittest.mock import patch
 
-from networks import discover_networks
+from networks import discover_networks, routed_ip_sweep
 
 
 class NetworkInventoryTests(unittest.TestCase):
@@ -67,6 +69,33 @@ class NetworkInventoryTests(unittest.TestCase):
         self.assertTrue(all(x.get("manual") for x in result["networks"]))
         self.assertEqual(next(x for x in result["networks"] if x["iface"] == "manual0")["name"], "Lab VLAN")
 
+
+    def test_routed_ip_sweep_uses_ping_discovery_and_scopes_macless_identity(self):
+        xml = """<nmaprun>
+          <host><status state="up"/><address addr="10.20.1.8" addrtype="ipv4"/></host>
+          <host><status state="up"/><address addr="10.20.1.9" addrtype="ipv4"/>
+          <address addr="aa:bb:cc:dd:ee:ff" addrtype="mac"/></host>
+        </nmaprun>"""
+        with patch("subprocess.run", return_value=SimpleNamespace(stdout=xml, stderr="", returncode=0)) as run:
+            found = routed_ip_sweep("10.20.1.0/24", "route-1", "eth0")
+        self.assertIn("IP-route-1-10.20.1.8", found)
+        self.assertIn("AA:BB:CC:DD:EE:FF", found)
+        self.assertEqual(found["IP-route-1-10.20.1.8"]["network_id"], "route-1")
+        self.assertIn("-sn", run.call_args.args[0])
+        self.assertIn("-e", run.call_args.args[0])
+        self.assertEqual(run.call_args.args[0][run.call_args.args[0].index("-e") + 1], "eth0")
+        self.assertEqual(run.call_args.args[0][-1], "10.20.1.0/24")
+
+    def test_routed_ip_sweep_rejects_nonzero_nmap_exit(self):
+        with patch("subprocess.run", return_value=SimpleNamespace(stdout="<nmaprun/>", stderr="permission denied", returncode=1)):
+            with self.assertRaisesRegex(RuntimeError, "status 1"):
+                routed_ip_sweep("10.20.1.0/24", "route-1")
+
+    def test_routed_ip_sweep_rejects_oversized_and_public_ranges(self):
+        with self.assertRaises(ValueError):
+            routed_ip_sweep("10.0.0.0/8", "route-1")
+        with self.assertRaises(ValueError):
+            routed_ip_sweep("203.0.113.0/24", "route-1")
 
 if __name__ == "__main__":
     unittest.main()

@@ -73,9 +73,10 @@ from backup_ui import BACKUP_DIR, backup_archive_path, delete_backup_archive, li
 from runtime_telemetry import RuntimeTelemetry
 import fingerprint
 from smart import SmartDetect
-from networks import discover_host_networks
+from networks import discover_host_networks, routed_ip_sweep
+from network_policy import reconcile_networks
 
-VERSION = "1.39.74"
+VERSION = "1.39.75"
 
 from concurrent.futures import ThreadPoolExecutor as _Pool
 ALERT_POOL = _Pool(max_workers=4, thread_name_prefix="lanpulse-alert")   # alerts can be raised from any thread, so they don't depend on the event loop
@@ -302,7 +303,7 @@ def resolve_name(ip: str) -> str:
 
 
 # --------------------------------------------------------------------------- scanning
-def arp_sweep(subnet: str, iface: str, gateway: str = "") -> tuple[dict[str, dict], list[tuple[str, str]]]:
+def arp_sweep(subnet: str, iface: str, gateway: str = "", network_id: str = "") -> tuple[dict[str, dict], list[tuple[str, str]]]:
     """Return ({key: {mac, ip, rtt}} for every host that answers, [every (MAC, IP) answer]). A device that answers
     for more than one address (an impersonator answering for the router as well as itself) keeps its own."""
     found: dict[str, dict] = {}
@@ -316,10 +317,14 @@ def arp_sweep(subnet: str, iface: str, gateway: str = "") -> tuple[dict[str, dic
             pairs.append((mac, rcv.psrc))
             if mac in found and rcv.psrc == gateway:
                 continue
-            found[mac] = {"mac": mac, "ip": rcv.psrc, "rtt": rtt}
+            found[mac] = {"mac": mac, "ip": rcv.psrc, "rtt": rtt, "network_id": network_id}
         return found, pairs
-    # Fallback: nmap ping sweep (MACs only available when root)
-    out = sh(["nmap", "-sn", "-n", "-oX", "-", subnet], timeout=180)
+    # Fallback: nmap ping sweep bound to the requested interface (MACs only available when root)
+    command = ["nmap", "-sn", "-n"]
+    if iface:
+        command.extend(["-e", iface])
+    command.extend(["-oX", "-", subnet])
+    out = sh(command, timeout=180)
     try:
         root = ET.fromstring(out)
     except ET.ParseError:
@@ -332,12 +337,12 @@ def arp_sweep(subnet: str, iface: str, gateway: str = "") -> tuple[dict[str, dic
             elif a.get("addrtype") == "mac":
                 mac = a.get("addr", "").upper()
         if ip:
-            key = mac or f"IP-{ip}"
+            key = mac or (f"IP-{network_id}-{ip}" if network_id else f"IP-{ip}")
             if mac:
                 pairs.append((mac, ip))
             if key in found and ip == gateway:
                 continue
-            found[key] = {"mac": mac, "ip": ip, "rtt": None}
+            found[key] = {"mac": mac, "ip": ip, "rtt": None, "network_id": network_id}
     return found, pairs
 
 
@@ -727,7 +732,7 @@ def apply_os_override(d: dict) -> None:
 
 
 DEVICE_DEFAULTS = {"name": "", "notes": "", "type_override": "", "trusted": False, "watched": False,
-                   "findings": [], "ports": [], "ip_history": [], "os": "", "os_accuracy": 0, "os_type": "",
+                   "findings": [], "ports": [], "ip_history": [], "network_id": "", "network_ids": [], "os": "", "os_accuracy": 0, "os_type": "",
                    "os_family": "", "deep_scanned_at": 0, "scanning": False, "hostname": "", "vendor": "",
                    "hints": {}, "evidence": [], "model": "", "friendly": "", "services": [], "probes": [], "vulners": [], "openvas": []}
 
@@ -1059,7 +1064,8 @@ class LanPulse:
                      "vendor": f.get("vendor") or lookup_vendor(f["mac"]), "hostname": f.get("hostname", ""),
                      "type": "unknown", "type_auto": "unknown", "online": True, "first_seen": now,
                      "last_seen": now, "rtt_ms": f["rtt"], "is_gateway": False, "is_self": False,
-                     "randomized_mac": is_random_mac(f["mac"]), "ip_history": [f["ip"]], "trusted": baseline}
+                     "randomized_mac": is_random_mac(f["mac"]), "ip_history": [f["ip"]], "network_id": f.get("network_id", ""),
+                     "network_ids": f.get("network_ids") or ([f["network_id"]] if f.get("network_id") else []), "trusted": baseline}
                 self.devices[key] = d
                 self.reclassify(d)
                 self.discovery.adopt(d)
@@ -1081,6 +1087,10 @@ class LanPulse:
                 d["online"] = True
                 d["last_seen"] = now
                 d["rtt_ms"] = f["rtt"]
+                observed_networks = f.get("network_ids") or ([f["network_id"]] if f.get("network_id") else [])
+                if observed_networks:
+                    d["network_id"] = f.get("network_id") or observed_networks[-1]
+                    d["network_ids"] = list(dict.fromkeys([*(d.get("network_ids") or []), *observed_networks]))[-16:]
                 self.reclassify(d)
             self.history.record(key, f["rtt"], now)
             if now - d.get("deep_scanned_at", 0) > self.args.rescan * 60:
@@ -1095,17 +1105,53 @@ class LanPulse:
                 if self.args.demo:
                     found = self.demo_sweep()
                 else:
-                    gw = self.net.get("gateway") or ""
-                    found, pairs = await asyncio.to_thread(arp_sweep, self.net["subnet"], self.net["iface"], gw)
-                    # Router impersonation: anyone else answering for the router's IP is reported and never
-                    # recorded as the router (it would otherwise take over the router's place on the map).
-                    imposters = self.local.check_sweep(pairs, time.time())
-                    self.local.check_conflicts(pairs, time.time())
-                    for mac in imposters:
-                        if found.get(mac, {}).get("ip") == gw:
-                            found.pop(mac, None)
-                    if self.net["my_mac"]:
-                        found[self.net["my_mac"]] = {"mac": self.net["my_mac"], "ip": self.net["my_ip"], "rtt": 0.0}
+                    # Re-read live routes every sweep; missing routes pause a network without fallback.
+                    inventory = await asyncio.to_thread(discover_host_networks)
+                    managed = reconcile_networks(inventory, self.settings["system"].get("networks", []),
+                                                  self.net.get("iface", ""), self.net.get("subnet", ""))
+                    from network_policy import scan_eligibility
+                    gate = scan_eligibility(managed, inventory)
+                    found = {}
+                    for network in gate["eligible"]:
+                        network_id = str(network["id"])
+                        cidr = str(network["cidr"])
+                        iface = str(network.get("iface") or "")
+                        try:
+                            if network["scan_method"] == "arp":
+                                gw = str(network.get("gateway") or "")
+                                segment, pairs = await asyncio.to_thread(arp_sweep, cidr, iface, gw, network_id)
+                                imposters = self.local.check_sweep(pairs, time.time())
+                                self.local.check_conflicts(pairs, time.time())
+                                for mac in imposters:
+                                    if segment.get(mac, {}).get("ip") == gw:
+                                        segment.pop(mac, None)
+                            else:
+                                segment = await asyncio.to_thread(routed_ip_sweep, cidr, network_id, iface)
+                        except Exception as exc:
+                            log.exception("Discovery failed for network %s (%s)", cidr, network_id)
+                            gate["unavailable"].append({**network, "status": "scan-error",
+                                                        "reason": f"Discovery failed on {iface or 'selected route'}: {str(exc)[:240]}"})
+                            continue
+                        for key, device in segment.items():
+                            previous = found.get(key)
+                            if previous:
+                                previous_networks = previous.get("network_ids") or ([previous["network_id"]] if previous.get("network_id") else [])
+                                device_networks = device.get("network_ids") or ([device["network_id"]] if device.get("network_id") else [])
+                                found[key] = {**previous, **device,
+                                              "network_ids": list(dict.fromkeys([*previous_networks, *device_networks]))}
+                            else:
+                                found[key] = device
+                    primary = next((n for n in gate["eligible"]
+                                    if n.get("cidr") == self.net.get("subnet") and
+                                    n.get("iface") == self.net.get("iface") and n["scan_method"] == "arp"), None)
+                    if self.net.get("my_mac") and primary:
+                        found[self.net["my_mac"]] = {"mac": self.net["my_mac"], "ip": self.net["my_ip"],
+                                                     "rtt": 0.0, "network_id": primary["id"]}
+                    self.meta["network_scan_status"] = {
+                        "eligible": [{"id": n["id"], "cidr": n["cidr"], "method": n["scan_method"]} for n in gate["eligible"]],
+                        "paused": [{"id": n["id"], "cidr": n["cidr"], "status": n["status"], "reason": n["reason"]}
+                                   for n in gate["unavailable"]]
+                    }
                 now = time.time()
                 self.merge(found, now)
                 offline_after = self.args.offline_after or self.args.interval * 3 + 5
@@ -2613,6 +2659,16 @@ def build_app(nm: LanPulse) -> FastAPI:
                                      "iface": "demo0", "gateway": "192.168.1.1", "local_ip": "192.168.1.10",
                                      "kind": "direct", "scan_method": "arp", "source": "demo"}], "conflicts": []}
                      if nm.args.demo else discover_host_networks())
+        managed = reconcile_networks(inventory, sysset.get("networks", []),
+                                      sysset.get("iface", ""), sysset.get("subnet", ""))
+        from network_policy import scan_eligibility
+        gate = scan_eligibility(managed, inventory)
+        status_by_id = {row["id"]: row for row in [*gate["eligible"], *gate["unavailable"]]}
+        inventory["managed_networks"] = [
+            {**row, **({k: status_by_id[row["id"]][k] for k in ("status", "reason", "scan_method")
+                       if k in status_by_id[row["id"]]} if row.get("id") in status_by_id else {})}
+            for row in managed
+        ]
         return {"system": {k: v for k, v in sysset.items() if not k.startswith("_") and k not in ("cert", "key")},
                 "running": run, "pending": pending, "interfaces": ifaces, "network_inventory": inventory,
                 "ufw": ufw, "demo": nm.args.demo, "version": VERSION, "ca": ca_view()}
@@ -2693,7 +2749,8 @@ def build_app(nm: LanPulse) -> FastAPI:
     @app.post("/api/system")
     async def system_set(request: Request):
         body = await request.json()
-        new, problems = alerts.clean_system(body if isinstance(body, dict) else {}, nm.settings["system"])
+        inventory = system_view()["network_inventory"]
+        new, problems = alerts.clean_system(body if isinstance(body, dict) else {}, nm.settings["system"], inventory)
         if problems:
             return JSONResponse({"error": "; ".join(problems).capitalize() + "."}, 400)
         risky = [k for k in (*alerts.SYSTEM_RESTART, "allow_hosts") if new.get(k) != nm.settings["system"].get(k)]

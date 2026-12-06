@@ -72,7 +72,7 @@ DEFAULT_SETTINGS = {
     "services": {"checks": []},
     # Smart detection: per-device baselines and incident triage (rules and statistics; AI only writes summaries)
     "smart": {"enabled": True, "learn_days": 10, "notify_score": 60, "ai_auto": False},
-    "system": {"iface": "", "subnet": "", "interval": 10, "offline_after": 0, "rescan": 60, "top_ports": 1000,
+    "system": {"iface": "", "subnet": "", "networks": [], "interval": 10, "offline_after": 0, "rescan": 60, "top_ports": 1000,
                "deep": True, "workers": 2, "port": 8080, "https": False, "host": "0.0.0.0", "allow_hosts": []},
 }
 
@@ -81,7 +81,7 @@ SYSTEM_RESTART = ("iface", "subnet", "workers", "port", "https", "host")
 _HOSTNAME = re.compile(r"^(?=.{1,253}$)[a-z0-9]([a-z0-9-]{0,62}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,62}[a-z0-9])?)*$")
 
 
-def clean_system(incoming: dict, current: dict) -> tuple[dict, list[str]]:
+def clean_system(incoming: dict, current: dict, inventory: dict | None = None) -> tuple[dict, list[str]]:
     """Validate Settings > System. Returns the new values and a list of problems (fields left unchanged)."""
     out, bad = dict(current), []
 
@@ -95,6 +95,12 @@ def clean_system(incoming: dict, current: dict) -> tuple[dict, list[str]]:
             out[key] = v
         except (TypeError, ValueError):
             bad.append(f"{key} must be between {lo} and {hi}")
+
+    if "networks" in incoming:
+        from network_policy import clean_managed_networks
+        cleaned, problems = clean_managed_networks(incoming["networks"], current.get("networks", []), inventory)
+        out["networks"] = cleaned
+        bad.extend(problems)
 
     if "iface" in incoming:
         v = str(incoming["iface"] or "").strip()
