@@ -166,7 +166,7 @@ def discover_host_networks(timeout=5) -> dict:
     return discover_networks(read(["addr", "show"]), read(["route", "show", "table", "main"]))
 
 
-def routed_ip_sweep(cidr: str, network_id: str, timeout: int = 300, max_addresses: int = 16384) -> dict:
+def routed_ip_sweep(cidr: str, network_id: str, iface: str = "", timeout: int = 300, max_addresses: int = 16384) -> dict:
     """Discover live IPv4 hosts over an existing route; never sends ARP across a router.
 
     Nmap chooses the kernel route for the target CIDR. Results without a MAC are keyed by
@@ -180,11 +180,14 @@ def routed_ip_sweep(cidr: str, network_id: str, timeout: int = 300, max_addresse
         raise ValueError(f"Routed scan range must be private IPv4 and contain at most {max_addresses} addresses.")
     if not network_id or len(str(network_id)) > 64:
         raise ValueError("A valid network identity is required for routed discovery.")
+    command = ["nmap", "-sn", "-n", "--max-retries", "1", "--host-timeout", "10s"]
+    if iface:
+        if not re.fullmatch(r"[A-Za-z0-9_.:-]{1,32}", str(iface)):
+            raise ValueError("Invalid interface name for routed discovery.")
+        command.extend(["-e", str(iface)])
+    command.extend(["-oX", "-", str(net)])
     try:
-        proc = subprocess.run(
-            ["nmap", "-sn", "-n", "--max-retries", "1", "--host-timeout", "10s", "-oX", "-", str(net)],
-            capture_output=True, text=True, timeout=timeout, check=False,
-        )
+        proc = subprocess.run(command, capture_output=True, text=True, timeout=timeout, check=False)
     except FileNotFoundError as exc:
         raise RuntimeError("Nmap is required for routed IP discovery.") from exc
     except subprocess.TimeoutExpired as exc:
