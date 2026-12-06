@@ -43,7 +43,7 @@ class ManagedNetworkPolicyTests(unittest.TestCase):
         self.assertFalse(rows[0]["enabled"])
 
     def test_new_network_is_not_enabled_until_approved(self):
-        rows, errors = clean_managed_networks([{"id": "net-route", "cidr": "10.20.0.0/16", "iface": "eth0",
+        rows, errors = clean_managed_networks([{"id": "net-route", "cidr": "10.20.0.0/20", "iface": "eth0",
                                                   "source": "route", "approved": False, "enabled": True}],
                                                inventory=self.inventory)
         self.assertFalse(errors)
