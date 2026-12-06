@@ -1120,7 +1120,7 @@ class LanPulse:
                                 if segment.get(mac, {}).get("ip") == gw:
                                     segment.pop(mac, None)
                         else:
-                            segment = await asyncio.to_thread(routed_ip_sweep, cidr, network_id)
+                            segment = await asyncio.to_thread(routed_ip_sweep, cidr, network_id, iface)
                         found.update(segment)
                     primary = next((n for n in gate["eligible"]
                                     if n.get("cidr") == self.net.get("subnet") and
