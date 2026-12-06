@@ -76,7 +76,7 @@ from smart import SmartDetect
 from networks import discover_host_networks, routed_ip_sweep
 from network_policy import reconcile_networks
 
-VERSION = "1.39.74"
+VERSION = "1.39.75"
 
 from concurrent.futures import ThreadPoolExecutor as _Pool
 ALERT_POOL = _Pool(max_workers=4, thread_name_prefix="lanpulse-alert")   # alerts can be raised from any thread, so they don't depend on the event loop
