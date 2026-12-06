@@ -100,6 +100,8 @@ def _relationship_assessment(node: dict) -> tuple[str, str]:
         return "high", "Matched LLDP neighbor or switch forwarding-database entry"
     if source == "proxmox":
         return "high", "Guest virtual NIC MAC and host relationship reported by the Proxmox API"
+    if source == "vmware":
+        return "high", "Guest virtual NIC MAC and ESXi host relationship reported by the VMware vSphere API"
     if source == "vm":
         how = link.get("how")
         if how == "port":
@@ -640,15 +642,24 @@ def _place_vms_impl(nodes: dict, devs: dict, manual: dict, gateway, inventory=No
             if key:
                 by_label.setdefault(key, []).append(nid)
     for record in inventory or []:
-        if not isinstance(record, dict) or record.get("provider") != "proxmox":
+        if not isinstance(record, dict) or record.get("provider") not in ("proxmox", "vmware"):
             continue
+        provider = record["provider"]
         host_id = ""
-        node_name = str(record.get("node") or "").strip().lower().rstrip(".")
-        matches = list(dict.fromkeys(by_label.get(node_name, []))) if node_name else []
-        if len(matches) == 1:
-            host_id = matches[0]
-        elif len({str(x.get("node") or "") for x in inventory if isinstance(x, dict) and x.get("provider") == "proxmox"}) == 1:
-            host_id = by_ip.get(str(record.get("host") or ""), "")
+        if provider == "proxmox":
+            node_name = str(record.get("node") or "").strip().lower().rstrip(".")
+            matches = list(dict.fromkeys(by_label.get(node_name, []))) if node_name else []
+            if len(matches) == 1:
+                host_id = matches[0]
+            elif len({str(x.get("node") or "") for x in inventory if isinstance(x, dict) and x.get("provider") == "proxmox"}) == 1:
+                host_id = by_ip.get(str(record.get("host") or ""), "")
+        else:
+            esxi_name = str(record.get("hypervisor_name") or "").strip().lower().rstrip(".")
+            matches = list(dict.fromkeys(by_label.get(esxi_name, []))) if esxi_name else []
+            if len(matches) == 1:
+                host_id = matches[0]
+            elif record.get("api_type") == "HostAgent":
+                host_id = by_ip.get(str(record.get("host") or ""), "")
         if not host_id or host_id not in nodes:
             continue
         guest_macs = {norm_mac(x.get("mac")) for x in (record.get("macs") or [])
@@ -658,11 +669,16 @@ def _place_vms_impl(nodes: dict, devs: dict, manual: dict, gateway, inventory=No
         for guest_id, guest in nodes.items():
             if guest_id == host_id or norm_mac(guest.get("mac")) not in guest_macs or not free(guest_id):
                 continue
-            guest["parent"], guest["source"] = host_id, "proxmox"
+            guest["parent"], guest["source"] = host_id, provider
             guest["kind"] = "client"
-            guest["link"] = {"medium": "virtual", "platform": "Proxmox", "how": "api",
-                             "vmid": record.get("vmid"), "guest_name": str(record.get("name") or "")[:128],
-                             "node": str(record.get("node") or "")[:64]}
+            guest["link"] = {"medium": "virtual", "platform": "Proxmox" if provider == "proxmox" else "VMware",
+                             "how": "api", "guest_name": str(record.get("name") or "")[:128]}
+            if provider == "proxmox":
+                guest["link"].update({"vmid": record.get("vmid"), "node": str(record.get("node") or "")[:64]})
+            else:
+                guest["link"].update({"uuid": str(record.get("uuid") or "")[:128],
+                                      "power_state": str(record.get("status") or "unknown")[:32],
+                                      "guest_os": str(record.get("guest_os") or "")[:128]})
 
     # 1. several devices on one switch port, all but one of them VMs: that one is the host
     ports: dict = {}
