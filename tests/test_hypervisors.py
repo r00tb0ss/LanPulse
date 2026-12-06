@@ -1,0 +1,87 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""Read-only Proxmox API provider tests."""
+import json
+import unittest
+from unittest.mock import patch
+
+from hypervisors import HypervisorError, ProxmoxProvider
+
+
+TOKEN = "lanpulse@pve!inventory=0123456789abcdef0123456789abcdef"
+
+
+class Response:
+    def __init__(self, payload):
+        self.payload = json.dumps({"data": payload}).encode()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        return False
+
+    def read(self, limit):
+        return self.payload[:limit]
+
+
+class ProxmoxProviderTests(unittest.TestCase):
+    def provider(self):
+        return ProxmoxProvider("192.168.0.115", TOKEN)
+
+    def test_requires_private_host_and_complete_token(self):
+        with self.assertRaises(ValueError):
+            ProxmoxProvider("203.0.113.10", TOKEN)
+        with self.assertRaises(ValueError):
+            ProxmoxProvider("192.168.0.115", "not-a-token")
+
+    def test_parses_qemu_and_lxc_mac_formats(self):
+        rows = ProxmoxProvider._interfaces({
+            "net0": "virtio=BC:24:11:00:00:01,bridge=vmbr0,firewall=1",
+            "net1": "e1000=BC:24:11:00:00:02,bridge=vmbr1",
+            "net2": "name=eth0,bridge=vmbr0,hwaddr=BC:24:11:00:00:03,ip=dhcp",
+            "ide0": "local:iso/test.iso",
+            "net3": "virtio=not-a-mac,bridge=vmbr0",
+        })
+        self.assertEqual([x["mac"] for x in rows], [
+            "bc:24:11:00:00:01", "bc:24:11:00:00:02", "bc:24:11:00:00:03"
+        ])
+        self.assertEqual(rows[0]["bridge"], "vmbr0")
+
+    def test_inventory_uses_read_only_cluster_and_guest_config_endpoints(self):
+        provider = self.provider()
+        responses = [
+            Response([
+                {"type": "qemu", "vmid": 101, "node": "pve-a", "name": "dns", "status": "running"},
+                {"type": "lxc", "vmid": 102, "node": "pve-a", "name": "proxy", "status": "stopped"},
+                {"type": "storage", "vmid": 999, "node": "pve-a"},
+            ]),
+            Response({"net0": "virtio=BC:24:11:00:00:01,bridge=vmbr0"}),
+            Response({"net0": "name=eth0,bridge=vmbr1,hwaddr=BC:24:11:00:00:02"}),
+        ]
+        seen = []
+
+        def open_request(request, timeout):
+            seen.append((request.full_url, request.get_method(), request.get_header("Authorization"), timeout))
+            return responses.pop(0)
+
+        with patch.object(provider.opener, "open", side_effect=open_request):
+            inventory = provider.inventory()
+
+        self.assertEqual(len(inventory), 2)
+        self.assertEqual(inventory[0]["kind"], "vm")
+        self.assertEqual(inventory[0]["macs"][0]["mac"], "bc:24:11:00:00:01")
+        self.assertEqual(inventory[1]["kind"], "container")
+        self.assertEqual(inventory[1]["macs"][0]["bridge"], "vmbr1")
+        self.assertEqual([x[1] for x in seen], ["GET", "GET", "GET"])
+        self.assertTrue(all(x[2] == f"PVEAPIToken={TOKEN}" for x in seen))
+        self.assertTrue(all("/api2/json/" in x[0] for x in seen))
+
+    def test_rejects_unexpected_inventory_shape(self):
+        provider = self.provider()
+        with patch.object(provider, "_get", return_value={"unexpected": True}):
+            with self.assertRaises(HypervisorError):
+                provider.inventory()
+
+
+if __name__ == "__main__":
+    unittest.main()
