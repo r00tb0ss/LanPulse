@@ -243,26 +243,41 @@ class VMwareProvider:
                          "config.datastoreUrl", "runtime.powerState", "runtime.host",
                          "summary.guest.ipAddress"])
             filter_spec = vim.PropertyCollector.FilterSpec(objectSet=[object_spec], propSet=[property_spec])
+            # RetrievePropertiesEx is paginated. Keep paging up to a generous
+            # inventory ceiling; if more data remains, fail explicitly rather than
+            # presenting a silently incomplete topology as a complete inventory.
+            max_vm_inventory = 10000
+            max_host_inventory = 256
             options = vim.PropertyCollector.RetrieveOptions(maxObjects=2000)
             page = content.propertyCollector.RetrievePropertiesEx(specSet=[filter_spec], options=options)
             objects = []
             while page:
                 objects.extend(getattr(page, "objects", []) or [])
-                if len(objects) >= 2000:
-                    break
                 token = getattr(page, "token", None)
+                if len(objects) > max_vm_inventory:
+                    raise HypervisorError(
+                        f"VMware inventory exceeds the safety limit of {max_vm_inventory} VMs; "
+                        "inventory was not accepted as complete.")
                 if not token:
                     break
+                if len(objects) >= max_vm_inventory:
+                    raise HypervisorError(
+                        f"VMware inventory reached the safety limit of {max_vm_inventory} VMs "
+                        "while additional results remained; inventory is incomplete.")
                 page = content.propertyCollector.ContinueRetrievePropertiesEx(token=token)
             # runtime.host is a ManagedObjectReference, not a nested data object.
             # Resolve each distinct HostSystem in one additional PropertyCollector request.
             host_refs = {}
-            for item in objects[:2000]:
+            for item in objects:
                 props = {str(prop.name): prop.val for prop in (getattr(item, "propSet", []) or [])}
                 host_ref = props.get("runtime.host")
                 host_id = getattr(host_ref, "_moId", "") if host_ref is not None else ""
                 if host_id:
                     host_refs.setdefault(str(host_id), host_ref)
+                    if len(host_refs) > max_host_inventory:
+                        raise HypervisorError(
+                            f"VMware inventory references more than {max_host_inventory} distinct hosts; "
+                            "host mapping is incomplete.")
             host_names = {}
             if host_refs:
                 host_property_spec = vim.PropertyCollector.PropertySpec(
@@ -278,13 +293,19 @@ class VMwareProvider:
                 host_objects = []
                 while host_page:
                     host_objects.extend(getattr(host_page, "objects", []) or [])
-                    if len(host_objects) >= 256:
-                        break
                     token = getattr(host_page, "token", None)
+                    if len(host_objects) > max_host_inventory:
+                        raise HypervisorError(
+                            f"VMware host lookup exceeded the safety limit of {max_host_inventory} hosts; "
+                            "host mapping is incomplete.")
                     if not token:
                         break
+                    if len(host_objects) >= max_host_inventory:
+                        raise HypervisorError(
+                            f"VMware host lookup reached the safety limit of {max_host_inventory} hosts "
+                            "while additional results remained; host mapping is incomplete.")
                     host_page = content.propertyCollector.ContinueRetrievePropertiesEx(token=token)
-                for host_item in host_objects[:256]:
+                for host_item in host_objects:
                     host_id = str(getattr(getattr(host_item, "obj", None), "_moId", "") or "")
                     host_props = {str(prop.name): prop.val
                                   for prop in (getattr(host_item, "propSet", []) or [])}
