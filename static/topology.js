@@ -397,7 +397,7 @@ function topoSvg(L, T, opts = {}) {
   const hostPositions = new Map(L.headers.map((h) => [h.node.id, h]));
   for (const c of L.chips) {
     const rel = c.node.hypervisor_relationship, host = rel && hostPositions.get(rel.host_id);
-    if (!host) continue;
+    if (!host || c.node.parent === rel.host_id) continue;
     const x1 = host.cx, y1 = host.y + S.hh, x2 = c.x + S.cw / 2, y2 = c.y;
     const mid = y1 + (y2 - y1) * 0.52;
     const color = rel.provider === "vmware" ? "#a78bfa" : "#38bdf8";
