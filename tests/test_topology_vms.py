@@ -586,3 +586,41 @@ class HypervisorAmbiguousEndpointTests(unittest.TestCase):
         self.assertNotEqual(nodes["guest"]["parent"], "duplicate")
         self.assertNotEqual(nodes["guest"]["source"], "vmware")
 
+
+
+class ProxmoxControllerAddressTests(unittest.TestCase):
+    def test_unifi_reported_ip_fills_missing_proxmox_host_address(self):
+        host_mac = "D4:F5:EF:5F:C1:18"
+        host_ip = "10.30.40.12"
+        guest_mac = "BC:24:11:00:00:01"
+        devices = [
+            dev("gw", GW, "Gateway", is_gateway=True, ip="10.30.40.1"),
+            dev("sw", SW, "USW-Aggregation", ip="10.30.40.2"),
+            dev("pve", host_mac, "", ip=""),
+            dev("vm1", guest_mac, "guest", ip="10.30.40.44"),
+        ]
+        nm = SimpleNamespace(devices={d["id"]: d for d in devices},
+                             label=lambda d: d.get("name") or d["ip"] or d["mac"], net={})
+        t = Topology(nm, Path(tempfile.mkdtemp()) / "pve-controller-ip.json")
+        t.set_unifi({
+            "devices": [{"mac": GW, "type": "udm", "name": "Gateway"},
+                        {"mac": SW, "type": "usw", "name": "USW-Aggregation"}],
+            "clients": [
+                {**wired(host_mac, 3), "ip": host_ip},
+                {**wired(guest_mac, 3), "ip": "10.30.40.44"},
+            ],
+            "networks": [],
+        })
+        t.set_hypervisors([{
+            "provider": "proxmox", "host": host_ip, "node": "compute-edge",
+            "cluster_node_count": 1, "vmid": 101,
+            "macs": [{"mac": guest_mac}],
+        }], {"configured": True, "ok": True, "guests": 1})
+
+        nodes = {node["id"]: node for node in t.build()["nodes"]}
+        self.assertEqual(nodes["pve"]["ip"], host_ip)
+        self.assertEqual(nodes["pve"]["name"], "compute-edge")
+        self.assertEqual(nodes["pve"]["hostname"], "compute-edge")
+        self.assertEqual(nodes["pve"]["mac"], host_mac)
+        self.assertEqual(nodes["pve"]["parent"], "sw")
+        self.assertEqual(nodes["vm1"]["parent"], "pve")
