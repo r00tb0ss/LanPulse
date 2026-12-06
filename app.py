@@ -1060,7 +1060,8 @@ class LanPulse:
                      "vendor": f.get("vendor") or lookup_vendor(f["mac"]), "hostname": f.get("hostname", ""),
                      "type": "unknown", "type_auto": "unknown", "online": True, "first_seen": now,
                      "last_seen": now, "rtt_ms": f["rtt"], "is_gateway": False, "is_self": False,
-                     "randomized_mac": is_random_mac(f["mac"]), "ip_history": [f["ip"]], "trusted": baseline}
+                     "randomized_mac": is_random_mac(f["mac"]), "ip_history": [f["ip"]], "network_id": f.get("network_id", ""),
+                     "network_ids": [f["network_id"]] if f.get("network_id") else [], "trusted": baseline}
                 self.devices[key] = d
                 self.reclassify(d)
                 self.discovery.adopt(d)
@@ -1082,6 +1083,9 @@ class LanPulse:
                 d["online"] = True
                 d["last_seen"] = now
                 d["rtt_ms"] = f["rtt"]
+                if f.get("network_id"):
+                    d["network_id"] = f["network_id"]
+                    d["network_ids"] = list(dict.fromkeys([*(d.get("network_ids") or []), f["network_id"]]))[-16:]
                 self.reclassify(d)
             self.history.record(key, f["rtt"], now)
             if now - d.get("deep_scanned_at", 0) > self.args.rescan * 60:
