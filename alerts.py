@@ -149,6 +149,10 @@ def with_defaults(s: dict | None) -> dict:
                     out[k][k2] = v2
         else:
             out[k] = v
+    if not isinstance(out.get("hypervisors"), dict):
+        out["hypervisors"] = {"proxmox": []}
+    elif not isinstance(out["hypervisors"].get("proxmox"), list):
+        out["hypervisors"]["proxmox"] = []
     # Compatibility: migrate the temporary MalwareBazaar-only field to the shared abuse.ch key.
     legacy_mb_key = out.get("threats", {}).pop("malwarebazaar_key", "")
     if legacy_mb_key and not out.get("dns", {}).get("abuse_key"):
@@ -208,7 +212,8 @@ def masked(s: dict) -> dict:
             out["unifi"][f] = MASK
     if out.get("snmp", {}).get("community"):
         out["snmp"]["community"] = MASK
-    for item in out.get("hypervisors", {}).get("proxmox", []):
+    hv = out.get("hypervisors") or {}
+    for item in (hv.get("proxmox") or []) if isinstance(hv, dict) else []:
         if isinstance(item, dict) and item.get("token"):
             item["token"] = MASK
     return out
