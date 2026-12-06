@@ -761,6 +761,8 @@ function renderTopoInfo() {
     if (l.power_state) rows.push(["VM power", l.power_state]);
     if (l.guest_os) rows.push(["Guest OS", l.guest_os]);
     if (l.guest_name) rows.push(["VM name", l.guest_name]);
+    if (l.networks && l.networks.length) rows.push(["VM networks", l.networks.join(", ")]);
+    if (l.datastores && l.datastores.length) rows.push(["Datastores", l.datastores.join(", ")]);
   }
   if (n.source === "behind") rows.push(["Seen via", `${l.via || "UniFi"}${l.via_port ? ` port ${l.via_port}` : ""}, the port ${par ? par.name : "it"} is plugged into${l.medium ? "" : " · Wi-Fi or cable is not known"}`]);
   if (l.behind) rows.push(["Behind it", `${l.behind} device${l.behind === 1 ? "" : "s"}, found on its UniFi port`]);
