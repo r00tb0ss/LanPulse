@@ -77,6 +77,14 @@ class ManagedNetworkPolicyTests(unittest.TestCase):
         result = scan_eligibility(configured, self.inventory)
         self.assertEqual(len(result["eligible"]), 2)
 
+    def test_scan_gate_rejects_oversized_direct_ranges(self):
+        configured = [{"id": "big", "cidr": "10.0.0.0/8", "iface": "eth0", "source": "interface",
+                       "approved": True, "enabled": True}]
+        inventory = {"networks": [{"id": "big", "cidr": "10.0.0.0/8", "iface": "eth0", "kind": "direct"}]}
+        result = scan_eligibility(configured, inventory)
+        self.assertEqual(result["eligible"], [])
+        self.assertEqual(result["unavailable"][0]["status"], "range-too-large")
+
     def test_scan_gate_uses_arp_only_for_directly_attached_networks(self):
         configured = [
             {"id": "net-lan", "cidr": "192.168.1.0/24", "iface": "eth0", "approved": True, "enabled": True},
