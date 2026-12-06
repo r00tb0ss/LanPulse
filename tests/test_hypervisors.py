@@ -129,9 +129,12 @@ class ProxmoxProviderTests(unittest.TestCase):
             {"net0": "virtio=BC:24:11:00:00:01,bridge=vmbr0"},
         ]):
             inventory = provider.inventory()
-        self.assertEqual(len(inventory), 1)
-        self.assertEqual(inventory[0]["cluster_node_count"], 2)
-        self.assertEqual(inventory[0]["node"], "pve-a")
+        guests = [item for item in inventory if item.get("kind") != "host"]
+        hosts = [item for item in inventory if item.get("kind") == "host"]
+        self.assertEqual(len(guests), 1)
+        self.assertEqual(guests[0]["cluster_node_count"], 2)
+        self.assertEqual(guests[0]["node"], "pve-a")
+        self.assertEqual(hosts[0]["node"], "pve-b")
 
     def test_inventory_returns_host_identity_when_node_has_no_guests(self):
         provider = self.provider()
