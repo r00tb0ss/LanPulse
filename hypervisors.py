@@ -160,3 +160,121 @@ class ProxmoxProvider:
         with ThreadPoolExecutor(max_workers=min(8, len(selected)), thread_name_prefix="pve-inventory") as pool:
             guests = list(pool.map(read_guest, selected))
         return guests
+
+
+class VMwareProvider:
+    """Read-only VMware inventory provider for standalone ESXi and vCenter."""
+
+    def __init__(self, host: str, username: str, password: str, verify_tls: bool = True,
+                 timeout: float = 12.0):
+        raw_host = str(host or "").strip()
+        if "%" in raw_host:
+            raise ValueError("Use an unscoped private IP address for the VMware API host.")
+        try:
+            address = ipaddress.ip_address(raw_host)
+        except ValueError as exc:
+            raise ValueError("VMware host must be a private or link-local IP address.") from exc
+        private_networks = (
+            ipaddress.ip_network("10.0.0.0/8"), ipaddress.ip_network("172.16.0.0/12"),
+            ipaddress.ip_network("192.168.0.0/16"), ipaddress.ip_network("fc00::/7"),
+        )
+        if (not (address.is_link_local or any(network.version == address.version and address in network for network in private_networks))
+                or address.is_loopback or address.is_multicast or address.is_unspecified or address.is_reserved):
+            raise ValueError("VMware host must be a private or link-local IP address.")
+        username = str(username or "").strip()
+        password = str(password or "")
+        if not username or len(username) > 256 or any(ord(c) < 32 for c in username):
+            raise ValueError("Enter a valid VMware read-only username.")
+        if not password or len(password) > 512 or any(ord(c) < 32 for c in password):
+            raise ValueError("Enter the VMware account password.")
+        self.host = str(address)
+        self.username = username
+        self.password = password
+        self.verify_tls = bool(verify_tls)
+        self.timeout = max(3.0, min(float(timeout), 30.0))
+
+    @staticmethod
+    def _macs(devices) -> list[dict]:
+        found = []
+        for device in devices or []:
+            raw = str(getattr(device, "macAddress", "") or "").lower().replace("-", ":")
+            if not re.fullmatch(r"(?:[0-9a-f]{2}:){5}[0-9a-f]{2}", raw):
+                continue
+            backing = getattr(device, "backing", None)
+            port = getattr(backing, "port", None)
+            found.append({
+                "mac": raw,
+                "interface": str(getattr(device, "deviceInfo", None).label
+                                  if getattr(device, "deviceInfo", None) else "")[:64],
+                "network": str(getattr(backing, "deviceName", "") or "")[:128],
+                "network_id": str(getattr(port, "portgroupKey", "") or "")[:128],
+            })
+        # A VM can expose multiple devices with the same MAC in malformed inventory.
+        unique = {}
+        for item in found:
+            unique.setdefault(item["mac"], item)
+        return list(unique.values())
+
+    def inventory(self) -> list[dict]:
+        """Read VM configuration and runtime state without changing the host."""
+        try:
+            from pyVim.connect import Disconnect, SmartConnect
+            from pyVmomi import vim
+        except ImportError as exc:
+            raise HypervisorError("VMware support requires the optional pyvmomi package. Install LanPulse's current requirements.") from exc
+
+        context = ssl.create_default_context() if self.verify_tls else ssl._create_unverified_context()
+        service = None
+        view = None
+        try:
+            service = SmartConnect(host=self.host, user=self.username, pwd=self.password,
+                                   port=443, sslContext=context,
+                                   httpConnectionTimeout=self.timeout)
+            content = service.RetrieveContent()
+            view = content.viewManager.CreateContainerView(content.rootFolder, [vim.VirtualMachine], True)
+            guests = []
+            for vm in list(view.view)[:2000]:
+                config = getattr(vm, "config", None)
+                runtime = getattr(vm, "runtime", None)
+                summary = getattr(vm, "summary", None)
+                if config is None:
+                    continue
+                datastore_names = sorted({
+                    str(getattr(getattr(ds, "info", None), "name", "") or getattr(ds, "name", "")).strip()
+                    for ds in (getattr(vm, "datastore", None) or [])
+                    if str(getattr(getattr(ds, "info", None), "name", "") or getattr(ds, "name", "")).strip()
+                })[:64]
+                guest_summary = getattr(summary, "guest", None)
+                guests.append({
+                    "provider": "vmware",
+                    "host": self.host,
+                    "name": str(getattr(config, "name", "") or getattr(vm, "name", "VM"))[:128],
+                    "uuid": str(getattr(config, "instanceUuid", "") or getattr(config, "uuid", ""))[:128],
+                    "kind": "vm",
+                    "status": str(getattr(runtime, "powerState", "unknown") or "unknown")[:32],
+                    "guest_os": str(getattr(config, "guestFullName", "") or getattr(config, "guestId", ""))[:128],
+                    "guest_ip": str(getattr(guest_summary, "ipAddress", "") or "")[:64],
+                    "macs": self._macs(getattr(getattr(config, "hardware", None), "device", [])),
+                    "datastores": datastore_names,
+                })
+            return guests
+        except HypervisorError:
+            raise
+        except Exception as exc:
+            text = str(exc).lower()
+            if "invalidlogin" in text or "notauthenticated" in text or "authentication" in text:
+                raise HypervisorError("VMware rejected the username or password.") from exc
+            if "certificate" in text or "ssl" in text or "tls" in text:
+                raise HypervisorError("VMware TLS verification failed. Check the host certificate or explicitly disable verification for a trusted self-signed certificate.") from exc
+            raise HypervisorError(f"Could not read VMware inventory from {self.host} ({exc.__class__.__name__}).") from exc
+        finally:
+            if view is not None:
+                try:
+                    view.Destroy()
+                except Exception:
+                    pass
+            if service is not None:
+                try:
+                    Disconnect(service)
+                except Exception:
+                    pass
