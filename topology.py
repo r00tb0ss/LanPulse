@@ -675,8 +675,13 @@ def _place_vms_impl(nodes: dict, devs: dict, manual: dict, gateway, inventory=No
             matches = list(dict.fromkeys(by_label.get(node_name, []))) if node_name else []
             if len(matches) == 1:
                 host_id = matches[0]
-            elif int(record.get("cluster_node_count") or 0) == 1:
-                host_id = by_ip.get(str(record.get("host") or ""), "")
+            else:
+                try:
+                    cluster_node_count = int(record.get("cluster_node_count") or 0)
+                except (TypeError, ValueError, OverflowError):
+                    cluster_node_count = 0
+                if cluster_node_count == 1:
+                    host_id = by_ip.get(str(record.get("host") or ""), "")
         else:
             esxi_name = str(record.get("hypervisor_name") or "").strip().lower().rstrip(".")
             matches = list(dict.fromkeys(by_label.get(esxi_name, []))) if esxi_name else []
