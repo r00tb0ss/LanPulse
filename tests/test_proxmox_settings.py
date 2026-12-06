@@ -51,9 +51,10 @@ class ProxmoxSettingsTests(unittest.TestCase):
         self.assertEqual([x["id"] for x in updated["hypervisors"]["proxmox"]], ["valid"])
 
     def test_malformed_persisted_hypervisor_settings_are_normalized(self):
-        self.assertEqual(alerts.with_defaults({"hypervisors": None})["hypervisors"], {"proxmox": []})
+        self.assertEqual(alerts.with_defaults({"hypervisors": None})["hypervisors"], {"proxmox": [], "vmware": []})
         current = alerts.with_defaults({"hypervisors": {"proxmox": "invalid"}})
         self.assertEqual(alerts.masked(current)["hypervisors"]["proxmox"], [])
+        self.assertEqual(alerts.masked(current)["hypervisors"]["vmware"], [])
 
     def test_invalid_token_is_not_saved(self):
         updated = alerts.apply_update(alerts.with_defaults(None), {
@@ -62,6 +63,47 @@ class ProxmoxSettingsTests(unittest.TestCase):
             }]}
         })
         self.assertEqual(updated["hypervisors"]["proxmox"][0]["token"], "")
+
+
+
+class VMwareSettingsTests(unittest.TestCase):
+    def test_password_is_masked_and_round_trips(self):
+        password = "VMware-secret-password"
+        current = alerts.with_defaults(None)
+        current["hypervisors"]["vmware"] = [{
+            "id": "esxi-lab", "host": "192.168.0.119", "username": "lanpulse-ro",
+            "password": password, "verify_tls": True, "enabled": True,
+        }]
+        public = alerts.masked(current)
+        self.assertEqual(public["hypervisors"]["vmware"][0]["password"], alerts.MASK)
+        updated = alerts.apply_update(current, {"hypervisors": {"vmware": [{
+            "id": "esxi-lab", "host": "192.168.0.119", "username": "lanpulse-ro",
+            "password": alerts.MASK, "verify_tls": True, "enabled": True,
+        }]}})
+        self.assertEqual(updated["hypervisors"]["vmware"][0]["password"], password)
+
+    def test_changing_host_or_username_drops_password_unless_retyped(self):
+        current = alerts.with_defaults({"hypervisors": {"vmware": [{
+            "id": "esxi", "host": "192.168.0.119", "username": "root", "password": "secret",
+        }]}})
+        moved = alerts.apply_update(current, {"hypervisors": {"vmware": [{
+            "id": "esxi", "host": "192.168.0.120", "username": "root", "password": alerts.MASK,
+        }]}})
+        self.assertEqual(moved["hypervisors"]["vmware"][0]["password"], "")
+        account_changed = alerts.apply_update(current, {"hypervisors": {"vmware": [{
+            "id": "esxi", "host": "192.168.0.119", "username": "lanpulse-ro", "password": alerts.MASK,
+        }]}})
+        self.assertEqual(account_changed["hypervisors"]["vmware"][0]["password"], "")
+
+    def test_rejects_public_and_invalid_vmware_targets(self):
+        current = alerts.with_defaults(None)
+        updated = alerts.apply_update(current, {"hypervisors": {"vmware": [
+            {"id": "public", "host": "203.0.113.10", "username": "u", "password": "p"},
+            {"id": "loopback", "host": "127.0.0.1", "username": "u", "password": "p"},
+            {"id": "bad", "host": "not-an-ip", "username": "u", "password": "p"},
+            {"id": "valid", "host": "192.168.0.119", "username": "u", "password": "p"},
+        ]}})
+        self.assertEqual([x["id"] for x in updated["hypervisors"]["vmware"]], ["valid"])
 
 
 if __name__ == "__main__":
