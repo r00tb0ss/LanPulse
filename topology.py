@@ -643,6 +643,11 @@ def _place_vms_impl(nodes: dict, devs: dict, manual: dict, gateway, inventory=No
         return (not choice.get("parent") and choice.get("role", "auto") == "auto"
                 and nodes[nid]["kind"] == "client" and nodes[nid].get("source") not in ("proxmox", "vmware"))
 
+    def unverified_bridge_identity(nid):
+        """A controller-only MAC with no IP is not enough evidence to identify a hypervisor."""
+        node = nodes[nid]
+        return node.get("source") == "unifi" and node.get("unifi_only") and not str(node.get("ip") or "").strip()
+
     def make_host(hid, vms, how):
         h = nodes[hid]
         if h["kind"] == "client":
@@ -794,12 +799,25 @@ def _place_vms_impl(nodes: dict, devs: dict, manual: dict, gateway, inventory=No
             ports.setdefault((n["parent"], l.get("port")), []).append(nid)
     for ids in ports.values():
         vms = [i for i in ids if plat(nodes[i]) and free(i)]
-        real = [i for i in ids if not plat(nodes[i])]
+        # UniFi can report a Linux bridge MAC as a controller-only client with no
+        # address. It shares the hypervisor's VM port, but is not a second host.
+        real = [i for i in ids if not plat(nodes[i]) and not unverified_bridge_identity(i)]
         if not vms:
             continue
         hosts = real if len(real) == 1 else [i for i in real if host_platforms(info(i))]
         if len(hosts) == 1:          # only when it is clear-cut
             make_host(hosts[0], vms, "port")
+
+    # Keep track of IP-less, controller-only bridge identities that share a
+    # physical switch port with VM NICs. They can corroborate a unique known
+    # hypervisor, but must never be promoted into a second host themselves.
+    bridge_alias_ports = {
+        (n.get("parent"), (n.get("link") or {}).get("port"))
+        for nid, n in nodes.items()
+        if unverified_bridge_identity(nid)
+        and (n.get("link") or {}).get("medium") == "wired"
+        and (n.get("link") or {}).get("shared")
+    }
 
     # 2. VMs UniFi can't place (or that it puts beside one known host of their kind): the one host of that kind
     by_plat: dict = {}
@@ -814,9 +832,13 @@ def _place_vms_impl(nodes: dict, devs: dict, manual: dict, gateway, inventory=No
         hid = hosts[0]
         vms = [i for i, n in nodes.items() if plat(n) == p and free(i) and i != hid and
                (n["source"] in ("inferred", "remembered") or
-                (n["parent"] == nodes[hid]["parent"] and (n.get("link") or {}).get("port") == (nodes[hid].get("link") or {}).get("port")))]
+                (n["parent"] == nodes[hid]["parent"] and (n.get("link") or {}).get("port") == (nodes[hid].get("link") or {}).get("port")) or
+                (n["source"] == "unifi" and (n.get("parent"), (n.get("link") or {}).get("port")) in bridge_alias_ports))]
         if vms:
-            make_host(hid, vms, "platform")
+            how = "platform-bridge" if any(
+                (nodes[i].get("parent"), (nodes[i].get("link") or {}).get("port")) in bridge_alias_ports
+                for i in vms) else "platform"
+            make_host(hid, vms, how)
 
     # 3. a server that something else hangs off (VMs its bridge reports over SNMP, say) and that is a hypervisor, or
     #    has VMs beneath it, is a VM host too
@@ -824,7 +846,9 @@ def _place_vms_impl(nodes: dict, devs: dict, manual: dict, gateway, inventory=No
     for nid, n in nodes.items():
         under.setdefault(n["parent"], []).append(nid)
     for nid, kids in under.items():
-        if nid in nodes and nodes[nid]["kind"] == "client" and (host_platforms(info(nid)) or any(plat(nodes[k]) for k in kids)):
+        if (nid in nodes and nodes[nid]["kind"] == "client"
+                and (host_platforms(info(nid)) or
+                     (not unverified_bridge_identity(nid) and any(plat(nodes[k]) for k in kids)))):
             nodes[nid]["kind"] = "host"
 
     # 4. a device you marked as a VM host keeps that look even before any VM is found on it
