@@ -258,10 +258,10 @@ class Topology:
 
         for nid, found in candidates.items():
             best_depth = max(item[0] for item in found)
-            best = {(sw, link.get("port"), link.get("vlan")) for dep, sw, link in found if dep == best_depth}
+            best = {(sw, link.get("port")) for dep, sw, link in found if dep == best_depth}
             if len(best) != 1:
                 continue
-            _, sw, _port, _vlan = next(iter(best))
+            sw, _port = next(iter(best))
             link = next(link for dep, candidate_sw, link in found
                         if dep == best_depth and candidate_sw == sw)
             out[nid] = (sw, link)
