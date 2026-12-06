@@ -5,4 +5,3 @@ yara-python>=4.5.1
 # opentelemetry-api 1.46.0 changed get_logger(); fastapi 0.165's built-in telemetry still calls it the old way, so every
 # request fails with a TypeError. Drop this cap once fastapi supports 1.46.
 opentelemetry-api<1.46
-pyvmomi>=8.0.3.0,<9
