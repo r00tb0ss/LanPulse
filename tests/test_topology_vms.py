@@ -42,6 +42,19 @@ class VmTopology(unittest.TestCase):
         self.assertIn("Proxmox", host_platforms({"ports": [{"port": 8006}]}))
         self.assertEqual(host_platforms({"name": "PLEXSERVER2022"}), set())
 
+    def test_vmware_esxi_vms_go_under_their_host(self):
+        devs = self.base + [dev("esxi", "AC:1F:6B:00:00:20", "VMware ESXi 8"),
+                            dev("vm1", "00:0C:29:00:00:01", "win-server"),
+                            dev("vm2", "00:50:56:00:00:02", "linux-vm")]
+        cl = [wired("AC:1F:6B:00:00:20", 6), wired("00:0C:29:00:00:01", 6),
+              wired("00:50:56:00:00:02", 6)]
+        _, n = build(devs, cl, tmp=self.tmp)
+        self.assertEqual(n["esxi"]["kind"], "host")
+        for vm in ("vm1", "vm2"):
+            self.assertEqual(n[vm]["parent"], "esxi")
+            self.assertEqual(n[vm]["link"]["medium"], "virtual")
+            self.assertEqual(n[vm]["link"]["platform"], "VMware")
+
     def test_vms_on_host_port_go_under_host(self):
         devs = self.base + [dev("pve", "AC:1F:6B:00:00:01", "DL360G7Proxmox"), dev("vm1", "BC:24:11:00:00:01", "ubuntu"),
                             dev("vm2", "BC:24:11:00:00:02", "pihole"), dev("plex", "AC:1F:6B:00:00:09", "PLEX")]
