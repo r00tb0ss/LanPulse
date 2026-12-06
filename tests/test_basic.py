@@ -264,18 +264,18 @@ class SnmpDiscovery(unittest.TestCase):
 
     def test_lldp_network_address_chassis_ids_decode_ipv4_and_ipv6(self):
         self.assertEqual(
-            snmpdisc._lldp_chassis_ip(b"\\x01\\xc0\\xa8\\x01\\x02", 5),
+            snmpdisc._lldp_chassis_ip(b"\x01\xc0\xa8\x01\x02", 5),
             "192.168.1.2",
         )
         self.assertEqual(
             snmpdisc._lldp_chassis_ip(
-                b"\\x02\\xfd\\x00\\x00\\x00\\x00\\x00\\x00\\x00\\x00\\x00\\x00\\x00\\x00\\x00\\x01",
+                b"\x02\xfd\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x01",
                 5,
             ),
             "fd00::1",
         )
-        self.assertEqual(snmpdisc._lldp_chassis_ip(b"\\x01\\x7f", 5), "")
-        self.assertEqual(snmpdisc._lldp_chassis_ip(b"\\x01\\xc0\\xa8\\x01\\x02", 4), "")
+        self.assertEqual(snmpdisc._lldp_chassis_ip(b"\x01\x7f", 5), "")
+        self.assertEqual(snmpdisc._lldp_chassis_ip(b"\x01\xc0\xa8\x01\x02", 4), "")
 
     def test_poll_reads_lldp_and_fdb(self):
         ch = snmpdisc.LLDP_REM_CHASSIS
