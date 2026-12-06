@@ -240,7 +240,7 @@ class VMwareProvider:
                 type=vim.VirtualMachine, all=False,
                 pathSet=["name", "config.name", "config.instanceUuid", "config.uuid",
                          "config.guestFullName", "config.guestId", "config.hardware.device",
-                         "config.datastoreUrl", "runtime.powerState", "runtime.host.name",
+                         "config.datastoreUrl", "runtime.powerState", "runtime.host",
                          "summary.guest.ipAddress"])
             filter_spec = vim.PropertyCollector.FilterSpec(objectSet=[object_spec], propSet=[property_spec])
             options = vim.PropertyCollector.RetrieveOptions(maxObjects=2000)
@@ -254,9 +254,48 @@ class VMwareProvider:
                 if not token:
                     break
                 page = content.propertyCollector.ContinueRetrievePropertiesEx(token=token)
+            # runtime.host is a ManagedObjectReference, not a nested data object.
+            # Resolve each distinct HostSystem in one additional PropertyCollector request.
+            host_refs = {}
+            for item in objects[:2000]:
+                props = {str(prop.name): prop.val for prop in (getattr(item, "propSet", []) or [])}
+                host_ref = props.get("runtime.host")
+                host_id = getattr(host_ref, "_moId", "") if host_ref is not None else ""
+                if host_id:
+                    host_refs.setdefault(str(host_id), host_ref)
+            host_names = {}
+            if host_refs:
+                host_property_spec = vim.PropertyCollector.PropertySpec(
+                    type=vim.HostSystem, all=False, pathSet=["name"])
+                host_object_specs = [
+                    vim.PropertyCollector.ObjectSpec(obj=host_ref, skip=False)
+                    for host_ref in host_refs.values()
+                ]
+                host_filter_spec = vim.PropertyCollector.FilterSpec(
+                    objectSet=host_object_specs, propSet=[host_property_spec])
+                host_page = content.propertyCollector.RetrievePropertiesEx(
+                    specSet=[host_filter_spec], options=options)
+                host_objects = []
+                while host_page:
+                    host_objects.extend(getattr(host_page, "objects", []) or [])
+                    if len(host_objects) >= 256:
+                        break
+                    token = getattr(host_page, "token", None)
+                    if not token:
+                        break
+                    host_page = content.propertyCollector.ContinueRetrievePropertiesEx(token=token)
+                for host_item in host_objects[:256]:
+                    host_id = str(getattr(getattr(host_item, "obj", None), "_moId", "") or "")
+                    host_props = {str(prop.name): prop.val
+                                  for prop in (getattr(host_item, "propSet", []) or [])}
+                    if host_id and host_props.get("name"):
+                        host_names[host_id] = str(host_props["name"])[:128]
+
             guests = []
             for item in objects[:2000]:
                 props = {str(prop.name): prop.val for prop in (getattr(item, "propSet", []) or [])}
+                host_ref = props.get("runtime.host")
+                host_id = str(getattr(host_ref, "_moId", "") or "") if host_ref is not None else ""
                 datastore_urls = props.get("config.datastoreUrl") or []
                 datastore_names = sorted({
                     str(getattr(ds, "name", "") or "").strip()
@@ -272,7 +311,7 @@ class VMwareProvider:
                     "status": str(props.get("runtime.powerState") or "unknown")[:32],
                     "guest_os": str(props.get("config.guestFullName") or props.get("config.guestId") or "")[:128],
                     "guest_ip": str(props.get("summary.guest.ipAddress") or "")[:64],
-                    "hypervisor_name": str(props.get("runtime.host.name") or "")[:128],
+                    "hypervisor_name": host_names.get(host_id, ""),
                     "macs": self._macs(props.get("config.hardware.device") or []),
                     "datastores": datastore_names,
                 })
