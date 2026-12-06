@@ -54,6 +54,7 @@ DEFAULT_SETTINGS = {
     "unifi": {"host": "", "api_key": "", "username": "", "password": "", "site": "default",
               "group": "LanPulse Blocklist", "verify_tls": False},
     "snmp": {"enabled": False, "community": "", "hosts": []},
+    "hypervisors": {"proxmox": []},
     "notify": {"repeat_minutes": 10},   # the same alert is sent at most this often
     "quiet": {"until": 0},         # quiet mode: no alert messages are sent until this time (epoch seconds)
     "layout": {},
@@ -207,6 +208,9 @@ def masked(s: dict) -> dict:
             out["unifi"][f] = MASK
     if out.get("snmp", {}).get("community"):
         out["snmp"]["community"] = MASK
+    for item in out.get("hypervisors", {}).get("proxmox", []):
+        if item.get("token"):
+            item["token"] = MASK
     return out
 
 
@@ -370,6 +374,44 @@ def apply_update(current: dict, incoming: dict) -> dict:
             raw = sn["hosts"] if isinstance(sn["hosts"], list) else re.split(r"[\s,;]+", str(sn["hosts"]))
             from snmpdisc import valid_host
             cur["hosts"] = list(dict.fromkeys(h for h in (valid_host(x) for x in raw) if h))[:20]
+    hv = incoming.get("hypervisors")
+    if isinstance(hv, dict) and isinstance(hv.get("proxmox"), list):
+        old_items = {
+            str(item.get("id")): item for item in (new.get("hypervisors", {}).get("proxmox") or [])
+            if isinstance(item, dict) and item.get("id")
+        }
+        cleaned = []
+        seen_ids = set()
+        for item in hv["proxmox"][:10]:
+            if not isinstance(item, dict):
+                continue
+            ident = re.sub(r"[^A-Za-z0-9_-]", "", str(item.get("id") or ""))[:40]
+            host = str(item.get("host") or "").strip()
+            try:
+                address = ipaddress.ip_address(host)
+                valid_host = ((address.is_private or address.is_link_local) and not
+                              (address.is_loopback or address.is_multicast or address.is_unspecified or address.is_reserved))
+            except ValueError:
+                valid_host = False
+            if not ident or ident in seen_ids or not valid_host:
+                continue
+            seen_ids.add(ident)
+            previous = old_items.get(ident, {})
+            token = item.get("token")
+            if token in (None, "", MASK):
+                token = previous.get("token", "")
+            # A stored credential must never silently follow a changed API destination.
+            if previous.get("host") and previous.get("host") != str(address):
+                if item.get("token") in (None, "", MASK):
+                    token = ""
+            if token and not re.fullmatch(r"[A-Za-z0-9_.-]+@[A-Za-z0-9_.-]+![A-Za-z0-9_.-]+=[A-Fa-f0-9-]{16,}", str(token)):
+                token = ""
+            cleaned.append({
+                "id": ident, "host": str(address), "token": str(token or "")[:256],
+                "verify_tls": bool(item.get("verify_tls", True)),
+                "enabled": bool(item.get("enabled", True)),
+            })
+        new.setdefault("hypervisors", {})["proxmox"] = cleaned
     dn = incoming.get("dns")
     if isinstance(dn, dict):
         cur = new["dns"]
