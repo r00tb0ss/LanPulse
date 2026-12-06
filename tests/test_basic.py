@@ -269,7 +269,7 @@ class SnmpDiscovery(unittest.TestCase):
         )
         self.assertEqual(
             snmpdisc._lldp_chassis_ip(
-                b"\x02\xfd\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x01",
+                bytes([2]) + bytes.fromhex("fd" + "00" * 14 + "01"),
                 5,
             ),
             "fd00::1",
