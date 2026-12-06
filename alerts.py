@@ -456,7 +456,7 @@ def apply_update(current: dict, incoming: dict) -> dict:
                 continue
             seen_ids.add(ident)
             previous = old_items.get(ident, {})
-            username = re.sub(r"[\\x00-\\x1f\\x7f]", "", str(item.get("username") or "")).strip()[:256]
+            username = "".join(c for c in str(item.get("username") or "") if ord(c) >= 32 and ord(c) != 127).strip()[:256]
             password = item.get("password")
             if password in (None, "", MASK):
                 password = previous.get("password", "")
