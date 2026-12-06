@@ -2594,6 +2594,6 @@ body[data-theme="light"] .inc-row.low,body[data-theme="sand"] .inc-row.low,body[
   .topo-bar.tp-toolbar-default .tp-toolbar-row[data-row="views"]{justify-self:start}
 }
 
-/* Keep topology toolbar helper text readable on pale themes. */
-body[data-theme="light"] .tp-chipinfo,body[data-theme="light"] .tp-lbl{color:#334155!important}
-body[data-theme="sand"] .tp-chipinfo,body[data-theme="sand"] .tp-lbl{color:#55402e!important}
+/* The topology toolbar sits over the dark map surface in every theme. */
+body[data-theme="light"] .tp-chipinfo,body[data-theme="light"] .tp-lbl,
+body[data-theme="sand"] .tp-chipinfo,body[data-theme="sand"] .tp-lbl{color:#e2e8f0!important}
