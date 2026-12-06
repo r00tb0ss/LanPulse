@@ -88,6 +88,28 @@ def _signal_quality(dbm) -> str:
         return ""
     return "good" if dbm >= -60 else "fair" if dbm >= -70 else "poor"
 
+def _relationship_assessment(node: dict) -> tuple[str, str]:
+    """Return a conservative confidence label and human-readable evidence for a parent link."""
+    source = str(node.get("source") or "inferred")
+    link = node.get("link") or {}
+    if source == "manual":
+        return "high", "Parent selected manually"
+    if source == "unifi":
+        return "high", "Attachment reported by the UniFi controller"
+    if source == "snmp":
+        return "high", "Matched LLDP neighbor or switch forwarding-database entry"
+    if source == "vm":
+        how = link.get("how")
+        if how == "port":
+            return "medium", "Virtual NIC address prefix matched devices sharing the hypervisor's switch port"
+        return "medium", "Virtual NIC address prefix matched the only detected host for this platform"
+    if source == "behind":
+        return "medium", "One third-party AP or switch shared an upstream controller port with these clients"
+    if source == "remembered":
+        return "low", "Previously observed attachment; no current attachment evidence is available"
+    return "low", "No direct attachment evidence; shown under the gateway as a fallback"
+
+
 def _apply_snmp_host_rates(node: dict, host_rates: dict | None) -> None:
     """Apply configured host IF-MIB counters even when UniFi also knows this client."""
     if not host_rates:
@@ -420,6 +442,10 @@ class Topology:
 
         self._place_vms(nodes, devs, manual, gateway)
         _place_behind_impl(nodes, manual, ud, snmp_par)
+
+        # Keep relationship provenance visible so inferred fallback links are never mistaken for measured wiring.
+        for node in nodes.values():
+            node["relationship_confidence"], node["relationship_evidence"] = _relationship_assessment(node)
 
         # break cycles: anything that doesn't reach the gateway is re-parented to it
         for nid, n in nodes.items():
