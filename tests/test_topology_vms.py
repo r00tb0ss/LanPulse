@@ -417,6 +417,38 @@ class ProxmoxTopologyEvidence(unittest.TestCase):
         self.assertEqual(nodes["pve"]["kind"], "host")
         self.assertEqual(t.build()["sources"]["hypervisors"]["guests"], 1)
 
+    def test_proxmox_hostname_enrichment_is_independent_of_host_mac_and_subnet(self):
+        # API node names, not hardware OUIs or fixed LAN addresses, provide the hostname.
+        cases = [
+            ("D4:F5:EF:5F:C1:18", "192.168.0.115", "pve-edge"),
+            ("A0:B1:C2:D3:E4:F5", "10.20.30.40", "compute-02"),
+            ("02:AA:BB:CC:DD:EE", "172.20.5.9", "lab-node"),
+        ]
+        for index, (host_mac, host_ip, node_name) in enumerate(cases):
+            with self.subTest(host_mac=host_mac, host_ip=host_ip, node_name=node_name):
+                devices = [
+                    dev("gw", GW, "Gateway", is_gateway=True, ip="192.168.0.1"),
+                    dev("pve", host_mac, host_mac, ip=host_ip),
+                    dev("vm1", "BC:24:11:00:00:01", "guest", ip="192.168.0.44"),
+                ]
+                nm = SimpleNamespace(devices={d["id"]: d for d in devices},
+                                     label=lambda d: d.get("name") or d["ip"], net={})
+                t = Topology(nm, Path(tempfile.mkdtemp()) / f"pve-hostname-{index}.json")
+                t.set_hypervisors([{
+                    "provider": "proxmox", "host": host_ip, "node": node_name,
+                    "cluster_node_count": 1, "vmid": 101,
+                    "macs": [{"mac": "bc:24:11:00:00:01"}],
+                }], {"configured": True, "ok": True, "guests": 1})
+                nodes = {n["id"]: n for n in t.build()["nodes"]}
+                self.assertEqual(nodes["pve"]["name"], node_name)
+                self.assertEqual(nodes["pve"]["hostname"], node_name)
+                self.assertEqual(nodes["pve"]["mac"], host_mac)
+                self.assertEqual(nodes["pve"]["extra"]["hypervisor"],
+                                 {"provider": "proxmox", "node": node_name})
+                self.assertEqual(nodes["pve"]["kind"], "host")
+                self.assertEqual(nodes["vm1"]["parent"], "pve")
+                self.assertEqual(nodes["vm1"]["source"], "proxmox")
+
     def test_multi_node_cluster_does_not_guess_host_from_shared_endpoint(self):
         devices = [
             dev("gw", GW, "Gateway", is_gateway=True, ip="192.168.0.1"),

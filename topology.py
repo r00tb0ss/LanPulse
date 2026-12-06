@@ -325,6 +325,20 @@ class Topology:
         u = self.unifi or {}
         ud = {norm_mac(x.get("mac")): x for x in u.get("devices", []) if x.get("mac")}
         uc = {norm_mac(x.get("mac")): x for x in u.get("clients", []) if x.get("mac")}
+        # Discovery may identify a device by MAC before its own scan has learned
+        # an address. Preserve UniFi's controller-reported client/infrastructure
+        # IP so the topology and hypervisor endpoint matching use the same device.
+        for device_id, device in list(devs.items()):
+            mac = norm_mac(device.get("mac"))
+            reported = uc.get(mac) or ud.get(mac) or {}
+            reported_ip = (uc.get(mac) or {}).get("ip") or (ud.get(mac) or {}).get("ip")
+            if device.get("ip") or not reported_ip:
+                continue
+            try:
+                reported_ip = str(ipaddress.ip_address(str(reported_ip).strip()))
+            except ValueError:
+                continue
+            devs[device_id] = {**device, "ip": reported_ip}
         nets = u.get("networks", [])
         manual = self.state.get("manual", {})
         remembered = self.state.get("last_parent", {})
@@ -697,6 +711,21 @@ def _place_vms_impl(nodes: dict, devs: dict, manual: dict, gateway, inventory=No
                 host_id = by_ip.get(str(record.get("host") or ""), "")
         if not host_id or host_id not in nodes:
             continue
+        if provider == "proxmox":
+            # The Proxmox API's node name is authoritative hostname evidence.
+            # Use it when discovery only knows the host by its MAC/IP or a generic label;
+            # preserve a meaningful user/controller alias otherwise.
+            node_name = str(record.get("node") or "").strip()
+            if re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", node_name):
+                host = nodes[host_id]
+                host_mac = norm_mac(host.get("mac"))
+                current_name = str(host.get("name") or "").strip()
+                address_label = current_name == host_mac or current_name == str(host.get("ip") or "").strip()
+                generic_label = current_name.lower() in {"server", "unknown", "device", "computer", "linux"}
+                host["hostname"] = node_name
+                host.setdefault("extra", {})["hypervisor"] = {"provider": "proxmox", "node": node_name}
+                if not current_name or address_label or generic_label:
+                    host["name"] = node_name
         guest_macs = {norm_mac(x.get("mac")) for x in (record.get("macs") or [])
                       if isinstance(x, dict) and x.get("mac")}
         matched_ids = set()
