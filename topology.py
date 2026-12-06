@@ -636,7 +636,12 @@ def _place_vms_impl(nodes: dict, devs: dict, manual: dict, gateway, inventory=No
     # exact unique node-name match first; for a single-node inventory, use the
     # configured API endpoint IP. Never infer a multi-node cluster host from
     # the cluster endpoint alone.
-    by_ip = {str((d or {}).get("ip") or ""): nid for nid, d in devs.items() if (d or {}).get("ip")}
+    ip_matches: dict[str, list[str]] = {}
+    for nid, device in devs.items():
+        address = str((device or {}).get("ip") or "").strip()
+        if address:
+            ip_matches.setdefault(address, []).append(nid)
+    by_ip = {address: ids[0] for address, ids in ip_matches.items() if len(ids) == 1}
     by_label: dict[str, list[str]] = {}
     for nid, node in nodes.items():
         for label in (node.get("name"), (devs.get(nid) or {}).get("hostname")):
