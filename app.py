@@ -319,8 +319,12 @@ def arp_sweep(subnet: str, iface: str, gateway: str = "", network_id: str = "") 
                 continue
             found[mac] = {"mac": mac, "ip": rcv.psrc, "rtt": rtt, "network_id": network_id}
         return found, pairs
-    # Fallback: nmap ping sweep (MACs only available when root)
-    out = sh(["nmap", "-sn", "-n", "-oX", "-", subnet], timeout=180)
+    # Fallback: nmap ping sweep bound to the requested interface (MACs only available when root)
+    command = ["nmap", "-sn", "-n"]
+    if iface:
+        command.extend(["-e", iface])
+    command.extend(["-oX", "-", subnet])
+    out = sh(command, timeout=180)
     try:
         root = ET.fromstring(out)
     except ET.ParseError:
