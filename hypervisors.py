@@ -121,6 +121,11 @@ class ProxmoxProvider:
 
     def inventory(self) -> list[dict]:
         """Return active and inactive QEMU/LXC guests with API-reported NIC MACs."""
+        # The configured API endpoint can belong to a multi-node cluster. Read
+        # the actual cluster node list so topology never treats a partial guest
+        # inventory as proof that the cluster has only one node.
+        cluster_nodes = self.nodes()
+        cluster_node_count = len(cluster_nodes)
         rows = self._get("/cluster/resources?type=vm")
         if not isinstance(rows, list):
             raise HypervisorError("Proxmox VM inventory was not a list.")
@@ -153,6 +158,7 @@ class ProxmoxProvider:
                 "provider": "proxmox",
                 "host": self.host,
                 "node": node,
+                "cluster_node_count": cluster_node_count,
                 "vmid": vmid,
                 "name": str(row.get("name") or "{}-{}".format(kind, vmid))[:128],
                 "kind": "container" if kind == "lxc" else "vm",
