@@ -413,6 +413,24 @@ class ProxmoxTopologyEvidence(unittest.TestCase):
         self.assertNotIn(nodes["vm1"]["source"], ("proxmox",))
         self.assertEqual(nodes["vm1"]["relationship_confidence"], "low")
 
+    def test_invalid_cluster_node_count_does_not_assume_single_node(self):
+        devices = [
+            dev("gw", GW, "Gateway", is_gateway=True, ip="192.168.0.1"),
+            dev("pve-a", "AC:1F:6B:00:00:01", "node-a", ip="192.168.0.115"),
+            dev("vm1", "BC:24:11:00:00:01", "guest"),
+        ]
+        nm = SimpleNamespace(devices={d["id"]: d for d in devices},
+                             label=lambda d: d.get("name") or d["ip"], net={})
+        t = Topology(nm, Path(tempfile.mkdtemp()) / "pve-invalid-cluster-count.json")
+        t.set_hypervisors([{
+            "provider": "proxmox", "host": "192.168.0.115", "node": "unseen-node",
+            "cluster_node_count": "not-a-number", "vmid": 101,
+            "macs": [{"mac": "bc:24:11:00:00:01"}],
+        }])
+        nodes = {n["id"]: n for n in t.build()["nodes"]}
+        self.assertNotEqual(nodes["vm1"]["source"], "proxmox")
+        self.assertEqual(nodes["vm1"]["relationship_confidence"], "low")
+
     def test_partial_guest_inventory_does_not_mislabel_multinode_cluster_as_single_node(self):
         devices = [
             dev("gw", GW, "Gateway", is_gateway=True, ip="192.168.0.1"),
