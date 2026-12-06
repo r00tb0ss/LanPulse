@@ -537,7 +537,7 @@ FAMILY_HINTS = [
      None, 0, None),
     ("IRC-controlled Linux botnet",
      r"undernet\.org[\s\S]{0,500}JOIN\s+#[\w.-]+|kaiten|(?-i:TSUNAMI\s+<)",
-     [r"PRIVMSG", r"\bJOIN\s+[#%$]", r"\bNICK\s", r"`\$\d+`|\bsystem\s*\(\s*\$|\bqx\(|\bbash\s+-c\b|(?-i:\bKILLALL\b)"], 4,
+     [r"PRIVMSG", r"\bJOIN\s+[#%$]", r"\bNICK\s", r"`\$\d+`|\bsystem\s*\(\s*\$|\bqx\(|\bbash\s+-c\b|(?-i:\bKILLALL\b)"], 3,
      None),
 ]
 _FAMILY = [(lab, re.compile(strong, re.I), [re.compile(w, re.I) for w in (weak or [])], need,
