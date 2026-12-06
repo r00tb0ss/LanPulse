@@ -4,7 +4,7 @@ import json
 import unittest
 from unittest.mock import patch
 
-from hypervisors import HypervisorError, ProxmoxProvider
+from hypervisors import HypervisorError, ProxmoxProvider, VMwareProvider
 
 
 TOKEN = "lanpulse@pve!inventory=0123456789abcdef0123456789abcdef"
@@ -115,3 +115,45 @@ class ProxmoxProviderTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+
+class VMwareProviderTests(unittest.TestCase):
+    def provider(self, **kwargs):
+        args = {"host": "192.168.0.119", "username": "lanpulse-ro", "password": "test-password"}
+        args.update(kwargs)
+        return VMwareProvider(**args)
+
+    def test_rejects_public_or_invalid_targets(self):
+        for host in ("8.8.8.8", "127.0.0.1", "192.168.1.2%eth0", "not-an-ip"):
+            with self.subTest(host=host), self.assertRaises(ValueError):
+                self.provider(host=host)
+
+    def test_requires_credentials(self):
+        with self.assertRaises(ValueError):
+            self.provider(username="")
+        with self.assertRaises(ValueError):
+            self.provider(password="")
+
+    def test_extracts_virtual_nic_mac_and_portgroup(self):
+        class DeviceInfo:
+            label = "Network adapter 1"
+        class Port:
+            portgroupKey = "dvportgroup-42"
+        class Backing:
+            deviceName = "VM Network"
+            port = Port()
+        class Nic:
+            macAddress = "00:0c:29:aa:bb:cc"
+            deviceInfo = DeviceInfo()
+            backing = Backing()
+        self.assertEqual(VMwareProvider._macs([Nic()]), [{
+            "mac": "00:0c:29:aa:bb:cc", "interface": "Network adapter 1",
+            "network": "VM Network", "network_id": "dvportgroup-42",
+        }])
+
+    def test_missing_optional_sdk_is_reported_cleanly(self):
+        provider = self.provider()
+        with patch.dict("sys.modules", {"pyVim": None, "pyVim.connect": None, "pyVmomi": None}):
+            with self.assertRaisesRegex(HypervisorError, "optional pyvmomi"):
+                provider.inventory()
