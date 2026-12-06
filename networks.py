@@ -11,6 +11,7 @@ import hashlib
 import ipaddress
 import json
 import logging
+import re
 from collections import defaultdict
 
 log = logging.getLogger("lanpulse.networks")
