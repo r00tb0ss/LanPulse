@@ -648,6 +648,18 @@ def _place_vms_impl(nodes: dict, devs: dict, manual: dict, gateway, inventory=No
             key = str(label or "").strip().lower().rstrip(".")
             if key:
                 by_label.setdefault(key, []).append(nid)
+    # Build all API-backed candidates before moving anything. A duplicated guest
+    # MAC or conflicting host claims must remain unresolved, not be assigned to
+    # whichever provider record happened to be processed first.
+    guest_ids_by_mac: dict[str, list[str]] = {}
+    for guest_id, guest in nodes.items():
+        if not free(guest_id):
+            continue
+        guest_mac = norm_mac(guest.get("mac"))
+        if guest_mac:
+            guest_ids_by_mac.setdefault(guest_mac, []).append(guest_id)
+
+    api_candidates: dict[str, list[tuple[str, str, dict]]] = {}
     for record in inventory or []:
         if not isinstance(record, dict) or record.get("provider") not in ("proxmox", "vmware"):
             continue
@@ -671,27 +683,34 @@ def _place_vms_impl(nodes: dict, devs: dict, manual: dict, gateway, inventory=No
             continue
         guest_macs = {norm_mac(x.get("mac")) for x in (record.get("macs") or [])
                       if isinstance(x, dict) and x.get("mac")}
-        if not guest_macs:
+        for mac in guest_macs:
+            guest_ids = guest_ids_by_mac.get(mac, [])
+            if len(guest_ids) == 1 and guest_ids[0] != host_id:
+                api_candidates.setdefault(guest_ids[0], []).append((host_id, provider, record))
+
+    for guest_id, candidates in api_candidates.items():
+        placements = {(host_id, provider) for host_id, provider, _record in candidates}
+        if len(placements) != 1:
             continue
-        for guest_id, guest in nodes.items():
-            if guest_id == host_id or norm_mac(guest.get("mac")) not in guest_macs or not free(guest_id):
-                continue
-            guest["parent"], guest["source"] = host_id, provider
-            guest["kind"] = "client"
-            guest["link"] = {"medium": "virtual", "platform": "Proxmox" if provider == "proxmox" else "VMware",
-                             "how": "api", "guest_name": str(record.get("name") or "")[:128]}
-            if provider == "proxmox":
-                guest["link"].update({"vmid": record.get("vmid"), "node": str(record.get("node") or "")[:64]})
-            else:
-                networks = sorted({str(item.get("network") or "").strip()[:128]
-                                   for item in (record.get("macs") or [])
-                                   if isinstance(item, dict) and str(item.get("network") or "").strip()})
-                guest["link"].update({"uuid": str(record.get("uuid") or "")[:128],
-                                      "power_state": str(record.get("status") or "unknown")[:32],
-                                      "guest_os": str(record.get("guest_os") or "")[:128],
-                                      "reported_ip": str(record.get("guest_ip") or "")[:64],
-                                      "networks": networks[:16],
-                                      "datastores": [str(x)[:128] for x in (record.get("datastores") or [])[:16]]})
+        host_id, provider = next(iter(placements))
+        record = candidates[0][2]
+        guest = nodes[guest_id]
+        guest["parent"], guest["source"] = host_id, provider
+        guest["kind"] = "client"
+        guest["link"] = {"medium": "virtual", "platform": "Proxmox" if provider == "proxmox" else "VMware",
+                         "how": "api", "guest_name": str(record.get("name") or "")[:128]}
+        if provider == "proxmox":
+            guest["link"].update({"vmid": record.get("vmid"), "node": str(record.get("node") or "")[:64]})
+        else:
+            networks = sorted({str(item.get("network") or "").strip()[:128]
+                               for item in (record.get("macs") or [])
+                               if isinstance(item, dict) and str(item.get("network") or "").strip()})
+            guest["link"].update({"uuid": str(record.get("uuid") or "")[:128],
+                                  "power_state": str(record.get("status") or "unknown")[:32],
+                                  "guest_os": str(record.get("guest_os") or "")[:128],
+                                  "reported_ip": str(record.get("guest_ip") or "")[:64],
+                                  "networks": networks[:16],
+                                  "datastores": [str(x)[:128] for x in (record.get("datastores") or [])[:16]]})
 
     # 1. several devices on one switch port, all but one of them VMs: that one is the host
     ports: dict = {}
