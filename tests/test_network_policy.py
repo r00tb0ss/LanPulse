@@ -61,6 +61,15 @@ class ManagedNetworkPolicyTests(unittest.TestCase):
             self.assertEqual(rows, [])
             self.assertTrue(problems)
 
+    def test_string_values_cannot_grant_approval_or_enable_scanning(self):
+        rows, errors = clean_managed_networks([{"cidr": "192.168.60.0/24",
+                                                  "approved": "true", "enabled": "true",
+                                                  "overlap_confirmed": "true"}])
+        self.assertFalse(errors)
+        self.assertFalse(rows[0]["approved"])
+        self.assertFalse(rows[0]["enabled"])
+        self.assertFalse(rows[0]["overlap_confirmed"])
+
     def test_enabled_manual_requires_approval(self):
         rows, _ = clean_managed_networks([{"cidr": "192.168.50.0/24", "enabled": True}])
         self.assertFalse(rows[0]["enabled"])
