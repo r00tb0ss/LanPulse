@@ -2653,8 +2653,16 @@ def build_app(nm: LanPulse) -> FastAPI:
                                      "iface": "demo0", "gateway": "192.168.1.1", "local_ip": "192.168.1.10",
                                      "kind": "direct", "scan_method": "arp", "source": "demo"}], "conflicts": []}
                      if nm.args.demo else discover_host_networks())
-        inventory["managed_networks"] = reconcile_networks(inventory, sysset.get("networks", []),
-                                                            sysset.get("iface", ""), sysset.get("subnet", ""))
+        managed = reconcile_networks(inventory, sysset.get("networks", []),
+                                      sysset.get("iface", ""), sysset.get("subnet", ""))
+        from network_policy import scan_eligibility
+        gate = scan_eligibility(managed, inventory)
+        status_by_id = {row["id"]: row for row in [*gate["eligible"], *gate["unavailable"]]}
+        inventory["managed_networks"] = [
+            {**row, **({k: status_by_id[row["id"]][k] for k in ("status", "reason", "scan_method")
+                       if k in status_by_id[row["id"]]} if row.get("id") in status_by_id else {})}
+            for row in managed
+        ]
         return {"system": {k: v for k, v in sysset.items() if not k.startswith("_") and k not in ("cert", "key")},
                 "running": run, "pending": pending, "interfaces": ifaces, "network_inventory": inventory,
                 "ufw": ufw, "demo": nm.args.demo, "version": VERSION, "ca": ca_view()}
