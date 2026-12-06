@@ -761,6 +761,8 @@ function renderTopoInfo() {
   if (l.behind) rows.push(["Behind it", `${l.behind} device${l.behind === 1 ? "" : "s"}, found on its UniFi port`]);
   if (l.medium === "wired") rows.push(["Link", ["Wired", l.port ? `port ${l.port}` : "", l.speed ? `${l.speed} Mbps` : "", l.shared > 1 ? `shared with ${l.shared - 1} other device${l.shared === 2 ? "" : "s"}` : ""].filter(Boolean).join(" · ")]);
   if (l.vlan != null) rows.push(["Switch VLAN", String(l.vlan)]);
+  if (l.remote_port) rows.push(["Neighbor port", String(l.remote_port)]);
+  if (l.neighbor) rows.push(["LLDP neighbor", String(l.neighbor)]);
   if (l.medium === "virtual") rows.push(["Link", `${l.platform || "Virtual"} VM · ${l.how === "port" ? "shares its host's switch port" : "matched by its network card's address"}`]);
   if (l.medium === "wifi") {
     const wf = [l.ssid, l.band, l.channel ? `ch ${l.channel}` : ""].filter(Boolean).join(" · ") || (l.mesh ? "Wireless uplink" : "");
