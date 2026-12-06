@@ -142,6 +142,56 @@ class VmTopology(unittest.TestCase):
         self.assertEqual(n["x"]["parent"], "gw")
 
 
+
+
+class SnmpTopologyResolution(unittest.TestCase):
+    def _topology(self, devices, snmp):
+        nm = SimpleNamespace(devices={d["id"]: d for d in devices},
+                             label=lambda d: d.get("name") or d["ip"], net={})
+        t = Topology(nm, Path(tempfile.mkdtemp()) / "snmp-topology.json")
+        infra = [{"mac": GW, "type": "udm", "name": "Gateway"}]
+        infra.extend({"mac": d["mac"], "type": "usw", "name": d["name"]}
+                     for d in devices if d.get("is_switch"))
+        t.set_unifi({"devices": infra, "clients": [], "networks": []})
+        t.set_snmp(snmp, {"configured": True, "ok": True})
+        return {n["id"]: n for n in t.build()["nodes"]}
+
+    def test_deepest_switch_fdb_observation_wins(self):
+        a_mac, b_mac, host_mac = "24:5A:4C:00:00:11", "24:5A:4C:00:00:22", "10:20:30:00:00:10"
+        devices = [
+            dev("gw", GW, "Gateway", is_gateway=True, ip="192.168.0.1"),
+            dev("a", a_mac, "Core switch", is_switch=True, ip="192.168.0.2"),
+            dev("b", b_mac, "Access switch", is_switch=True, ip="192.168.0.3"),
+            dev("host", host_mac, "Workstation", ip="192.168.0.40"),
+        ]
+        snmp = {
+            "192.168.0.2": {"lldp": [{"local_port": "uplink", "chassis_mac": GW}],
+                            "fdb": [{"mac": host_mac, "port": "port 8", "vlan": 20}]},
+            "192.168.0.3": {"lldp": [{"local_port": "uplink", "chassis_mac": a_mac}],
+                            "fdb": [{"mac": host_mac, "port": "port 4", "vlan": 20}]},
+        }
+        nodes = self._topology(devices, snmp)
+        self.assertEqual(nodes["host"]["parent"], "b")
+        self.assertEqual(nodes["host"]["link"]["port"], "port 4")
+        self.assertEqual(nodes["host"]["link"]["vlan"], 20)
+
+    def test_equal_depth_conflicting_fdb_observations_are_not_guessed(self):
+        a_mac, b_mac, host_mac = "24:5A:4C:00:00:11", "24:5A:4C:00:00:22", "10:20:30:00:00:10"
+        devices = [
+            dev("gw", GW, "Gateway", is_gateway=True, ip="192.168.0.1"),
+            dev("a", a_mac, "Switch A", is_switch=True, ip="192.168.0.2"),
+            dev("b", b_mac, "Switch B", is_switch=True, ip="192.168.0.3"),
+            dev("host", host_mac, "Workstation", ip="192.168.0.40"),
+        ]
+        snmp = {
+            "192.168.0.2": {"lldp": [], "fdb": [{"mac": host_mac, "port": "port 8"}]},
+            "192.168.0.3": {"lldp": [], "fdb": [{"mac": host_mac, "port": "port 4"}]},
+        }
+        nodes = self._topology(devices, snmp)
+        self.assertEqual(nodes["host"]["parent"], "gw")
+        self.assertEqual(nodes["host"]["source"], "inferred")
+
+
 if __name__ == "__main__":
     unittest.main()
 
