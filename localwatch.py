@@ -36,7 +36,8 @@ KINDS = {
     "rogue_dhcp": ("Unknown DHCP server", "high"),
     "router_changed": ("Router hardware changed", "medium"),
     "ip_conflict": ("IP address conflict", "medium"),
-    "port_scan": ("Port scan against LanPulse", "high"),
+    "port_scan": ("TCP port scan", "high"),
+    "tcp_sweep": ("TCP host-discovery sweep", "medium"),
     "lateral": ("Possible lateral movement", "high"),
     "honeypot": ("Touched the honeypot", "high"),
     "ips": ("IPS detection inside the LAN", "high"),
@@ -369,7 +370,7 @@ class LocalWatch:
         unique_targets = {ip for _, ip in targets}
         fanout_threshold = int(self.cfg.get("scan_host_threshold", 20))
         if len(unique_targets) >= fanout_threshold:
-            self.flag("arp_sweep", src, mac, "", None,
+            self.flag("tcp_sweep", src, mac, "", None,
                       f"Attempted TCP connections to {len(unique_targets)} different LAN devices in 60 seconds "
                       "(network host-discovery scan).")
             targets.clear()
