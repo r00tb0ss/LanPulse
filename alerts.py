@@ -150,9 +150,11 @@ def with_defaults(s: dict | None) -> dict:
         else:
             out[k] = v
     if not isinstance(out.get("hypervisors"), dict):
-        out["hypervisors"] = {"proxmox": []}
+        out["hypervisors"] = {"proxmox": [], "vmware": []}
     elif not isinstance(out["hypervisors"].get("proxmox"), list):
         out["hypervisors"]["proxmox"] = []
+    if not isinstance(out["hypervisors"].get("vmware"), list):
+        out["hypervisors"]["vmware"] = []
     # Compatibility: migrate the temporary MalwareBazaar-only field to the shared abuse.ch key.
     legacy_mb_key = out.get("threats", {}).pop("malwarebazaar_key", "")
     if legacy_mb_key and not out.get("dns", {}).get("abuse_key"):
