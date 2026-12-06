@@ -54,6 +54,7 @@ DEFAULT_SETTINGS = {
     "unifi": {"host": "", "api_key": "", "username": "", "password": "", "site": "default",
               "group": "LanPulse Blocklist", "verify_tls": False},
     "snmp": {"enabled": False, "community": "", "hosts": []},
+    "hypervisors": {"proxmox": [], "vmware": []},
     "notify": {"repeat_minutes": 10},   # the same alert is sent at most this often
     "quiet": {"until": 0},         # quiet mode: no alert messages are sent until this time (epoch seconds)
     "layout": {},
@@ -148,6 +149,12 @@ def with_defaults(s: dict | None) -> dict:
                     out[k][k2] = v2
         else:
             out[k] = v
+    if not isinstance(out.get("hypervisors"), dict):
+        out["hypervisors"] = {"proxmox": [], "vmware": []}
+    elif not isinstance(out["hypervisors"].get("proxmox"), list):
+        out["hypervisors"]["proxmox"] = []
+    if not isinstance(out["hypervisors"].get("vmware"), list):
+        out["hypervisors"]["vmware"] = []
     # Compatibility: migrate the temporary MalwareBazaar-only field to the shared abuse.ch key.
     legacy_mb_key = out.get("threats", {}).pop("malwarebazaar_key", "")
     if legacy_mb_key and not out.get("dns", {}).get("abuse_key"):
@@ -207,6 +214,13 @@ def masked(s: dict) -> dict:
             out["unifi"][f] = MASK
     if out.get("snmp", {}).get("community"):
         out["snmp"]["community"] = MASK
+    hv = out.get("hypervisors") or {}
+    for item in (hv.get("proxmox") or []) if isinstance(hv, dict) else []:
+        if isinstance(item, dict) and item.get("token"):
+            item["token"] = MASK
+    for item in (hv.get("vmware") or []) if isinstance(hv, dict) else []:
+        if isinstance(item, dict) and item.get("password"):
+            item["password"] = MASK
     return out
 
 
@@ -370,6 +384,93 @@ def apply_update(current: dict, incoming: dict) -> dict:
             raw = sn["hosts"] if isinstance(sn["hosts"], list) else re.split(r"[\s,;]+", str(sn["hosts"]))
             from snmpdisc import valid_host
             cur["hosts"] = list(dict.fromkeys(h for h in (valid_host(x) for x in raw) if h))[:20]
+    hv = incoming.get("hypervisors")
+    if isinstance(hv, dict) and isinstance(hv.get("proxmox"), list):
+        old_items = {
+            str(item.get("id")): item for item in (new.get("hypervisors", {}).get("proxmox") or [])
+            if isinstance(item, dict) and item.get("id")
+        }
+        cleaned = []
+        seen_ids = set()
+        for item in hv["proxmox"][:10]:
+            if not isinstance(item, dict):
+                continue
+            ident = re.sub(r"[^A-Za-z0-9_-]", "", str(item.get("id") or ""))[:40]
+            host = str(item.get("host") or "").strip()
+            try:
+                if "%" in host:
+                    raise ValueError
+                address = ipaddress.ip_address(host)
+                private_networks = (
+                    ipaddress.ip_network("10.0.0.0/8"), ipaddress.ip_network("172.16.0.0/12"),
+                    ipaddress.ip_network("192.168.0.0/16"), ipaddress.ip_network("fc00::/7"),
+                )
+                valid_host = ((address.is_link_local or any(network.version == address.version and address in network for network in private_networks)) and not
+                              (address.is_loopback or address.is_multicast or address.is_unspecified or address.is_reserved))
+            except ValueError:
+                valid_host = False
+            if not ident or ident in seen_ids or not valid_host:
+                continue
+            seen_ids.add(ident)
+            previous = old_items.get(ident, {})
+            token = item.get("token")
+            if token in (None, "", MASK):
+                token = previous.get("token", "")
+            # A stored credential must never silently follow a changed API destination.
+            if previous.get("host") and previous.get("host") != str(address):
+                if item.get("token") in (None, "", MASK):
+                    token = ""
+            if token and not re.fullmatch(r"[A-Za-z0-9_.-]+@[A-Za-z0-9_.-]+![A-Za-z0-9_.-]+=[A-Fa-f0-9-]{16,}", str(token)):
+                token = ""
+            cleaned.append({
+                "id": ident, "host": str(address), "token": str(token or "")[:256],
+                "verify_tls": bool(item.get("verify_tls", True)),
+                "enabled": bool(item.get("enabled", True)),
+            })
+        new.setdefault("hypervisors", {})["proxmox"] = cleaned
+    if isinstance(hv, dict) and isinstance(hv.get("vmware"), list):
+        old_items = {
+            str(item.get("id")): item for item in (new.get("hypervisors", {}).get("vmware") or [])
+            if isinstance(item, dict) and item.get("id")
+        }
+        cleaned = []
+        seen_ids = set()
+        for item in hv["vmware"][:10]:
+            if not isinstance(item, dict):
+                continue
+            ident = re.sub(r"[^A-Za-z0-9_-]", "", str(item.get("id") or ""))[:40]
+            host = str(item.get("host") or "").strip()
+            try:
+                if "%" in host:
+                    raise ValueError
+                address = ipaddress.ip_address(host)
+                private_networks = (
+                    ipaddress.ip_network("10.0.0.0/8"), ipaddress.ip_network("172.16.0.0/12"),
+                    ipaddress.ip_network("192.168.0.0/16"), ipaddress.ip_network("fc00::/7"),
+                )
+                valid_host = ((address.is_link_local or any(network.version == address.version and address in network for network in private_networks)) and not
+                              (address.is_loopback or address.is_multicast or address.is_unspecified or address.is_reserved))
+            except ValueError:
+                valid_host = False
+            if not ident or ident in seen_ids or not valid_host:
+                continue
+            seen_ids.add(ident)
+            previous = old_items.get(ident, {})
+            username = "".join(c for c in str(item.get("username") or "") if ord(c) >= 32 and ord(c) != 127).strip()[:256]
+            password = item.get("password")
+            if password in (None, "", MASK):
+                password = previous.get("password", "")
+            # Credentials are bound to both the ESXi/vCenter address and account.
+            if previous and (previous.get("host") != str(address) or previous.get("username") != username):
+                if item.get("password") in (None, "", MASK):
+                    password = ""
+            cleaned.append({
+                "id": ident, "host": str(address), "username": username,
+                "password": str(password or "")[:512],
+                "verify_tls": bool(item.get("verify_tls", True)),
+                "enabled": bool(item.get("enabled", True)),
+            })
+        new.setdefault("hypervisors", {})["vmware"] = cleaned
     dn = incoming.get("dns")
     if isinstance(dn, dict):
         cur = new["dns"]

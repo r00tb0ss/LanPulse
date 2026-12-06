@@ -262,6 +262,21 @@ class SnmpDiscovery(unittest.TestCase):
         self.assertEqual(snmpdisc.encode_getbulk("public", 1, "1.3.6.1.2.1.1.1", 20).hex(),
                          "302502010104067075626c6963a518020101020100020114300d300b06072b0601020101010500")
 
+    def test_lldp_network_address_chassis_ids_decode_ipv4_and_ipv6(self):
+        self.assertEqual(
+            snmpdisc._lldp_chassis_ip(b"\x01\xc0\xa8\x01\x02", 5),
+            "192.168.1.2",
+        )
+        self.assertEqual(
+            snmpdisc._lldp_chassis_ip(
+                bytes([2]) + bytes.fromhex("fd" + "00" * 14 + "01"),
+                5,
+            ),
+            "fd00::1",
+        )
+        self.assertEqual(snmpdisc._lldp_chassis_ip(b"\x01\x7f", 5), "")
+        self.assertEqual(snmpdisc._lldp_chassis_ip(b"\x01\xc0\xa8\x01\x02", 4), "")
+
     def test_poll_reads_lldp_and_fdb(self):
         ch = snmpdisc.LLDP_REM_CHASSIS
         mib = {
@@ -286,12 +301,27 @@ class SnmpDiscovery(unittest.TestCase):
         self.assertEqual(r["name"], "core-sw")
         self.assertEqual(r["lldp"][0]["chassis_mac"], "aa:bb:cc:dd:ee:01")
         self.assertEqual(r["lldp"][0]["sys_name"], "edge-ap")
-        self.assertEqual(r["fdb"], [{"mac": "11:22:33:44:55:66", "port": "Gi1/0/2"}])
+        self.assertEqual(r["fdb"], [{"mac": "11:22:33:44:55:66", "port": "Gi1/0/2", "vlan": 1}])
 
     def test_only_private_hosts(self):
         self.assertEqual(snmpdisc.valid_host("192.168.1.2"), "192.168.1.2")
         for bad in ("8.8.8.8", "127.0.0.1", "224.0.0.1", "example.com", "0.0.0.0", ""):
             self.assertEqual(snmpdisc.valid_host(bad), "", bad)
+
+    def test_topology_does_not_guess_duplicate_lldp_neighbor_ip(self):
+        nodes = {
+            "gw": {"ip": "10.0.0.1", "kind": "gateway", "name": "gateway"},
+            "sw-a": {"ip": "10.0.0.2", "kind": "switch", "name": "switch-a"},
+            "sw-b": {"ip": "10.0.0.2", "kind": "switch", "name": "switch-b"},
+        }
+        t = topology.Topology.__new__(topology.Topology)
+        t.snmp = {
+            "10.0.0.1": {"lldp": [{
+                "local_port": "p1", "chassis_mac": "", "chassis_ip": "10.0.0.2",
+                "port_id": "uplink", "sys_name": "",
+            }], "fdb": []},
+        }
+        self.assertEqual(t._snmp_parents(nodes, {}, "gw"), {})
 
     def test_topology_uses_lldp_and_fdb(self):
         T = topology.Topology
@@ -306,7 +336,7 @@ class SnmpDiscovery(unittest.TestCase):
         p = t._snmp_parents(nodes, by_mac, "gw")
         self.assertEqual(p["sw"][0], "gw")
         self.assertEqual(p["ap"][0], "sw")
-        self.assertEqual(p["pc"], ("sw", {"medium": "wired", "port": "g5"}))
+        self.assertEqual(p["pc"], ("sw", {"medium": "wired", "port": "g5", "evidence": "fdb"}))
 
 
 if __name__ == "__main__":

@@ -33,6 +33,7 @@ Licensed under **GPL-2.0-or-later**. Runs on Ubuntu, Debian or a 64-bit Raspberr
 - **Watched devices**: get an alert when an important device goes offline or comes back
 - **Threats view**: live world attack map of who is hitting your public IP, which LAN device they target, and an investigation panel for each attacker (location, ISP/ASN, abuse score, Shodan data, what they tried, block rules), with on-demand AI investigation, user-approved Nmap/OpenVAS scans of affected LAN devices, and a separate authorized-public-IPv4 scan workflow (manual target entry, ownership/permission attestation, bounded Nmap or OpenVAS profile, and saved results)
 - **Four map views**, opening on **Topology** (internet, gateway, switches, access points, then the devices on each, with Wi-Fi signal, SSIDs, ports and VLAN zones; UniFi is read automatically, compatible routers and switches can provide read-only SNMP v2c / LLDP neighbour and port data, and manual connections remain available as a fallback; exports to SVG, PNG, draw.io and CSV) plus rings, tiles and a sortable table
+- **Hypervisor-aware topology**: optional read-only Proxmox VE and VMware ESXi / vCenter inventory, matching guest virtual NIC MACs to discovered devices; VM power state and guest OS are shown where VMware reports them. VMware supports standalone ESXi without requiring vCenter; its optional pyVmomi SDK is installed on Python 3.10+ and never blocks the core install. API-confirmed guest links are marked high confidence; ambiguous host mappings are left unresolved.
 - **Inside-the-LAN detection**: network sweeps (nmap/Fing), router impersonation (ARP spoofing), IP conflicts, port scans against the LanPulse server, and any LAN device touching a honeypot
 - **One-click blocking** of attackers on your UniFi gateway (UDM, UDM Pro, UCG) through an IP group
 - **Research-scanner tagging**: Shodan, Censys, Shadowserver and others are verified by forward-confirmed reverse DNS (plus GreyNoise) and shown in grey
@@ -133,6 +134,18 @@ cable.
 - **Export** to SVG, PNG (icons are left out), draw.io or CSV.
 
 ![Access point details](docs/images/topology_ap.png)
+
+### Hypervisor inventory
+
+Optional read-only inventory is configured in **Settings > UniFi**:
+
+- **Proxmox VE:** add the private API address and a dedicated API token. The built-in `PVEAuditor` role is sufficient for inventory. LanPulse reads the cluster node list, guest inventory and each QEMU/LXC configuration; it does not start, stop, clone or reconfigure guests.
+- **VMware ESXi / vCenter:** add the private API address and a dedicated read-only account. Standalone ESXi is supported without vCenter. The optional `pyvmomi` SDK is installed in LanPulse's virtual environment on Python 3.10+; it is not required for the rest of LanPulse.
+- **TLS:** certificate verification is enabled by default. Disable it only for a trusted endpoint with a self-signed certificate.
+- **Matching:** a guest is placed under a physical host only when its API-reported virtual NIC MAC matches a discovered LAN device and the host relationship is unambiguous. Proxmox cluster size is read from the cluster node list; a guest inventory containing VMs from only one node is not treated as proof of a single-node cluster. VMware vCenter guests are matched to their reported ESXi host name; standalone ESXi can use its own API endpoint.
+- **Validation:** use each connection's **Save & test** action to check read permissions and inventory access. A successful mocked CI test is not a substitute for testing against your hypervisor. In particular, live compatibility with older ESXi releases such as 6.5 U3 still needs validation against the actual environment.
+
+The integration is inventory-only. It does not scan guest IPs or perform actions inside VMs.
 
 ## Device traffic layer
 

@@ -6,6 +6,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from topology import Topology, vm_platform, host_platforms
+from snmpdisc import _lldp_chassis_ip
 
 SW, GW = "24:5A:4C:00:00:01", "24:5A:4C:00:00:FF"
 
@@ -142,5 +143,390 @@ class VmTopology(unittest.TestCase):
         self.assertEqual(n["x"]["parent"], "gw")
 
 
+
+
+class SnmpTopologyResolution(unittest.TestCase):
+    def _topology(self, devices, snmp):
+        nm = SimpleNamespace(devices={d["id"]: d for d in devices},
+                             label=lambda d: d.get("name") or d["ip"], net={})
+        t = Topology(nm, Path(tempfile.mkdtemp()) / "snmp-topology.json")
+        infra = [{"mac": GW, "type": "udm", "name": "Gateway"}]
+        infra.extend({"mac": d["mac"], "type": "usw", "name": d["name"]}
+                     for d in devices if d.get("is_switch"))
+        t.set_unifi({"devices": infra, "clients": [], "networks": []})
+        t.set_snmp(snmp, {"configured": True, "ok": True})
+        return {n["id"]: n for n in t.build()["nodes"]}
+
+    def test_deepest_switch_fdb_observation_wins(self):
+        a_mac, b_mac, host_mac = "24:5A:4C:00:00:11", "24:5A:4C:00:00:22", "10:20:30:00:00:10"
+        devices = [
+            dev("gw", GW, "Gateway", is_gateway=True, ip="192.168.0.1"),
+            dev("a", a_mac, "Core switch", is_switch=True, ip="192.168.0.2"),
+            dev("b", b_mac, "Access switch", is_switch=True, ip="192.168.0.3"),
+            dev("host", host_mac, "Workstation", ip="192.168.0.40"),
+        ]
+        snmp = {
+            "192.168.0.2": {"lldp": [{"local_port": "uplink", "chassis_mac": GW}],
+                            "fdb": [{"mac": host_mac, "port": "port 8", "vlan": 20}]},
+            "192.168.0.3": {"lldp": [{"local_port": "uplink", "chassis_mac": a_mac}],
+                            "fdb": [{"mac": host_mac, "port": "port 4", "vlan": 20}]},
+        }
+        nodes = self._topology(devices, snmp)
+        self.assertEqual(nodes["host"]["parent"], "b")
+        self.assertEqual(nodes["host"]["link"]["port"], "port 4")
+        self.assertEqual(nodes["host"]["link"]["vlan"], 20)
+
+    def test_equal_depth_conflicting_fdb_observations_are_not_guessed(self):
+        a_mac, b_mac, host_mac = "24:5A:4C:00:00:11", "24:5A:4C:00:00:22", "10:20:30:00:00:10"
+        devices = [
+            dev("gw", GW, "Gateway", is_gateway=True, ip="192.168.0.1"),
+            dev("a", a_mac, "Switch A", is_switch=True, ip="192.168.0.2"),
+            dev("b", b_mac, "Switch B", is_switch=True, ip="192.168.0.3"),
+            dev("host", host_mac, "Workstation", ip="192.168.0.40"),
+        ]
+        snmp = {
+            "192.168.0.2": {"lldp": [], "fdb": [{"mac": host_mac, "port": "port 8"}]},
+            "192.168.0.3": {"lldp": [], "fdb": [{"mac": host_mac, "port": "port 4"}]},
+        }
+        nodes = self._topology(devices, snmp)
+        self.assertEqual(nodes["host"]["parent"], "gw")
+        self.assertEqual(nodes["host"]["source"], "inferred")
+
+
+
+
+    def test_lldp_neighbor_can_match_by_unique_system_name(self):
+        switch_mac = "24:5A:4C:00:00:11"
+        devices = [
+            dev("gw", GW, "Gateway", is_gateway=True, ip="192.168.0.1"),
+            dev("sw", switch_mac, "access-switch", is_switch=True, ip="192.168.0.2"),
+        ]
+        nodes = self._topology(devices, {
+            "192.168.0.1": {"lldp": [{"local_port": "port 24", "chassis_mac": "",
+                                       "chassis_ip": "", "sys_name": "ACCESS-SWITCH"}], "fdb": []},
+            "192.168.0.2": {"lldp": [], "fdb": []},
+        })
+        self.assertEqual(nodes["sw"]["parent"], "gw")
+        self.assertEqual(nodes["sw"]["source"], "snmp")
+
+    def test_lldp_neighbor_can_match_by_chassis_ip(self):
+        switch_mac = "24:5A:4C:00:00:11"
+        devices = [
+            dev("gw", GW, "Gateway", is_gateway=True, ip="192.168.0.1"),
+            dev("sw", switch_mac, "access-switch", is_switch=True, ip="192.168.0.2"),
+        ]
+        nodes = self._topology(devices, {
+            "192.168.0.1": {"lldp": [{"local_port": "port 24", "chassis_mac": "",
+                                       "chassis_ip": "192.168.0.2", "sys_name": ""}], "fdb": []},
+            "192.168.0.2": {"lldp": [], "fdb": []},
+        })
+        self.assertEqual(nodes["sw"]["parent"], "gw")
+        self.assertEqual(nodes["sw"]["link"]["port"], "port 24")
+
+    def test_lldp_network_address_chassis_id_decoding(self):
+        self.assertEqual(_lldp_chassis_ip(bytes([1, 192, 168, 0, 2]), 5), "192.168.0.2")
+        self.assertEqual(_lldp_chassis_ip(bytes([2]) + bytes.fromhex("20010db8000000000000000000000001"), 5),
+                         "2001:db8::1")
+        self.assertEqual(_lldp_chassis_ip(bytes([1, 192, 168, 0, 2]), 4), "")
+
+
+
+class VMwareTopologyEvidence(unittest.TestCase):
+    def test_standalone_esxi_api_maps_guest_to_host_by_ip(self):
+        devices = [
+            dev("gw", GW, "Gateway", is_gateway=True, ip="192.168.0.1"),
+            dev("esxi", "00:50:56:aa:bb:cc", "VMware", hostname="esxi", ip="192.168.0.119"),
+            dev("guest", "00:0c:29:11:22:33", "guest", ip="192.168.0.22"),
+        ]
+        nm = SimpleNamespace(devices={d["id"]: d for d in devices},
+                             label=lambda d: d.get("name") or d["ip"], net={})
+        t = Topology(nm, Path(tempfile.mkdtemp()) / "vmware-topology.json")
+        t.set_hypervisors([{
+            "provider": "vmware", "host": "192.168.0.119", "api_type": "HostAgent",
+            "hypervisor_name": "esxi", "uuid": "vm-uuid-1", "name": "Ubuntu guest",
+            "status": "poweredOn", "guest_os": "Ubuntu Linux",
+            "macs": [{"mac": "00:0c:29:11:22:33", "interface": "Network adapter 1"}],
+        }], {"configured": True, "ok": True, "guests": 1})
+        nodes = {n["id"]: n for n in t.build()["nodes"]}
+        self.assertEqual(nodes["guest"]["parent"], "esxi")
+        self.assertEqual(nodes["guest"]["source"], "vmware")
+        self.assertEqual(nodes["guest"]["link"]["power_state"], "poweredOn")
+        self.assertEqual(nodes["guest"]["relationship_confidence"], "high")
+        self.assertIn("VMware vSphere API", nodes["guest"]["relationship_evidence"])
+        self.assertEqual(nodes["esxi"]["kind"], "host")
+
+    def test_vcenter_maps_guest_to_matching_esxi_host_name(self):
+        devices = [
+            dev("gw", GW, "Gateway", is_gateway=True, ip="192.168.0.1"),
+            dev("vcenter", "00:50:56:aa:bb:cc", "vcenter", ip="192.168.0.10"),
+            dev("esxi-a", "00:50:56:aa:bb:01", "esxi-a", hostname="esxi-a"),
+            dev("esxi-b", "00:50:56:aa:bb:02", "server-b", hostname="server-b"),
+            dev("guest", "00:0c:29:11:22:33", "guest"),
+        ]
+        nm = SimpleNamespace(devices={d["id"]: d for d in devices},
+                             label=lambda d: d.get("name") or d["ip"], net={})
+        t = Topology(nm, Path(tempfile.mkdtemp()) / "vmware-vcenter-match.json")
+        t.set_hypervisors([{
+            "provider": "vmware", "host": "192.168.0.10", "api_type": "VirtualCenter",
+            "hypervisor_name": "server-b", "name": "Ubuntu guest", "guest_ip": "192.168.0.44",
+            "macs": [{"mac": "00:0c:29:11:22:33", "network": "VM Network"}],
+            "datastores": ["datastore1"],
+        }], {"configured": True, "ok": True, "guests": 1})
+        nodes = {n["id"]: n for n in t.build()["nodes"]}
+        self.assertEqual(nodes["guest"]["parent"], "esxi-b")
+        self.assertEqual(nodes["guest"]["source"], "vmware")
+        self.assertEqual(nodes["guest"]["relationship_confidence"], "high")
+        self.assertEqual(nodes["guest"]["link"]["networks"], ["VM Network"])
+        self.assertEqual(nodes["guest"]["link"]["datastores"], ["datastore1"])
+        self.assertEqual(nodes["guest"]["link"]["reported_ip"], "192.168.0.44")
+
+    def test_vcenter_maps_multiple_guests_to_their_distinct_esxi_hosts(self):
+        devices = [
+            dev("gw", GW, "Gateway", is_gateway=True, ip="192.168.0.1"),
+            dev("vcenter", "00:50:56:aa:bb:cc", "vcenter", ip="192.168.0.10"),
+            dev("esxi-a", "00:50:56:aa:bb:01", "esxi-a", hostname="esxi-a"),
+            dev("esxi-b", "00:50:56:aa:bb:02", "esxi-b", hostname="esxi-b"),
+            dev("guest-a", "00:0c:29:11:22:31", "guest-a"),
+            dev("guest-b", "00:0c:29:11:22:32", "guest-b"),
+        ]
+        nm = SimpleNamespace(devices={d["id"]: d for d in devices},
+                             label=lambda d: d.get("name") or d["ip"], net={})
+        t = Topology(nm, Path(tempfile.mkdtemp()) / "vmware-multi-host.json")
+        t.set_hypervisors([
+            {"provider": "vmware", "host": "192.168.0.10", "api_type": "VirtualCenter",
+             "hypervisor_name": "esxi-a", "name": "Ubuntu", "macs": [{"mac": "00:0c:29:11:22:31"}]},
+            {"provider": "vmware", "host": "192.168.0.10", "api_type": "VirtualCenter",
+             "hypervisor_name": "esxi-b", "name": "Debian", "macs": [{"mac": "00:0c:29:11:22:32"}]},
+        ], {"configured": True, "ok": True, "guests": 2})
+        nodes = {n["id"]: n for n in t.build()["nodes"]}
+        self.assertEqual(nodes["guest-a"]["parent"], "esxi-a")
+        self.assertEqual(nodes["guest-b"]["parent"], "esxi-b")
+        self.assertEqual(nodes["guest-a"]["source"], "vmware")
+        self.assertEqual(nodes["guest-b"]["source"], "vmware")
+
+    def test_duplicate_lan_guest_macs_are_not_assigned_by_api(self):
+        shared_mac = "00:0c:29:11:22:33"
+        devices = [
+            dev("gw", GW, "Gateway", is_gateway=True, ip="192.168.0.1"),
+            dev("esxi-a", "00:50:56:aa:bb:01", "esxi-a", hostname="esxi-a"),
+            dev("guest-a", shared_mac, "guest-a"),
+            dev("guest-b", shared_mac, "guest-b"),
+        ]
+        nm = SimpleNamespace(devices={d["id"]: d for d in devices},
+                             label=lambda d: d.get("name") or d["ip"], net={})
+        t = Topology(nm, Path(tempfile.mkdtemp()) / "duplicate-guest-mac.json")
+        t.set_hypervisors([{
+            "provider": "vmware", "host": "192.168.0.10", "api_type": "HostAgent",
+            "hypervisor_name": "esxi-a", "name": "Ubuntu",
+            "macs": [{"mac": shared_mac}],
+        }], {"configured": True, "ok": True, "guests": 1})
+        nodes = {n["id"]: n for n in t.build()["nodes"]}
+        for guest_id in ("guest-a", "guest-b"):
+            self.assertNotEqual(nodes[guest_id]["source"], "vmware")
+            self.assertNotEqual(nodes[guest_id]["parent"], "esxi-a")
+
+    def test_conflicting_api_host_claims_leave_guest_unplaced(self):
+        devices = [
+            dev("gw", GW, "Gateway", is_gateway=True, ip="192.168.0.1"),
+            dev("vcenter", "00:50:56:aa:bb:cc", "vcenter", ip="192.168.0.10"),
+            dev("esxi-a", "00:50:56:aa:bb:01", "esxi-a", hostname="esxi-a"),
+            dev("esxi-b", "00:50:56:aa:bb:02", "esxi-b", hostname="esxi-b"),
+            dev("guest", "00:0c:29:11:22:33", "guest"),
+        ]
+        nm = SimpleNamespace(devices={d["id"]: d for d in devices},
+                             label=lambda d: d.get("name") or d["ip"], net={})
+        t = Topology(nm, Path(tempfile.mkdtemp()) / "vmware-conflicting-hosts.json")
+        t.set_hypervisors([
+            {"provider": "vmware", "host": "192.168.0.10", "api_type": "VirtualCenter",
+             "hypervisor_name": "esxi-a", "name": "Ubuntu",
+             "macs": [{"mac": "00:0c:29:11:22:33"}]},
+            {"provider": "vmware", "host": "192.168.0.10", "api_type": "VirtualCenter",
+             "hypervisor_name": "esxi-b", "name": "Ubuntu",
+             "macs": [{"mac": "00:0c:29:11:22:33"}]},
+        ])
+        nodes = {n["id"]: n for n in t.build()["nodes"]}
+        self.assertNotEqual(nodes["guest"]["source"], "vmware")
+        self.assertNotIn(nodes["guest"]["parent"], ("esxi-a", "esxi-b"))
+        self.assertEqual(nodes["guest"]["relationship_confidence"], "low")
+
+    def test_vcenter_does_not_guess_vm_host_from_vcenter_endpoint(self):
+        devices = [
+            dev("gw", GW, "Gateway", is_gateway=True, ip="192.168.0.1"),
+            dev("vcenter", "00:50:56:aa:bb:cc", "vcenter", ip="192.168.0.10"),
+            dev("esxi-a", "00:50:56:aa:bb:01", "esxi-a", hostname="esxi-a"),
+            dev("guest", "00:0c:29:11:22:33", "guest"),
+        ]
+        nm = SimpleNamespace(devices={d["id"]: d for d in devices},
+                             label=lambda d: d.get("name") or d["ip"], net={})
+        t = Topology(nm, Path(tempfile.mkdtemp()) / "vmware-vcenter.json")
+        t.set_hypervisors([{
+            "provider": "vmware", "host": "192.168.0.10", "api_type": "VirtualCenter",
+            "hypervisor_name": "unseen-esxi", "name": "Ubuntu guest",
+            "macs": [{"mac": "00:0c:29:11:22:33"}],
+        }], {"configured": True, "ok": True, "guests": 1})
+        nodes = {n["id"]: n for n in t.build()["nodes"]}
+        self.assertNotEqual(nodes["guest"]["parent"], "vcenter")
+        self.assertNotEqual(nodes["guest"]["source"], "vmware")
+
+
+class ProxmoxTopologyEvidence(unittest.TestCase):
+    def test_api_reported_guest_nic_maps_to_unique_node_host_with_high_confidence(self):
+        devices = [
+            dev("gw", GW, "Gateway", is_gateway=True, ip="192.168.0.1"),
+            dev("pve", "AC:1F:6B:00:00:01", "pve", hostname="pve", ip="192.168.0.115"),
+            dev("vm1", "BC:24:11:00:00:01", "guest", ip="192.168.0.44"),
+        ]
+        nm = SimpleNamespace(devices={d["id"]: d for d in devices},
+                             label=lambda d: d.get("name") or d["ip"], net={})
+        t = Topology(nm, Path(tempfile.mkdtemp()) / "pve-topology.json")
+        t.set_hypervisors([{
+            "provider": "proxmox", "host": "192.168.0.115", "node": "pve",
+            "vmid": 101, "name": "guest-101", "kind": "vm", "status": "running",
+            "macs": [{"mac": "bc:24:11:00:00:01", "interface": "net0", "bridge": "vmbr0"}],
+        }], {"configured": True, "ok": True, "guests": 1})
+        nodes = {n["id"]: n for n in t.build()["nodes"]}
+        self.assertEqual(nodes["vm1"]["parent"], "pve")
+        self.assertEqual(nodes["vm1"]["source"], "proxmox")
+        self.assertEqual(nodes["vm1"]["link"]["how"], "api")
+        self.assertEqual(nodes["vm1"]["relationship_confidence"], "high")
+        self.assertIn("Proxmox API", nodes["vm1"]["relationship_evidence"])
+        self.assertEqual(nodes["pve"]["kind"], "host")
+        self.assertEqual(t.build()["sources"]["hypervisors"]["guests"], 1)
+
+    def test_multi_node_cluster_does_not_guess_host_from_shared_endpoint(self):
+        devices = [
+            dev("gw", GW, "Gateway", is_gateway=True, ip="192.168.0.1"),
+            dev("pve-a", "AC:1F:6B:00:00:01", "node-a", ip="192.168.0.115"),
+            dev("pve-b", "AC:1F:6B:00:00:02", "node-b", ip="192.168.0.116"),
+            dev("vm1", "BC:24:11:00:00:01", "guest"),
+        ]
+        nm = SimpleNamespace(devices={d["id"]: d for d in devices},
+                             label=lambda d: d.get("name") or d["ip"], net={})
+        t = Topology(nm, Path(tempfile.mkdtemp()) / "pve-cluster.json")
+        t.set_hypervisors([
+            {"provider": "proxmox", "host": "192.168.0.115", "node": "unknown-node",
+             "vmid": 101, "macs": [{"mac": "bc:24:11:00:00:01"}]},
+            {"provider": "proxmox", "host": "192.168.0.115", "node": "another-node",
+             "vmid": 102, "macs": [{"mac": "bc:24:11:00:00:01"}]},
+        ])
+        nodes = {n["id"]: n for n in t.build()["nodes"]}
+        self.assertNotIn(nodes["vm1"]["source"], ("proxmox",))
+        self.assertEqual(nodes["vm1"]["relationship_confidence"], "low")
+
+    def test_invalid_cluster_node_count_does_not_assume_single_node(self):
+        devices = [
+            dev("gw", GW, "Gateway", is_gateway=True, ip="192.168.0.1"),
+            dev("pve-a", "AC:1F:6B:00:00:01", "node-a", ip="192.168.0.115"),
+            dev("vm1", "BC:24:11:00:00:01", "guest"),
+        ]
+        nm = SimpleNamespace(devices={d["id"]: d for d in devices},
+                             label=lambda d: d.get("name") or d["ip"], net={})
+        t = Topology(nm, Path(tempfile.mkdtemp()) / "pve-invalid-cluster-count.json")
+        t.set_hypervisors([{
+            "provider": "proxmox", "host": "192.168.0.115", "node": "unseen-node",
+            "cluster_node_count": "not-a-number", "vmid": 101,
+            "macs": [{"mac": "bc:24:11:00:00:01"}],
+        }])
+        nodes = {n["id"]: n for n in t.build()["nodes"]}
+        self.assertNotEqual(nodes["vm1"]["source"], "proxmox")
+        self.assertEqual(nodes["vm1"]["relationship_confidence"], "low")
+
+    def test_partial_guest_inventory_does_not_mislabel_multinode_cluster_as_single_node(self):
+        devices = [
+            dev("gw", GW, "Gateway", is_gateway=True, ip="192.168.0.1"),
+            dev("pve-a", "AC:1F:6B:00:00:01", "node-a", ip="192.168.0.115"),
+            dev("pve-b", "AC:1F:6B:00:00:02", "node-b", ip="192.168.0.116"),
+            dev("vm1", "BC:24:11:00:00:01", "guest"),
+        ]
+        nm = SimpleNamespace(devices={d["id"]: d for d in devices},
+                             label=lambda d: d.get("name") or d["ip"], net={})
+        t = Topology(nm, Path(tempfile.mkdtemp()) / "pve-partial-cluster.json")
+        # Only one node currently has guests, but the provider has confirmed
+        # that the cluster itself contains two nodes.
+        t.set_hypervisors([{
+            "provider": "proxmox", "host": "192.168.0.115", "node": "unseen-node",
+            "cluster_node_count": 2, "vmid": 101,
+            "macs": [{"mac": "bc:24:11:00:00:01"}],
+        }])
+        nodes = {n["id"]: n for n in t.build()["nodes"]}
+        self.assertNotEqual(nodes["vm1"]["source"], "proxmox")
+        self.assertEqual(nodes["vm1"]["relationship_confidence"], "low")
+
+    def test_manual_guest_parent_is_never_overridden_by_api(self):
+        devices = [
+            dev("gw", GW, "Gateway", is_gateway=True),
+            dev("pve", "AC:1F:6B:00:00:01", "pve", hostname="pve", ip="192.168.0.115"),
+            dev("vm1", "BC:24:11:00:00:01", "guest"),
+            dev("sw", SW, "switch"),
+        ]
+        nm = SimpleNamespace(devices={d["id"]: d for d in devices},
+                             label=lambda d: d.get("name") or d["ip"], net={})
+        t = Topology(nm, Path(tempfile.mkdtemp()) / "pve-manual.json")
+        t.set_manual("vm1", "sw")
+        t.set_hypervisors([{
+            "provider": "proxmox", "host": "192.168.0.115", "node": "pve",
+            "vmid": 101, "macs": [{"mac": "bc:24:11:00:00:01"}],
+        }])
+        nodes = {n["id"]: n for n in t.build()["nodes"]}
+        self.assertEqual(nodes["vm1"]["parent"], "sw")
+        self.assertEqual(nodes["vm1"]["source"], "manual")
+
+
 if __name__ == "__main__":
     unittest.main()
+
+
+class RelationshipEvidence(unittest.TestCase):
+    def test_direct_controller_evidence_is_high_confidence(self):
+        devices = [dev("gw", GW, "UDM", is_gateway=True), dev("sw", SW, "Agg"),
+                   dev("pc", "10:20:30:00:00:10", "workstation")]
+        _, nodes = build(devices, [wired("10:20:30:00:00:10", 8)], tmp=tempfile.mkdtemp())
+        self.assertEqual(nodes["pc"]["relationship_confidence"], "high")
+        self.assertIn("UniFi controller", nodes["pc"]["relationship_evidence"])
+
+    def test_gateway_fallback_is_explicitly_low_confidence(self):
+        devices = [dev("gw", GW, "UDM", is_gateway=True), dev("pc", "10:20:30:00:00:10", "workstation")]
+        _, nodes = build(devices, [], tmp=tempfile.mkdtemp())
+        self.assertEqual(nodes["pc"]["parent"], "gw")
+        self.assertEqual(nodes["pc"]["relationship_confidence"], "low")
+        self.assertIn("fallback", nodes["pc"]["relationship_evidence"])
+
+    def test_manual_parent_is_high_confidence(self):
+        devices = [dev("gw", GW, "UDM", is_gateway=True), dev("sw", SW, "Agg"),
+                   dev("pc", "10:20:30:00:00:10", "workstation")]
+        state = {"manual": {"pc": {"parent": "sw", "role": "auto", "medium": "auto", "zone": ""}}}
+        _, nodes = build(devices, [], state=state, tmp=tempfile.mkdtemp())
+        self.assertEqual(nodes["pc"]["relationship_confidence"], "high")
+        self.assertEqual(nodes["pc"]["relationship_evidence"], "Parent selected manually")
+
+    def test_vm_heuristic_is_medium_confidence(self):
+        devices = [dev("gw", GW, "UDM", is_gateway=True), dev("sw", SW, "Agg"),
+                   dev("pve", "AC:1F:6B:00:00:01", "DL360G7Proxmox"),
+                   dev("vm", "BC:24:11:00:00:01", "guest")]
+        clients = [wired("AC:1F:6B:00:00:01", 3), wired("BC:24:11:00:00:01", 3)]
+        _, nodes = build(devices, clients, tmp=tempfile.mkdtemp())
+        self.assertEqual(nodes["vm"]["source"], "vm")
+        self.assertEqual(nodes["vm"]["relationship_confidence"], "medium")
+
+
+class HypervisorAmbiguousEndpointTests(unittest.TestCase):
+    def test_standalone_esxi_endpoint_ip_must_identify_one_device(self):
+        devices = [
+            dev("gw", GW, "Gateway", is_gateway=True, ip="192.168.0.1"),
+            dev("esxi", "00:50:56:aa:bb:01", "ESXi host", ip="192.168.0.10"),
+            dev("duplicate", "10:20:30:aa:bb:cc", "Duplicate address", ip="192.168.0.10"),
+            dev("guest", "00:0c:29:11:22:33", "guest"),
+        ]
+        nm = SimpleNamespace(devices={d["id"]: d for d in devices},
+                             label=lambda d: d.get("name") or d["ip"], net={})
+        t = Topology(nm, Path(tempfile.mkdtemp()) / "ambiguous-esxi-ip.json")
+        t.set_hypervisors([{
+            "provider": "vmware", "host": "192.168.0.10", "api_type": "HostAgent",
+            "hypervisor_name": "not-discovered", "name": "Ubuntu guest",
+            "macs": [{"mac": "00:0c:29:11:22:33"}],
+        }], {"configured": True, "ok": True, "guests": 1})
+        nodes = {n["id"]: n for n in t.build()["nodes"]}
+        self.assertNotEqual(nodes["guest"]["parent"], "esxi")
+        self.assertNotEqual(nodes["guest"]["parent"], "duplicate")
+        self.assertNotEqual(nodes["guest"]["source"], "vmware")
+

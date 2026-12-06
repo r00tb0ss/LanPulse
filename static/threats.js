@@ -1128,6 +1128,7 @@ function renderThreatSettings(body) {
        "detail":"login root/admin","sensor":"esp32-honeypot",
        "lan_ip":"192.168.1.50"}'</pre>
       </div></div>
+
     <div class="modal-foot"><button class="btn primary" id="bSaveSet"><i class="fa-solid fa-floppy-disk"></i>Save</button></div>`;
   const rebind = () => body.querySelectorAll("[data-delfw]").forEach((b) => b.onclick = () => { collectThreatSettings(); settings.threats.forwards.splice(+b.dataset.delfw, 1); renderSettings(); });
   rebind();
@@ -1166,7 +1167,9 @@ function collectThreatSettings() {
 }
 
 function renderUnifiSettings(body) {
-  const u = settings.unifi, sn = settings.snmp || {};
+  const u = settings.unifi, sn = settings.snmp || {}, pve = (settings.hypervisors || {}).proxmox || [], vmware = (settings.hypervisors || {}).vmware || [];
+  pveSettingsRows = pve;
+  vmwareSettingsRows = vmware;
   body.innerHTML = `<p class="hint">Connect your UniFi gateway so you can block an attacker with one tap. LanPulse keeps an IP group
       called <b>${esc(u.group || "LanPulse Blocklist")}</b> up to date.</p>
     <div class="chan"><div class="chan-fields" style="padding:12px">
@@ -1195,7 +1198,76 @@ function renderUnifiSettings(body) {
         <div class="full btns"><button class="btn" id="bSnTest"><i class="fa-solid fa-plug"></i>Save &amp; test</button><span class="test-res" id="snRes"></span></div>
         <div class="full muted" style="font-size:12px">Turn on SNMP (v2c, read-only) and LLDP on the device first. SNMP v2c sends the community string in clear text, so use a read-only community and keep it on your LAN. Untested against real devices so far: please report what works.</div>
       </div></div>
+    <div class="chan" style="margin-top:12px">
+      <div class="chan-head"><i class="fa-solid fa-server ci"></i><div class="txt"><b>Proxmox VE inventory</b>
+        <small>Read-only API inventory of QEMU VMs and LXC containers. Guest NIC MACs are matched to discovered devices to build confirmed host relationships.</small></div>
+        <button class="btn sm" id="pveAdd"><i class="fa-solid fa-plus"></i>Add host</button></div>
+      <div id="pveRows"></div>
+      <div class="muted" style="font-size:12px;padding:0 12px 12px">Create a dedicated Proxmox API token with read-only permissions (PVEAuditor is sufficient). HTTPS certificate verification is enabled by default. Use a private IP address reachable from LanPulse. API tokens are never shown after saving.</div>
+    </div>
+    <div class="chan" style="margin-top:12px">
+      <div class="chan-head"><i class="fa-solid fa-server ci"></i><div class="txt"><b>VMware ESXi / vCenter inventory</b>
+        <small>Read-only VM inventory for standalone ESXi hosts and vCenter. Virtual NIC MACs are used to verify guest-to-host topology links.</small></div>
+        <button class="btn sm" id="vmwAdd"><i class="fa-solid fa-plus"></i>Add VMware host</button></div>
+      <div id="vmwRows"></div>
+      <div class="muted" style="font-size:12px;padding:0 12px 12px">Use a dedicated read-only account (for example, a custom role with read access to VM inventory, configuration and network details). HTTPS certificate verification is enabled by default. Use a private IP address reachable from LanPulse. Passwords are never shown after saving.</div>
+    </div>
     <div class="modal-foot"><button class="btn primary" id="bSaveSet"><i class="fa-solid fa-floppy-disk"></i>Save</button></div>`;
+  const drawPveRows = () => {
+    $("pveRows").innerHTML = pve.map((item, i) => {
+      const saved = item.token ? "Saved — leave blank to keep" : "user@realm!tokenid=secret";
+      return '<div class="chan-fields" style="padding:12px;border-top:1px solid var(--line)">' +
+        '<div class="full" style="display:flex;align-items:center;justify-content:space-between;gap:8px"><b>Proxmox host ' + (i + 1) + '</b><button class="btn sm danger" type="button" data-pve-remove="' + i + '"><i class="fa-solid fa-trash"></i>Remove</button></div>' +
+        '<label>API host (private IP)<input data-pve-host="' + i + '" value="' + esc(item.host || "") + '" placeholder="192.168.0.115"></label>' +
+        '<label>API token ID + secret<input data-pve-token="' + i + '" type="password" autocomplete="new-password" placeholder="' + saved + '"></label>' +
+        '<label class="chk"><input data-pve-tls="' + i + '" type="checkbox" ' + (item.verify_tls !== false ? "checked" : "") + '>Verify HTTPS certificate</label>' +
+        '<label class="chk"><input data-pve-enabled="' + i + '" type="checkbox" ' + (item.enabled !== false ? "checked" : "") + '>Enable inventory</label>' +
+        '<div class="full btns"><button class="btn sm" data-pve-test="' + i + '" type="button"><i class="fa-solid fa-plug"></i>Save &amp; test</button><span class="test-res" id="pveRes_' + i + '"></span></div></div>';
+    }).join("") || '<p class="hint" style="padding:12px">No hypervisors configured. Add a Proxmox VE host to discover its guests.</p>';
+    $("pveRows").querySelectorAll("[data-pve-remove]").forEach((b) => b.onclick = () => { pve.splice(Number(b.dataset.pveRemove), 1); drawPveRows(); });
+    $("pveRows").querySelectorAll("[data-pve-test]").forEach((b) => b.onclick = async () => {
+      if (!(await saveSettings(true))) return;
+      const res = $("pveRes_" + b.dataset.pveTest); res.className = "test-res"; res.textContent = "Connecting…";
+      const item = pve[Number(b.dataset.pveTest)];
+      const r = await api("/api/proxmox/test", "POST", {id: item && item.id}, true);
+      res.className = "test-res " + (r && r.ok ? "ok" : "bad");
+      res.textContent = r && r.ok ? "Connected. " + r.nodes + " cluster node(s), " + r.guests + " guest(s) inventoried." : (r && r.error || "Connection failed.");
+    });
+  };
+  const drawVmwareRows = () => {
+    $("vmwRows").innerHTML = vmware.map((item, i) => {
+      const saved = item.password ? "Saved — leave blank to keep" : "VMware read-only account password";
+      return '<div class="chan-fields" style="padding:12px;border-top:1px solid var(--line)">' +
+        '<div class="full" style="display:flex;align-items:center;justify-content:space-between;gap:8px"><b>VMware connection ' + (i + 1) + '</b><button class="btn sm danger" type="button" data-vmw-remove="' + i + '"><i class="fa-solid fa-trash"></i>Remove</button></div>' +
+        '<label>ESXi / vCenter API host (private IP)<input data-vmw-host="' + i + '" value="' + esc(item.host || "") + '" placeholder="192.168.0.119"></label>' +
+        '<label>Read-only username<input data-vmw-user="' + i + '" value="' + esc(item.username || "") + '" placeholder="lanpulse-ro"></label>' +
+        '<label>Password<input data-vmw-password="' + i + '" type="password" autocomplete="new-password" placeholder="' + saved + '"></label>' +
+        '<label class="chk"><input data-vmw-tls="' + i + '" type="checkbox" ' + (item.verify_tls !== false ? "checked" : "") + '>Verify HTTPS certificate</label>' +
+        '<label class="chk"><input data-vmw-enabled="' + i + '" type="checkbox" ' + (item.enabled !== false ? "checked" : "") + '>Enable inventory</label>' +
+        '<div class="full btns"><button class="btn sm" data-vmw-test="' + i + '" type="button"><i class="fa-solid fa-plug"></i>Save &amp; test</button><span class="test-res" id="vmwRes_' + i + '"></span></div></div>';
+    }).join("") || '<p class="hint" style="padding:12px">No VMware connections configured. Add a standalone ESXi host or vCenter endpoint.</p>';
+    $("vmwRows").querySelectorAll("[data-vmw-remove]").forEach((b) => b.onclick = () => { vmware.splice(Number(b.dataset.vmwRemove), 1); drawVmwareRows(); });
+    $("vmwRows").querySelectorAll("[data-vmw-test]").forEach((b) => b.onclick = async () => {
+      if (!(await saveSettings(true))) return;
+      const res = $("vmwRes_" + b.dataset.vmwTest); res.className = "test-res"; res.textContent = "Connecting…";
+      const item = vmware[Number(b.dataset.vmwTest)];
+      const r = await api("/api/vmware/test", "POST", {id: item && item.id}, true);
+      res.className = "test-res " + (r && r.ok ? "ok" : "bad");
+      res.textContent = r && r.ok ? "Connected. " + r.guests + " VM(s), " + r.powered_on + " powered on." : (r && r.error || "Connection failed.");
+    });
+  };
+  drawVmwareRows();
+  $("vmwAdd").onclick = () => {
+    if (vmware.length >= 10) { toast("Up to 10 VMware connections are supported."); return; }
+    vmware.push({id: "vmw-" + Math.random().toString(36).slice(2, 10), host: "", username: "", password: "", verify_tls: true, enabled: true});
+    drawVmwareRows();
+  };
+  drawPveRows();
+  $("pveAdd").onclick = () => {
+    if (pve.length >= 10) { toast("Up to 10 Proxmox API connections are supported."); return; }
+    pve.push({id: "pve-" + Math.random().toString(36).slice(2, 10), host: "", token: "", verify_tls: true, enabled: true});
+    drawPveRows();
+  };
   $("bSnTest").onclick = async () => {
     if (!(await saveSettings(true))) return;
     const res = $("snRes");
@@ -1216,12 +1288,34 @@ function renderUnifiSettings(body) {
     loadBlocked();
   };
 }
+let pveSettingsRows = [];
+let vmwareSettingsRows = [];
 function collectUnifiSettings() {
   if (!$("u_host")) return;
   settings.snmp = Object.assign(settings.snmp || {}, {enabled: $("sn_on").checked, community: $("sn_comm").value,
     hosts: $("sn_hosts").value.split(/[\s,;]+/).filter(Boolean)});
   Object.assign(settings.unifi, {host: $("u_host").value, site: $("u_site").value,
     username: $("u_user").value, password: $("u_pass").value, group: $("u_group").value, verify_tls: $("u_verify").checked});
+  settings.hypervisors = settings.hypervisors || {};
+  settings.hypervisors.proxmox = pveRowsCollect();
+  settings.hypervisors.vmware = vmwareRowsCollect();
+}
+function vmwareRowsCollect() {
+  return (vmwareSettingsRows || []).map((item, i) => ({
+    ...item, host: document.querySelector('[data-vmw-host="' + i + '"]')?.value.trim() || "",
+    username: document.querySelector('[data-vmw-user="' + i + '"]')?.value.trim() || "",
+    password: document.querySelector('[data-vmw-password="' + i + '"]')?.value || item.password || "",
+    verify_tls: !!document.querySelector('[data-vmw-tls="' + i + '"]')?.checked,
+    enabled: !!document.querySelector('[data-vmw-enabled="' + i + '"]')?.checked,
+  })).filter((item) => item.host);
+}
+function pveRowsCollect() {
+  return (pveSettingsRows || []).map((item, i) => ({
+    ...item, host: document.querySelector('[data-pve-host="' + i + '"]')?.value.trim() || "",
+    token: document.querySelector('[data-pve-token="' + i + '"]')?.value.trim() || item.token || "",
+    verify_tls: !!document.querySelector('[data-pve-tls="' + i + '"]')?.checked,
+    enabled: !!document.querySelector('[data-pve-enabled="' + i + '"]')?.checked,
+  })).filter((item) => item.host);
 }
 
 /* ------------------------------------------------------------ wiring */

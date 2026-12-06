@@ -209,6 +209,20 @@ def _mac(b) -> str:
     return ":".join(f"{x:02x}" for x in b) if isinstance(b, (bytes, bytearray)) and len(b) == 6 else ""
 
 
+def _lldp_chassis_ip(value, subtype) -> str:
+    """Decode an LLDP chassis ID using the networkAddress subtype (IPv4 or IPv6)."""
+    if subtype != 5 or not isinstance(value, (bytes, bytearray)) or len(value) < 2:
+        return ""
+    family, raw = value[0], bytes(value[1:])
+    expected = {1: 4, 2: 16}.get(family)
+    if expected is None or len(raw) != expected:
+        return ""
+    try:
+        return str(ipaddress.ip_address(raw))
+    except ValueError:
+        return ""
+
+
 def _txt(v) -> str:
     if isinstance(v, (bytes, bytearray)):
         return bytes(v).decode("utf-8", "replace").replace("\x00", "").strip()[:120]
@@ -244,8 +258,10 @@ def poll_host(host: str, community: str, timeout: float = 2.0) -> dict:
         for idx, ch in chassis.items():
             parts = idx.split(".")                                 # timeMark.localPort.remIndex
             lp = parts[1] if len(parts) >= 3 else ""
+            subtype = sub.get(idx)
             out["lldp"].append({"local_port": locp.get(lp) or names.get(lp) or f"port {lp}",
-                                "chassis_mac": _mac(ch) if sub.get(idx) in (4, None) else "",
+                                "chassis_mac": _mac(ch) if subtype in (4, None) else "",
+                                "chassis_ip": _lldp_chassis_ip(ch, subtype),
                                 "port_id": rport.get(idx, ""), "sys_name": rname.get(idx, "")})
         # bridge port -> interface name
         bp = {idx: names.get(str(v), f"port {idx}") for idx, v in c.walk(BASE_PORT_IFINDEX)}
@@ -257,10 +273,14 @@ def poll_host(host: str, community: str, timeout: float = 2.0) -> dict:
             p = idx.split(".")
             try:
                 mac = _mac(bytes(int(x) for x in (p[-6:] if len(p) >= 6 else [])))
+                vlan = int(p[-7]) if not legacy and len(p) >= 7 else None
             except ValueError:
                 continue
             if mac and isinstance(port, int) and port > 0:
-                out["fdb"].append({"mac": mac, "port": bp.get(str(port)) or f"port {port}"})
+                entry = {"mac": mac, "port": bp.get(str(port)) or f"port {port}"}
+                if vlan is not None:
+                    entry["vlan"] = vlan
+                out["fdb"].append(entry)
         return out
     finally:
         c.close()
