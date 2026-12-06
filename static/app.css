@@ -2589,11 +2589,8 @@ body[data-theme="light"] .inc-row.low,body[data-theme="sand"] .inc-row.low,body[
 @media(max-width:640px){.net-attention{left:8px;right:8px;top:8px;padding:8px;gap:8px}.net-attention .na-body span{-webkit-line-clamp:1}}
 
 
-/* Legacy five-row toolbar grid removed; the compact three-row layout above owns placement. */
-  .topo-bar.tp-toolbar-default .tp-toolbar-rows{grid-template-columns:minmax(0,1fr);grid-template-areas:"status" "controls" "views" "filters" "search"}
-  .topo-bar.tp-toolbar-default .tp-toolbar-row[data-row="views"]{justify-self:start}
-}
-
-/* The topology toolbar sits over the dark map surface in every theme. */
-body[data-theme="light"] .tp-chipinfo,body[data-theme="light"] .tp-lbl,
-body[data-theme="sand"] .tp-chipinfo,body[data-theme="sand"] .tp-lbl{color:#e2e8f0!important}
+/* Topology toolbar sits above the pale map canvas in Light and Sand themes. */
+body[data-theme="light"] .topo-bar .tp-chipinfo,
+body[data-theme="light"] .topo-bar .tp-lbl,
+body[data-theme="sand"] .topo-bar .tp-chipinfo,
+body[data-theme="sand"] .topo-bar .tp-lbl{color:#334155!important}
