@@ -99,9 +99,14 @@ def reconcile_networks(inventory, configured=(), legacy_iface="", legacy_subnet=
                        "overlap_confirmed": bool(saved.get("overlap_confirmed")) if saved else False,
                        "status": "ready" if saved or legacy else "approval-required"})
     for item in configured.values():
-        if item.get("source") == "manual" and not any(x.get("id") == item.get("id") for x in result):
+        if any(x.get("id") == item.get("id") for x in result):
+            continue
+        if item.get("source") == "manual":
             result.append({**item, "kind": "manual", "scan_method": "routed",
                            "status": "route-validation-required"})
+        else:
+            result.append({**item, "status": "unavailable",
+                           "reason": "The saved interface or route is no longer present; scanning is paused."})
     return result
 
 
