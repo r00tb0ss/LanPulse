@@ -247,6 +247,47 @@ class VMwareProviderTests(unittest.TestCase):
         self.assertEqual(collector.RetrievePropertiesEx.call_count, 2)
         collector.ContinueRetrievePropertiesEx.assert_called_once_with(token="vm-page-2")
 
+    def test_unresolved_esxi_host_name_fails_and_closes_session(self):
+        provider = self.provider()
+        host_ref = SimpleNamespace(_moId="host-missing")
+        vm_props = [
+            SimpleNamespace(name="config.name", val="Ubuntu"),
+            SimpleNamespace(name="runtime.host", val=host_ref),
+        ]
+        view = SimpleNamespace(Destroy=MagicMock())
+        vm_page = SimpleNamespace(
+            objects=[SimpleNamespace(obj=object(), propSet=vm_props)], token=None)
+        unresolved_host_page = SimpleNamespace(objects=[], token=None)
+        collector = SimpleNamespace(
+            RetrievePropertiesEx=MagicMock(side_effect=[vm_page, unresolved_host_page]),
+            ContinueRetrievePropertiesEx=MagicMock())
+        content = SimpleNamespace(
+            about=SimpleNamespace(apiType="VirtualCenter"),
+            viewManager=SimpleNamespace(CreateContainerView=MagicMock(return_value=view)),
+            propertyCollector=collector, rootFolder=object())
+        service = SimpleNamespace(RetrieveContent=MagicMock(return_value=content))
+        connect_module = ModuleType("pyVim.connect")
+        connect_module.SmartConnect = MagicMock(return_value=service)
+        connect_module.Disconnect = MagicMock()
+        pyvim_module = ModuleType("pyVim")
+        pyvim_module.__path__ = []
+        factory = lambda **kwargs: SimpleNamespace(**kwargs)
+        property_collector = SimpleNamespace(
+            TraversalSpec=factory, ObjectSpec=factory, PropertySpec=factory,
+            FilterSpec=factory, RetrieveOptions=factory)
+        pyvmomi_module = ModuleType("pyVmomi")
+        pyvmomi_module.vim = SimpleNamespace(
+            VirtualMachine=object, HostSystem=object,
+            view=SimpleNamespace(ContainerView=object),
+            PropertyCollector=property_collector)
+        with patch.dict("sys.modules", {
+            "pyVim": pyvim_module, "pyVim.connect": connect_module, "pyVmomi": pyvmomi_module,
+        }):
+            with self.assertRaisesRegex(HypervisorError, "could not resolve every ESXi host name"):
+                provider.inventory()
+        view.Destroy.assert_called_once()
+        connect_module.Disconnect.assert_called_once_with(service)
+
     def test_missing_optional_sdk_is_reported_cleanly(self):
         provider = self.provider()
         with patch.dict("sys.modules", {"pyVim": None, "pyVim.connect": None, "pyVmomi": None}):
