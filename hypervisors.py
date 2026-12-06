@@ -119,12 +119,13 @@ class ProxmoxProvider:
                 result.append({"node": name, "status": str(row.get("status") or "unknown")[:32]})
         return result
 
-    def inventory(self) -> list[dict]:
+    def inventory(self, cluster_nodes: list[dict] | None = None) -> list[dict]:
         """Return active and inactive QEMU/LXC guests with API-reported NIC MACs."""
         # The configured API endpoint can belong to a multi-node cluster. Read
         # the actual cluster node list so topology never treats a partial guest
         # inventory as proof that the cluster has only one node.
-        cluster_nodes = self.nodes()
+        if cluster_nodes is None:
+            cluster_nodes = self.nodes()
         cluster_node_count = len(cluster_nodes)
         rows = self._get("/cluster/resources?type=vm")
         if not isinstance(rows, list):
