@@ -393,7 +393,7 @@ def apply_update(current: dict, incoming: dict) -> dict:
                     ipaddress.ip_network("10.0.0.0/8"), ipaddress.ip_network("172.16.0.0/12"),
                     ipaddress.ip_network("192.168.0.0/16"), ipaddress.ip_network("fc00::/7"),
                 )
-                valid_host = ((address.is_link_local or any(address in network for network in private_networks)) and not
+                valid_host = ((address.is_link_local or any(network.version == address.version and address in network for network in private_networks)) and not
                               (address.is_loopback or address.is_multicast or address.is_unspecified or address.is_reserved))
             except ValueError:
                 valid_host = False
