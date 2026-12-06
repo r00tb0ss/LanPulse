@@ -3607,7 +3607,8 @@ def build_app(nm: LanPulse) -> FastAPI:
                 errors.append(f"Unexpected VMware provider error ({exc.__class__.__name__}).")
         nm.topology.set_hypervisors(inventory, {
             "configured": True, "ok": not errors,
-            "error": "; ".join(errors)[:500], "t": time.time(), "guests": len(inventory),
+            "error": "; ".join(errors)[:500], "t": time.time(),
+            "guests": sum(1 for item in inventory if item.get("kind") != "host"),
         })
 
     async def refresh_unifi():
