@@ -160,11 +160,12 @@ def _sample_guidance(a: dict, g: dict | None, ind_rows: list) -> list[str]:
     if creds:
         out.append(f"Change the password on any device that still uses one of the {len(creds)} logins embedded in the file "
                    "(the file uses them to break into other devices).")
-    fam = " ".join(a.get("families") or []).lower()
-    if a.get("kind") == "elf" and ("mirai" in fam or "iot" in fam or "botnet" in fam):
-        out.append("Mirai-style IoT bots usually live only in memory, so a reboot removes them, but the device is reinfected "
-                   "within minutes if Telnet or SSH stays reachable with a default password. Close Telnet (ports 23 and 2323) "
-                   "to the internet, change the password, then reboot.")
+    families = set(a.get("families") or [])
+    if a.get("kind") == "elf" and "Mirai-style IoT botnet" in families:
+        out.append("Some Mirai-family variants run primarily from memory, so rebooting may stop the running process; it does "
+                   "not remove the entry point or guarantee the device stays clean. If a real device is affected, isolate it, "
+                   "close exposed Telnet and SSH access at the router, change credentials, update its firmware, then reboot "
+                   "and monitor for reinfection. This is precautionary guidance based on the family hint, not proof of infection.")
     names = [n for n in a.get("names") or [] if n]
     out.append("To check a real device, search it for this SHA-256" + (" and for the names it was saved as ("
                + ", ".join(inert(n, 80) for n in names[:4]) + ")" if names else "") + ".")
