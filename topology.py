@@ -325,6 +325,20 @@ class Topology:
         u = self.unifi or {}
         ud = {norm_mac(x.get("mac")): x for x in u.get("devices", []) if x.get("mac")}
         uc = {norm_mac(x.get("mac")): x for x in u.get("clients", []) if x.get("mac")}
+        # Discovery may identify a device by MAC before its own scan has learned
+        # an address. Preserve UniFi's controller-reported client/infrastructure
+        # IP so the topology and hypervisor endpoint matching use the same device.
+        for device_id, device in list(devs.items()):
+            mac = norm_mac(device.get("mac"))
+            reported = uc.get(mac) or ud.get(mac) or {}
+            reported_ip = (uc.get(mac) or {}).get("ip") or (ud.get(mac) or {}).get("ip")
+            if device.get("ip") or not reported_ip:
+                continue
+            try:
+                reported_ip = str(ipaddress.ip_address(str(reported_ip).strip()))
+            except ValueError:
+                continue
+            devs[device_id] = {**device, "ip": reported_ip}
         nets = u.get("networks", [])
         manual = self.state.get("manual", {})
         remembered = self.state.get("last_parent", {})
