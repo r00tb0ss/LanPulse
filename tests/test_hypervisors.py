@@ -65,20 +65,22 @@ class ProxmoxProviderTests(unittest.TestCase):
 
     def test_inventory_uses_read_only_cluster_and_guest_config_endpoints(self):
         provider = self.provider()
-        responses = [
-            Response([
-                {"type": "qemu", "vmid": 101, "node": "pve-a", "name": "dns", "status": "running"},
-                {"type": "lxc", "vmid": 102, "node": "pve-a", "name": "proxy", "status": "stopped"},
-                {"type": "storage", "vmid": 999, "node": "pve-a"},
-            ]),
-            Response({"net0": "virtio=BC:24:11:00:00:01,bridge=vmbr0"}),
-            Response({"net0": "name=eth0,bridge=vmbr1,hwaddr=BC:24:11:00:00:02"}),
+        inventory_rows = [
+            {"type": "qemu", "vmid": 101, "node": "pve-a", "name": "dns", "status": "running"},
+            {"type": "lxc", "vmid": 102, "node": "pve-a", "name": "proxy", "status": "stopped"},
+            {"type": "storage", "vmid": 999, "node": "pve-a"},
         ]
         seen = []
 
         def open_request(request, timeout):
             seen.append((request.full_url, request.get_method(), request.get_header("Authorization"), timeout))
-            return responses.pop(0)
+            if "cluster/resources" in request.full_url:
+                return Response(inventory_rows)
+            if "/qemu/101/config" in request.full_url:
+                return Response({"net0": "virtio=BC:24:11:00:00:01,bridge=vmbr0"})
+            if "/lxc/102/config" in request.full_url:
+                return Response({"net0": "name=eth0,bridge=vmbr1,hwaddr=BC:24:11:00:00:02"})
+            raise AssertionError("Unexpected Proxmox API path: " + request.full_url)
 
         with patch.object(provider.opener, "open", side_effect=open_request):
             inventory = provider.inventory()
