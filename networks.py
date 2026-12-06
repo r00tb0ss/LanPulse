@@ -189,6 +189,9 @@ def routed_ip_sweep(cidr: str, network_id: str, timeout: int = 300, max_addresse
         raise RuntimeError("Nmap is required for routed IP discovery.") from exc
     except subprocess.TimeoutExpired as exc:
         raise RuntimeError(f"Routed discovery of {net} exceeded {timeout} seconds.") from exc
+    if proc.returncode != 0:
+        detail = (proc.stderr or proc.stdout or "no diagnostic output").strip()[-300:]
+        raise RuntimeError(f"Nmap exited with status {proc.returncode} while discovering {net}: {detail}")
     try:
         root = ET.fromstring(proc.stdout or "")
     except ET.ParseError as exc:
