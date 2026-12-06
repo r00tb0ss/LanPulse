@@ -697,6 +697,21 @@ def _place_vms_impl(nodes: dict, devs: dict, manual: dict, gateway, inventory=No
                 host_id = by_ip.get(str(record.get("host") or ""), "")
         if not host_id or host_id not in nodes:
             continue
+        if provider == "proxmox":
+            # The Proxmox API's node name is authoritative hostname evidence.
+            # Use it when discovery only knows the host by its MAC/IP or a generic label;
+            # preserve a meaningful user/controller alias otherwise.
+            node_name = str(record.get("node") or "").strip()
+            if re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", node_name):
+                host = nodes[host_id]
+                host_mac = norm_mac(host.get("mac"))
+                current_name = str(host.get("name") or "").strip()
+                address_label = current_name == host_mac or current_name == str(host.get("ip") or "").strip()
+                generic_label = current_name.lower() in {"server", "unknown", "device", "computer", "linux"}
+                host["hostname"] = node_name
+                host.setdefault("extra", {})["hypervisor"] = {"provider": "proxmox", "node": node_name}
+                if not current_name or address_label or generic_label:
+                    host["name"] = node_name
         guest_macs = {norm_mac(x.get("mac")) for x in (record.get("macs") or [])
                       if isinstance(x, dict) and x.get("mac")}
         matched_ids = set()
