@@ -304,6 +304,30 @@ class VMwareTopologyEvidence(unittest.TestCase):
         self.assertEqual(nodes["guest-a"]["source"], "vmware")
         self.assertEqual(nodes["guest-b"]["source"], "vmware")
 
+    def test_conflicting_api_host_claims_leave_guest_unplaced(self):
+        devices = [
+            dev("gw", GW, "Gateway", is_gateway=True, ip="192.168.0.1"),
+            dev("vcenter", "00:50:56:aa:bb:cc", "vcenter", ip="192.168.0.10"),
+            dev("esxi-a", "00:50:56:aa:bb:01", "esxi-a", hostname="esxi-a"),
+            dev("esxi-b", "00:50:56:aa:bb:02", "esxi-b", hostname="esxi-b"),
+            dev("guest", "00:0c:29:11:22:33", "guest"),
+        ]
+        nm = SimpleNamespace(devices={d["id"]: d for d in devices},
+                             label=lambda d: d.get("name") or d["ip"], net={})
+        t = Topology(nm, Path(tempfile.mkdtemp()) / "vmware-conflicting-hosts.json")
+        t.set_hypervisors([
+            {"provider": "vmware", "host": "192.168.0.10", "api_type": "VirtualCenter",
+             "hypervisor_name": "esxi-a", "name": "Ubuntu",
+             "macs": [{"mac": "00:0c:29:11:22:33"}]},
+            {"provider": "vmware", "host": "192.168.0.10", "api_type": "VirtualCenter",
+             "hypervisor_name": "esxi-b", "name": "Ubuntu",
+             "macs": [{"mac": "00:0c:29:11:22:33"}]},
+        ])
+        nodes = {n["id"]: n for n in t.build()["nodes"]}
+        self.assertNotEqual(nodes["guest"]["source"], "vmware")
+        self.assertNotIn(nodes["guest"]["parent"], ("esxi-a", "esxi-b"))
+        self.assertEqual(nodes["guest"]["relationship_confidence"], "low")
+
     def test_vcenter_does_not_guess_vm_host_from_vcenter_endpoint(self):
         devices = [
             dev("gw", GW, "Gateway", is_gateway=True, ip="192.168.0.1"),
