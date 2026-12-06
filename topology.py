@@ -98,6 +98,8 @@ def _relationship_assessment(node: dict) -> tuple[str, str]:
         return "high", "Attachment reported by the UniFi controller"
     if source == "snmp":
         return "high", "Matched LLDP neighbor or switch forwarding-database entry"
+    if source == "proxmox":
+        return "high", "Guest virtual NIC MAC and host relationship reported by the Proxmox API"
     if source == "vm":
         how = link.get("how")
         if how == "port":
@@ -131,6 +133,7 @@ class Topology:
         self.unifi_status: dict = {"configured": False, "ok": False, "error": "", "t": 0}
         self.snmp: dict = {}
         self.snmp_rates: dict = {}
+        self.hypervisors: list[dict] = []
         self.snmp_status: dict = {"configured": False, "ok": False, "error": "", "t": 0, "hosts": 0, "links": 0}
         try:
             self.state.update(json.loads(self.path.read_text()))
@@ -194,6 +197,10 @@ class Topology:
     def set_snmp_rates(self, rates: dict):
         with self.lock:
             self.snmp_rates = rates or {}
+
+    def set_hypervisors(self, inventory: list[dict] | None):
+        with self.lock:
+            self.hypervisors = inventory or []
 
     def _snmp_parents(self, nodes: dict, by_mac: dict, gateway) -> dict:
         """Resolve links from LLDP plus the most downstream unambiguous FDB observation.
@@ -292,9 +299,9 @@ class Topology:
         return out
 
     # ------------------------------------------------------------------ build
-    def _place_vms(self, nodes: dict, devs: dict, manual: dict, gateway) -> None:
-        """Hang virtual machines under the machine they run on (a Proxmox or ESXi host) instead of beside it."""
-        _place_vms_impl(nodes, devs, manual, gateway)
+    def _place_vms(self, nodes: dict, devs: dict, manual: dict, gateway, inventory=None) -> None:
+        """Place guests using API evidence first, then conservative network heuristics."""
+        _place_vms_impl(nodes, devs, manual, gateway, inventory)
 
     def build(self) -> dict:
         devs = {d["id"]: d for d in self.nm.devices.values()}
@@ -493,7 +500,7 @@ class Topology:
                 parent = gateway or "__internet"
             n["parent"] = parent
 
-        self._place_vms(nodes, devs, manual, gateway)
+        self._place_vms(nodes, devs, manual, gateway, self.hypervisors)
         _place_behind_impl(nodes, manual, ud, snmp_par)
 
         # break cycles: anything that doesn't reach the gateway is re-parented to it
@@ -589,7 +596,7 @@ class Topology:
                 "custom_zones": self.state.get("zones", [])}
 
 
-def _place_vms_impl(nodes: dict, devs: dict, manual: dict, gateway) -> None:
+def _place_vms_impl(nodes: dict, devs: dict, manual: dict, gateway, inventory=None) -> None:
     def plat(n):
         return vm_platform(n.get("mac"))
 
@@ -615,6 +622,42 @@ def _place_vms_impl(nodes: dict, devs: dict, manual: dict, gateway) -> None:
             if hl.get("port_dn") is not None or hl.get("port_up") is not None:
                 h["rate_dn"], h["rate_up"] = hl.get("port_dn"), hl.get("port_up")
             h["link"] = {**hl, "shared": 0, "port_dn": None, "port_up": None, "vms": len(vms)}
+
+    # 0. API-confirmed Proxmox guest NICs. Resolve the host conservatively:
+    # exact unique node-name match first; for a single-node inventory, use the
+    # configured API endpoint IP. Never infer a multi-node cluster host from
+    # the cluster endpoint alone.
+    by_ip = {str((d or {}).get("ip") or ""): nid for nid, d in devs.items() if (d or {}).get("ip")}
+    by_label: dict[str, list[str]] = {}
+    for nid, node in nodes.items():
+        for label in (node.get("name"), (devs.get(nid) or {}).get("hostname")):
+            key = str(label or "").strip().lower().rstrip(".")
+            if key:
+                by_label.setdefault(key, []).append(nid)
+    for record in inventory or []:
+        if not isinstance(record, dict) or record.get("provider") != "proxmox":
+            continue
+        host_id = ""
+        node_name = str(record.get("node") or "").strip().lower().rstrip(".")
+        matches = list(dict.fromkeys(by_label.get(node_name, []))) if node_name else []
+        if len(matches) == 1:
+            host_id = matches[0]
+        elif len({str(x.get("node") or "") for x in inventory if isinstance(x, dict) and x.get("provider") == "proxmox"}) == 1:
+            host_id = by_ip.get(str(record.get("host") or ""), "")
+        if not host_id or host_id not in nodes:
+            continue
+        guest_macs = {norm_mac(x.get("mac")) for x in (record.get("macs") or [])
+                      if isinstance(x, dict) and x.get("mac")}
+        if not guest_macs:
+            continue
+        for guest_id, guest in nodes.items():
+            if guest_id == host_id or norm_mac(guest.get("mac")) not in guest_macs or not free(guest_id):
+                continue
+            guest["parent"], guest["source"] = host_id, "proxmox"
+            guest["kind"] = "client"
+            guest["link"] = {"medium": "virtual", "platform": "Proxmox", "how": "api",
+                             "vmid": record.get("vmid"), "guest_name": str(record.get("name") or "")[:128],
+                             "node": str(record.get("node") or "")[:64]}
 
     # 1. several devices on one switch port, all but one of them VMs: that one is the host
     ports: dict = {}
