@@ -23,7 +23,7 @@ def _lan_network(value: str):
     except (TypeError, ValueError):
         return None
     allowed = ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16") if net.version == 4 else ("fc00::/7",)
-    return net if any(net.overlaps(ipaddress.ip_network(c)) for c in allowed) else None
+    return net if any(net.subnet_of(ipaddress.ip_network(c)) for c in allowed) else None
 
 
 def _iface_up(row: dict) -> bool:
