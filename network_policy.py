@@ -75,7 +75,7 @@ def clean_managed_networks(incoming, current=(), inventory=None):
                     seen.add(ident)
                     cleaned.append({**prior, "approved": False, "enabled": False})
                     continue
-                errors.append(f"discovered network {cidr} does not match the current interface/route inventory")
+                errors.append(f"discovered network {cidr} no longer matches the current interface/route inventory")
                 continue
         if ident in seen:
             errors.append(f"duplicate network entry: {cidr}")
