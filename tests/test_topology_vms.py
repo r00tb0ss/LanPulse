@@ -248,9 +248,10 @@ class VMwareTopologyEvidence(unittest.TestCase):
             "macs": [{"mac": "00:0c:29:11:22:33", "interface": "Network adapter 1"}],
         }], {"configured": True, "ok": True, "guests": 1})
         nodes = {n["id"]: n for n in t.build()["nodes"]}
-        self.assertEqual(nodes["guest"]["parent"], "esxi")
-        self.assertEqual(nodes["guest"]["source"], "vmware")
-        self.assertEqual(nodes["guest"]["link"]["power_state"], "poweredOn")
+        self.assertEqual(nodes["guest"]["parent"], "gw")  # physical attachment remains the primary parent
+        self.assertEqual(nodes["guest"]["hypervisor_relationship"]["host_id"], "esxi")
+        self.assertEqual(nodes["guest"]["hypervisor_relationship"]["provider"], "vmware")
+        self.assertEqual(nodes["guest"]["hypervisor_relationship"]["power_state"], "poweredOn")
         self.assertEqual(nodes["guest"]["relationship_confidence"], "high")
         self.assertIn("VMware vSphere API", nodes["guest"]["relationship_evidence"])
         self.assertEqual(nodes["esxi"]["kind"], "host")
@@ -273,12 +274,12 @@ class VMwareTopologyEvidence(unittest.TestCase):
             "datastores": ["datastore1"],
         }], {"configured": True, "ok": True, "guests": 1})
         nodes = {n["id"]: n for n in t.build()["nodes"]}
-        self.assertEqual(nodes["guest"]["parent"], "esxi-b")
-        self.assertEqual(nodes["guest"]["source"], "vmware")
+        self.assertEqual(nodes["guest"]["parent"], "gw")
+        self.assertEqual(nodes["guest"]["hypervisor_relationship"]["host_id"], "esxi-b")
         self.assertEqual(nodes["guest"]["relationship_confidence"], "high")
-        self.assertEqual(nodes["guest"]["link"]["networks"], ["VM Network"])
-        self.assertEqual(nodes["guest"]["link"]["datastores"], ["datastore1"])
-        self.assertEqual(nodes["guest"]["link"]["reported_ip"], "192.168.0.44")
+        self.assertEqual(nodes["guest"]["hypervisor_relationship"]["networks"], ["VM Network"])
+        self.assertEqual(nodes["guest"]["hypervisor_relationship"]["datastores"], ["datastore1"])
+        self.assertEqual(nodes["guest"]["hypervisor_relationship"]["reported_ip"], "192.168.0.44")
 
     def test_vcenter_maps_multiple_guests_to_their_distinct_esxi_hosts(self):
         devices = [
@@ -299,10 +300,8 @@ class VMwareTopologyEvidence(unittest.TestCase):
              "hypervisor_name": "esxi-b", "name": "Debian", "macs": [{"mac": "00:0c:29:11:22:32"}]},
         ], {"configured": True, "ok": True, "guests": 2})
         nodes = {n["id"]: n for n in t.build()["nodes"]}
-        self.assertEqual(nodes["guest-a"]["parent"], "esxi-a")
-        self.assertEqual(nodes["guest-b"]["parent"], "esxi-b")
-        self.assertEqual(nodes["guest-a"]["source"], "vmware")
-        self.assertEqual(nodes["guest-b"]["source"], "vmware")
+        self.assertEqual(nodes["guest-a"]["hypervisor_relationship"]["host_id"], "esxi-a")
+        self.assertEqual(nodes["guest-b"]["hypervisor_relationship"]["host_id"], "esxi-b")
 
     def test_duplicate_lan_guest_macs_are_not_assigned_by_api(self):
         shared_mac = "00:0c:29:11:22:33"
@@ -322,8 +321,7 @@ class VMwareTopologyEvidence(unittest.TestCase):
         }], {"configured": True, "ok": True, "guests": 1})
         nodes = {n["id"]: n for n in t.build()["nodes"]}
         for guest_id in ("guest-a", "guest-b"):
-            self.assertNotEqual(nodes[guest_id]["source"], "vmware")
-            self.assertNotEqual(nodes[guest_id]["parent"], "esxi-a")
+            self.assertFalse(nodes[guest_id].get("hypervisor_relationship"))
 
     def test_conflicting_api_host_claims_leave_guest_unplaced(self):
         devices = [
@@ -345,7 +343,7 @@ class VMwareTopologyEvidence(unittest.TestCase):
              "macs": [{"mac": "00:0c:29:11:22:33"}]},
         ])
         nodes = {n["id"]: n for n in t.build()["nodes"]}
-        self.assertNotEqual(nodes["guest"]["source"], "vmware")
+        self.assertFalse(nodes["guest"].get("hypervisor_relationship"))
         self.assertNotIn(nodes["guest"]["parent"], ("esxi-a", "esxi-b"))
         self.assertEqual(nodes["guest"]["relationship_confidence"], "low")
 
@@ -365,8 +363,34 @@ class VMwareTopologyEvidence(unittest.TestCase):
             "macs": [{"mac": "00:0c:29:11:22:33"}],
         }], {"configured": True, "ok": True, "guests": 1})
         nodes = {n["id"]: n for n in t.build()["nodes"]}
-        self.assertNotEqual(nodes["guest"]["parent"], "vcenter")
-        self.assertNotEqual(nodes["guest"]["source"], "vmware")
+        self.assertFalse(nodes["guest"].get("hypervisor_relationship"))
+
+
+class VMwareDualRelationshipTests(unittest.TestCase):
+    def test_vmware_unique_reported_ip_links_guest_without_losing_switch_attachment(self):
+        devices = [
+            dev("gw", GW, "Gateway", is_gateway=True, ip="192.168.0.1"),
+            dev("sw", SW, "USW-16-PoE", ip="192.168.0.2"),
+            dev("esxi", "00:50:56:aa:bb:01", "ESXi", hostname="esxi", ip="192.168.0.117"),
+            dev("guest", "10:20:30:40:50:60", "VM guest", ip="192.168.0.50"),
+        ]
+        nm = SimpleNamespace(devices={d["id"]: d for d in devices},
+                             label=lambda d: d.get("name") or d["ip"], net={})
+        t = Topology(nm, Path(tempfile.mkdtemp()) / "vmware-dual-link.json")
+        t.set_unifi({"devices": [{"mac": GW, "type": "udm", "name": "Gateway"},
+                                  {"mac": SW, "type": "usw", "name": "USW-16-PoE"}],
+                     "clients": [wired("10:20:30:40:50:60", 8)], "networks": []})
+        t.set_hypervisors([{
+            "provider": "vmware", "host": "192.168.0.117", "api_type": "HostAgent",
+            "hypervisor_name": "esxi", "name": "Ubuntu guest", "guest_ip": "192.168.0.50",
+            "macs": [{"mac": "00:0c:29:aa:bb:cc"}],
+        }], {"configured": True, "ok": True, "guests": 1})
+        nodes = {n["id"]: n for n in t.build()["nodes"]}
+        self.assertEqual(nodes["guest"]["parent"], "sw")
+        self.assertEqual(nodes["guest"]["hypervisor_relationship"]["host_id"], "esxi")
+        self.assertEqual(nodes["guest"]["hypervisor_relationship"]["how"], "ip")
+        self.assertEqual(nodes["esxi"]["kind"], "host")
+        self.assertEqual(nodes["esxi"]["extra"]["vms"], 1)
 
 
 class ProxmoxTopologyEvidence(unittest.TestCase):

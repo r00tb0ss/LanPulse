@@ -95,6 +95,10 @@ def _relationship_assessment(node: dict) -> tuple[str, str]:
     link = node.get("link") or {}
     if source == "manual":
         return "high", "Parent selected manually"
+    if node.get("hypervisor_relationship"):
+        provider = str(node["hypervisor_relationship"].get("provider") or "hypervisor").lower()
+        provider = "VMware vSphere" if provider == "vmware" else "Proxmox" if provider == "proxmox" else provider.title()
+        return "high", f"Physical attachment retained; guest-to-host ownership confirmed by the {provider} API"
     if source == "unifi":
         return "high", "Attachment reported by the UniFi controller"
     if source == "snmp":
@@ -537,7 +541,9 @@ class Topology:
         for nid, n in nodes.items():
             mac = norm_mac(n["mac"])
             x = ud.get(mac)
-            ex = {"clients": kids.get(nid, 0)}
+            ex = {"clients": kids.get(nid, 0),
+                  "vms": sum(1 for guest in nodes.values()
+                             if (guest.get("hypervisor_relationship") or {}).get("host_id") == nid)}
             if x:
                 ex.update(version=x.get("version", ""), uptime=x.get("uptime"), satisfaction=x.get("satisfaction"))
                 if n["kind"] == "ap":
@@ -664,7 +670,7 @@ def _place_vms_impl(nodes: dict, devs: dict, manual: dict, gateway, inventory=No
         if guest_mac:
             guest_ids_by_mac.setdefault(guest_mac, []).append(guest_id)
 
-    api_candidates: dict[str, list[tuple[str, str, dict]]] = {}
+    api_candidates: dict[str, list[tuple[str, str, dict, str]]] = {}
     for record in inventory or []:
         if not isinstance(record, dict) or record.get("provider") not in ("proxmox", "vmware"):
             continue
@@ -693,34 +699,56 @@ def _place_vms_impl(nodes: dict, devs: dict, manual: dict, gateway, inventory=No
             continue
         guest_macs = {norm_mac(x.get("mac")) for x in (record.get("macs") or [])
                       if isinstance(x, dict) and x.get("mac")}
+        matched_ids = set()
         for mac in guest_macs:
             guest_ids = guest_ids_by_mac.get(mac, [])
             if len(guest_ids) == 1 and guest_ids[0] != host_id:
-                api_candidates.setdefault(guest_ids[0], []).append((host_id, provider, record))
+                matched_ids.add(guest_ids[0])
+        # VMware sometimes reports a guest IP but its virtual MAC is absent from
+        # controller inventory. Use that IP only when it identifies one known device.
+        if provider == "vmware" and not matched_ids:
+            guest_ip = str(record.get("guest_ip") or "").strip()
+            ip_guest = by_ip.get(guest_ip, "") if guest_ip else ""
+            if ip_guest and ip_guest != host_id and free(ip_guest):
+                matched_ids.add(ip_guest)
+        for guest_id in matched_ids:
+            api_candidates.setdefault(guest_id, []).append((host_id, provider, record, "mac" if any(guest_id in guest_ids_by_mac.get(mac, []) for mac in guest_macs) else "ip"))
 
     for guest_id, candidates in api_candidates.items():
-        placements = {(host_id, provider) for host_id, provider, _record in candidates}
+        placements = {(host_id, provider) for host_id, provider, _record, _how in candidates}
         if len(placements) != 1:
             continue
         host_id, provider = next(iter(placements))
         record = candidates[0][2]
         guest = nodes[guest_id]
-        guest["parent"], guest["source"] = host_id, provider
-        guest["kind"] = "client"
-        guest["link"] = {"medium": "virtual", "platform": "Proxmox" if provider == "proxmox" else "VMware",
-                         "how": "api", "guest_name": str(record.get("name") or "")[:128]}
         if provider == "proxmox":
-            guest["link"].update({"vmid": record.get("vmid"), "node": str(record.get("node") or "")[:64]})
-        else:
+            # Preserve the established Proxmox parent model and behavior unchanged.
+            guest["parent"], guest["source"] = host_id, provider
+            guest["kind"] = "client"
+            guest["link"] = {"medium": "virtual", "platform": "Proxmox", "how": "api",
+                             "guest_name": str(record.get("name") or "")[:128],
+                             "vmid": record.get("vmid"), "node": str(record.get("node") or "")[:64]}
+            continue
+        # Keep the controller/SNMP parent as the physical network attachment.
+        # Hypervisor ownership is a separate relationship, rendered as a second edge.
+        guest["hypervisor_relationship"] = {
+            "host_id": host_id, "provider": provider, "how": candidates[0][3],
+            "guest_name": str(record.get("name") or "")[:128],
+        }
+        guest["hypervisor"] = {"host_id": host_id, "provider": provider}
+        nodes[host_id]["kind"] = "host"
+        if provider == "vmware":
             networks = sorted({str(item.get("network") or "").strip()[:128]
                                for item in (record.get("macs") or [])
                                if isinstance(item, dict) and str(item.get("network") or "").strip()})
-            guest["link"].update({"uuid": str(record.get("uuid") or "")[:128],
+            guest["hypervisor_relationship"].update({"uuid": str(record.get("uuid") or "")[:128],
                                   "power_state": str(record.get("status") or "unknown")[:32],
                                   "guest_os": str(record.get("guest_os") or "")[:128],
                                   "reported_ip": str(record.get("guest_ip") or "")[:64],
                                   "networks": networks[:16],
                                   "datastores": [str(x)[:128] for x in (record.get("datastores") or [])[:16]]})
+        else:
+            guest["hypervisor_relationship"].update({"vmid": record.get("vmid"), "node": str(record.get("node") or "")[:64]})
 
     # 1. several devices on one switch port, all but one of them VMs: that one is the host
     ports: dict = {}

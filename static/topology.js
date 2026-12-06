@@ -298,7 +298,7 @@ function infraSummary(n) {
   const e = n.extra || {};
   if (n.kind === "ap") return [`${e.clients || 0} client${e.clients === 1 ? "" : "s"}`, (e.ssids || []).length ? `${e.ssids.length} SSID${e.ssids.length === 1 ? "" : "s"}` : ""].filter(Boolean).join(" · ");
   if (n.kind === "switch") return [e.ports_total ? `${e.ports_up}/${e.ports_total} ports up` : `${e.clients || 0} devices`, e.poe_watts ? `${e.poe_watts} W PoE` : ""].filter(Boolean).join(" · ");
-  if (n.kind === "host") return `${e.clients || 0} VM${e.clients === 1 ? "" : "s"}`;
+  if (n.kind === "host") { const count = e.vms || e.clients || 0; return `${count} VM${count === 1 ? "" : "s"}`; }
   return `${e.clients || 0} connected`;
 }
 
@@ -377,6 +377,17 @@ function topoSvg(L, T, opts = {}) {
     out.push(`<g${dim(n.id)}>${topoCable(`M${a.cx},${a.y + S.hh} C${a.cx},${my} ${b.cx},${my} ${b.cx},${b.y}`, {T, wired, w, lv: tf, hot, exp: opts.export, dir: dd ? {dn: TR.lgd(dd.dn), up: TR.lgd(dd.up)} : null})}
       ${dd ? topoRateLabel(dd, (a.cx + b.cx) / 2 + 8, my + 17, "start") : ""}
       ${topoLinkLabel(n) ? `<text class="tp-d" x="${(a.cx + b.cx) / 2 + 8}" y="${my + 4}" font-size="10.5" fill="${T.onStage}">${esc(topoLinkLabel(n))}</text>` : ""}</g>`);
+  }
+  // API-confirmed hypervisor ownership is a secondary relationship: keep the
+  // physical switch/controller cable as the primary tree edge.
+  const hostPositions = new Map(L.headers.map((h) => [h.node.id, h]));
+  for (const c of L.chips) {
+    const rel = c.node.hypervisor_relationship, host = rel && hostPositions.get(rel.host_id);
+    if (!host) continue;
+    const x1 = host.cx, y1 = host.y + S.hh, x2 = c.x + S.cw / 2, y2 = c.y;
+    const mid = y1 + (y2 - y1) * 0.52;
+    const color = rel.provider === "vmware" ? "#a78bfa" : "#38bdf8";
+    out.push(`<path d="M${x1},${y1} C${x1},${mid} ${x2},${mid} ${x2},${y2}" fill="none" stroke="${color}" stroke-width="2" stroke-dasharray="6 5" opacity=".9" pointer-events="none"/>`);
   }
   // blocks of devices
   for (const b of L.blocks) {
