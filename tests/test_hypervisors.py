@@ -133,6 +133,18 @@ class ProxmoxProviderTests(unittest.TestCase):
         self.assertEqual(inventory[0]["cluster_node_count"], 2)
         self.assertEqual(inventory[0]["node"], "pve-a")
 
+    def test_inventory_returns_host_identity_when_node_has_no_guests(self):
+        provider = self.provider()
+        with patch.object(provider, "_get", side_effect=[
+            [{"node": "pve-empty", "status": "online"}],
+            [],
+        ]):
+            inventory = provider.inventory()
+        self.assertEqual(inventory, [{
+            "provider": "proxmox", "kind": "host", "host": "192.168.0.115",
+            "node": "pve-empty", "status": "online", "cluster_node_count": 1,
+        }])
+
     def test_rejects_unexpected_inventory_shape(self):
         provider = self.provider()
         with patch.object(provider, "_get", side_effect=[[], {"unexpected": True}]):
