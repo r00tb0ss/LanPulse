@@ -164,9 +164,17 @@ class VMwareProviderTests(unittest.TestCase):
                                  hardware=SimpleNamespace(device=[nic]),
                                  datastoreUrl=[SimpleNamespace(name="datastore1")])
         vm = object()
+        # PropertyCollector returns one DynamicProperty per requested path;
+        # it does not synthesize a parent "config" object for config.* paths.
         props = [
             SimpleNamespace(name="name", val="Ubuntu"),
-            SimpleNamespace(name="config", val=config),
+            SimpleNamespace(name="config.name", val="Ubuntu"),
+            SimpleNamespace(name="config.instanceUuid", val="vm-uuid"),
+            SimpleNamespace(name="config.uuid", val="uuid"),
+            SimpleNamespace(name="config.guestFullName", val="Ubuntu Linux"),
+            SimpleNamespace(name="config.guestId", val="ubuntu64Guest"),
+            SimpleNamespace(name="config.hardware.device", val=[nic]),
+            SimpleNamespace(name="config.datastoreUrl", val=[SimpleNamespace(name="datastore1")]),
             SimpleNamespace(name="runtime.powerState", val="poweredOn"),
             SimpleNamespace(name="runtime.host.name", val="esxi.lab"),
             SimpleNamespace(name="summary.guest.ipAddress", val="192.168.0.22"),
