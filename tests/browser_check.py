@@ -314,7 +314,7 @@ def main() -> int:
                 browser = p.chromium.launch()
                 page = browser.new_page(viewport={"width": 1400, "height": 900})
                 current = {"view": "load"}
-                page.on("pageerror", lambda e: problems.append(f"[{current['view']}] script error: {e}"))
+                page.on("pageerror", lambda e: problems.append(f"[{current['view']}] script error: {e}\\n{e.stack}"))
                 page.on("response", lambda r: problems.append(f"[{current['view']}] HTTP {r.status} {r.url}")
                         if r.url.startswith(BASE) and r.status >= 400 and not r.url.endswith("favicon.ico") and "/static/vendor/" not in r.url else None)   # vendor libraries come from the installer; the page falls back to a CDN
                 page.goto(BASE, wait_until="domcontentloaded")
