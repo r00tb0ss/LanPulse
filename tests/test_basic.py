@@ -286,7 +286,7 @@ class SnmpDiscovery(unittest.TestCase):
         self.assertEqual(r["name"], "core-sw")
         self.assertEqual(r["lldp"][0]["chassis_mac"], "aa:bb:cc:dd:ee:01")
         self.assertEqual(r["lldp"][0]["sys_name"], "edge-ap")
-        self.assertEqual(r["fdb"], [{"mac": "11:22:33:44:55:66", "port": "Gi1/0/2"}])
+        self.assertEqual(r["fdb"], [{"mac": "11:22:33:44:55:66", "port": "Gi1/0/2", "vlan": 1}])
 
     def test_only_private_hosts(self):
         self.assertEqual(snmpdisc.valid_host("192.168.1.2"), "192.168.1.2")
@@ -306,7 +306,7 @@ class SnmpDiscovery(unittest.TestCase):
         p = t._snmp_parents(nodes, by_mac, "gw")
         self.assertEqual(p["sw"][0], "gw")
         self.assertEqual(p["ap"][0], "sw")
-        self.assertEqual(p["pc"], ("sw", {"medium": "wired", "port": "g5"}))
+        self.assertEqual(p["pc"], ("sw", {"medium": "wired", "port": "g5", "evidence": "fdb"}))
 
 
 if __name__ == "__main__":
