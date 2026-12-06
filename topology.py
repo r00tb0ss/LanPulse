@@ -720,6 +720,14 @@ def _place_vms_impl(nodes: dict, devs: dict, manual: dict, gateway, inventory=No
         host_id, provider = next(iter(placements))
         record = candidates[0][2]
         guest = nodes[guest_id]
+        if provider == "proxmox":
+            # Preserve the established Proxmox parent model and behavior unchanged.
+            guest["parent"], guest["source"] = host_id, provider
+            guest["kind"] = "client"
+            guest["link"] = {"medium": "virtual", "platform": "Proxmox", "how": "api",
+                             "guest_name": str(record.get("name") or "")[:128],
+                             "vmid": record.get("vmid"), "node": str(record.get("node") or "")[:64]}
+            continue
         # Keep the controller/SNMP parent as the physical network attachment.
         # Hypervisor ownership is a separate relationship, rendered as a second edge.
         guest["hypervisor_relationship"] = {
