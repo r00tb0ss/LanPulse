@@ -18,6 +18,14 @@ class ManagedNetworkPolicyTests(unittest.TestCase):
         self.assertFalse(route["enabled"])
         self.assertEqual(route["status"], "approval-required")
 
+    def test_reconcile_keeps_disappeared_approved_network_visible_as_unavailable(self):
+        saved = [{"id": "net-route", "cidr": "10.20.0.0/16", "iface": "eth0", "source": "route",
+                  "approved": True, "enabled": True}]
+        rows = reconcile_networks({"networks": []}, saved)
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["status"], "unavailable")
+        self.assertIn("scanning is paused", rows[0]["reason"])
+
     def test_discovered_entry_must_match_live_inventory(self):
         rows, errors = clean_managed_networks([{"id": "net-route", "cidr": "10.21.0.0/16", "iface": "eth0",
                                                   "source": "route", "approved": True, "enabled": True}],
