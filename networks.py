@@ -164,3 +164,53 @@ def discover_host_networks(timeout=5) -> dict:
             return []
 
     return discover_networks(read(["addr", "show"]), read(["route", "show", "table", "main"]))
+
+
+def routed_ip_sweep(cidr: str, network_id: str, timeout: int = 300, max_addresses: int = 16384) -> dict:
+    """Discover live IPv4 hosts over an existing route; never sends ARP across a router.
+
+    Nmap chooses the kernel route for the target CIDR. Results without a MAC are keyed by
+    network ID plus IP so identical RFC1918 addresses on separate segments stay distinct.
+    """
+    import subprocess
+    import xml.etree.ElementTree as ET
+
+    net = _lan_network(str(cidr))
+    if net is None or net.version != 4 or net.num_addresses > max_addresses:
+        raise ValueError(f"Routed scan range must be private IPv4 and contain at most {max_addresses} addresses.")
+    if not network_id or len(str(network_id)) > 64:
+        raise ValueError("A valid network identity is required for routed discovery.")
+    try:
+        proc = subprocess.run(
+            ["nmap", "-sn", "-n", "--max-retries", "1", "--host-timeout", "10s", "-oX", "-", str(net)],
+            capture_output=True, text=True, timeout=timeout, check=False,
+        )
+    except FileNotFoundError as exc:
+        raise RuntimeError("Nmap is required for routed IP discovery.") from exc
+    except subprocess.TimeoutExpired as exc:
+        raise RuntimeError(f"Routed discovery of {net} exceeded {timeout} seconds.") from exc
+    try:
+        root = ET.fromstring(proc.stdout or "")
+    except ET.ParseError as exc:
+        detail = (proc.stderr or proc.stdout or "no XML output").strip()[-300:]
+        raise RuntimeError(f"Nmap could not complete routed discovery of {net}: {detail}") from exc
+    found = {}
+    for host in root.findall("host"):
+        status = host.find("status")
+        if status is not None and status.get("state") != "up":
+            continue
+        ip, mac = "", ""
+        for addr in host.findall("address"):
+            if addr.get("addrtype") == "ipv4":
+                ip = addr.get("addr", "")
+            elif addr.get("addrtype") == "mac":
+                mac = addr.get("addr", "").upper()
+        try:
+            parsed = ipaddress.ip_address(ip)
+        except ValueError:
+            continue
+        if parsed not in net:
+            continue
+        key = mac if mac else f"IP-{network_id}-{parsed}"
+        found[key] = {"mac": mac, "ip": str(parsed), "rtt": None, "network_id": str(network_id)}
+    return found
