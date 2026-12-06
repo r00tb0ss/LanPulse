@@ -5,6 +5,7 @@
    Device search lives on the map (mapFind). Loaded last. */
 
 let activity = [];
+let localThreatActivity = [];
 let evFilter = (() => { try { return localStorage.getItem("lp_evf") || "all"; } catch (_) { return "all"; } })();
 let busiest = null, busiestAt = 0;
 const hiddenAlerts = new Set((() => { try { return JSON.parse(localStorage.getItem("lp_hidden_alerts") || "[]"); } catch (_) { return []; } })());
@@ -154,6 +155,24 @@ function setActivity(events) {
   renderAttention();
 }
 
+// Local IDS events arrive on their own websocket channel. Keep them in the
+// Network sidebar's Security activity feed alongside the regular event stream.
+function setLocalThreatActivity(events) {
+  localThreatActivity = (events || []).map((e) => {
+    const who = e.src_name || e.src || e.mac || "Unknown device";
+    const target = e.target_name || e.target || "";
+    const route = target ? ` → ${target}${e.dport ? `:${e.dport}` : ""}` : "";
+    const detail = e.detail ? ` · ${e.detail}` : "";
+    const identity = e.id || [e.t, e.src_id || e.src || e.mac, e.target_id || e.target, e.kind, e.dport].join(":");
+    return {
+      id: `local-${identity}`, t: Number(e.t) || 0, kind: "security",
+      deviceId: e.src_id || "",
+      text: `${e.severity ? e.severity.toUpperCase() + " · " : ""}${e.title || e.kind || "Local network detection"}: ${who}${route}${detail}`
+    };
+  }).sort((a, b) => a.t - b.t).slice(-60);
+  renderActivity();
+}
+
 function dayLabel(ts) {
   const d = new Date(ts * 1000), today = new Date();
   const y = new Date(); y.setDate(today.getDate() - 1);
@@ -167,13 +186,14 @@ function renderActivity() {
     b.classList.toggle("on", b.dataset.f === evFilter);
     b.setAttribute("aria-pressed", String(b.dataset.f === evFilter));
   });
-  const list = activity.slice().reverse().filter((e) => evFilter === "all" || EV_GROUP[e.kind] === evFilter).slice(0, 100);
+  const list = [...activity, ...localThreatActivity].sort((a, b) => a.t - b.t)
+    .filter((e) => evFilter === "all" || EV_GROUP[e.kind] === evFilter).slice(-100).reverse();
   let lastDay = "";
   $("events").innerHTML = list.map((e) => {
     const day = dayLabel(e.t);
     const head = day !== lastDay ? `<div class="ev-day">${day}</div>` : "";
     lastDay = day;
-    return `${head}<div class="ev ${esc(e.kind)}" data-id="${esc(e.id)}" title="${esc(full(e.t))}"><time>${clock(e.t)}</time>
+    return `${head}<div class="ev ${esc(e.kind)}" data-id="${esc(e.deviceId || e.id)}" title="${esc(full(e.t))}"><time>${clock(e.t)}</time>
       <i class="fa-solid ${EV_ICON[e.kind] || "fa-circle-info"}"></i><span>${esc(e.text)}</span></div>`;
   }).join("") || `<div class="muted" style="padding:6px 0">${evFilter === "all" ? "No activity yet." : "Nothing of this kind yet."}</div>`;
 }
