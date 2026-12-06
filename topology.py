@@ -96,7 +96,8 @@ def _relationship_assessment(node: dict) -> tuple[str, str]:
     if source == "manual":
         return "high", "Parent selected manually"
     if node.get("hypervisor_relationship"):
-        provider = str(node["hypervisor_relationship"].get("provider") or "hypervisor").upper()
+        provider = str(node["hypervisor_relationship"].get("provider") or "hypervisor").lower()
+        provider = "VMware vSphere" if provider == "vmware" else "Proxmox" if provider == "proxmox" else provider.title()
         return "high", f"Physical attachment retained; guest-to-host ownership confirmed by the {provider} API"
     if source == "unifi":
         return "high", "Attachment reported by the UniFi controller"
