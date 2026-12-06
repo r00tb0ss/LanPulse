@@ -159,20 +159,28 @@ class VMwareProviderTests(unittest.TestCase):
                               deviceInfo=SimpleNamespace(label="Network adapter 1"),
                               backing=SimpleNamespace(deviceName="VM Network",
                                                       port=SimpleNamespace(portgroupKey="pg-42")))
-        datastore = SimpleNamespace(info=SimpleNamespace(name="datastore1"))
-        vm = SimpleNamespace(
-            config=SimpleNamespace(name="Ubuntu", instanceUuid="vm-uuid", uuid="uuid",
-                                   guestFullName="Ubuntu Linux", guestId="ubuntu64Guest",
-                                   hardware=SimpleNamespace(device=[nic])),
-            runtime=SimpleNamespace(powerState="poweredOn", host=SimpleNamespace(name="esxi.lab")),
-            summary=SimpleNamespace(guest=SimpleNamespace(ipAddress="192.168.0.22")),
-            datastore=[datastore],
+        config = SimpleNamespace(name="Ubuntu", instanceUuid="vm-uuid", uuid="uuid",
+                                 guestFullName="Ubuntu Linux", guestId="ubuntu64Guest",
+                                 hardware=SimpleNamespace(device=[nic]),
+                                 datastoreUrl=[SimpleNamespace(name="datastore1")])
+        vm = object()
+        props = [
+            SimpleNamespace(name="name", val="Ubuntu"),
+            SimpleNamespace(name="config", val=config),
+            SimpleNamespace(name="runtime.powerState", val="poweredOn"),
+            SimpleNamespace(name="runtime.host.name", val="esxi.lab"),
+            SimpleNamespace(name="summary.guest.ipAddress", val="192.168.0.22"),
+        ]
+        view = SimpleNamespace(Destroy=MagicMock())
+        page = SimpleNamespace(objects=[SimpleNamespace(obj=vm, propSet=props)], token=None)
+        collector = SimpleNamespace(
+            RetrievePropertiesEx=MagicMock(return_value=page),
+            ContinueRetrievePropertiesEx=MagicMock(),
         )
-        view = SimpleNamespace(view=[vm], Destroy=MagicMock())
         content = SimpleNamespace(
             about=SimpleNamespace(apiType="HostAgent"),
             viewManager=SimpleNamespace(CreateContainerView=MagicMock(return_value=view)),
-            rootFolder=object(),
+            propertyCollector=collector, rootFolder=object(),
         )
         service = SimpleNamespace(RetrieveContent=MagicMock(return_value=content))
         connect_module = ModuleType("pyVim.connect")
@@ -180,8 +188,16 @@ class VMwareProviderTests(unittest.TestCase):
         connect_module.Disconnect = MagicMock()
         pyvim_module = ModuleType("pyVim")
         pyvim_module.__path__ = []
+        factory = lambda **kwargs: SimpleNamespace(**kwargs)
+        property_collector = SimpleNamespace(
+            TraversalSpec=factory, ObjectSpec=factory, PropertySpec=factory,
+            FilterSpec=factory, RetrieveOptions=factory,
+        )
         pyvmomi_module = ModuleType("pyVmomi")
-        pyvmomi_module.vim = SimpleNamespace(VirtualMachine=object)
+        pyvmomi_module.vim = SimpleNamespace(
+            VirtualMachine=object, view=SimpleNamespace(ContainerView=object),
+            PropertyCollector=property_collector,
+        )
         with patch.dict("sys.modules", {
             "pyVim": pyvim_module, "pyVim.connect": connect_module, "pyVmomi": pyvmomi_module,
         }):
@@ -195,6 +211,7 @@ class VMwareProviderTests(unittest.TestCase):
         self.assertEqual(result[0]["datastores"], ["datastore1"])
         view.Destroy.assert_called_once()
         connect_module.Disconnect.assert_called_once_with(service)
+        collector.RetrievePropertiesEx.assert_called_once()
 
     def test_missing_optional_sdk_is_reported_cleanly(self):
         provider = self.provider()
