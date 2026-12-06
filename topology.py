@@ -10,8 +10,9 @@ builds that picture from the best source available, in this order:
      VLANs, and each switch's and access point's uplink,
   3. where UniFi last saw it, for a device UniFi doesn't list right now (switched off or asleep),
   4. a sensible default: everything else hangs off the gateway.
-Virtual machines (told apart by their network card's address prefix, BC:24:11 for Proxmox) are then moved under the
-host they run on, when it is clear which host that is.
+Virtual machines are placed under their host when an API confirms the guest NIC and host relationship (Proxmox
+or VMware), or when conservative network-card and switch-port evidence identifies a single unambiguous host.
+API-confirmed placement takes precedence over heuristics; manual choices always win.
 Devices are also grouped into zones (VLANs or subnets). Nothing here changes anything on your network.
 """
 from __future__ import annotations
