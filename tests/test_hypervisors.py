@@ -32,6 +32,10 @@ class ProxmoxProviderTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             ProxmoxProvider("203.0.113.10", TOKEN)
         with self.assertRaises(ValueError):
+            ProxmoxProvider("0.0.0.0", TOKEN)
+        with self.assertRaises(ValueError):
+            ProxmoxProvider("127.0.0.1", TOKEN)
+        with self.assertRaises(ValueError):
             ProxmoxProvider("192.168.0.115", "not-a-token")
 
     def test_ipv6_host_is_bracketed_in_api_url(self):
