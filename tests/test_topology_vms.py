@@ -144,3 +144,36 @@ class VmTopology(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class RelationshipEvidence(unittest.TestCase):
+    def test_direct_controller_evidence_is_high_confidence(self):
+        devices = [dev("gw", GW, "UDM", is_gateway=True), dev("sw", SW, "Agg"),
+                   dev("pc", "10:20:30:00:00:10", "workstation")]
+        _, nodes = build(devices, [wired("10:20:30:00:00:10", 8)], tmp=tempfile.mkdtemp())
+        self.assertEqual(nodes["pc"]["relationship_confidence"], "high")
+        self.assertIn("UniFi controller", nodes["pc"]["relationship_evidence"])
+
+    def test_gateway_fallback_is_explicitly_low_confidence(self):
+        devices = [dev("gw", GW, "UDM", is_gateway=True), dev("pc", "10:20:30:00:00:10", "workstation")]
+        _, nodes = build(devices, [], tmp=tempfile.mkdtemp())
+        self.assertEqual(nodes["pc"]["parent"], "gw")
+        self.assertEqual(nodes["pc"]["relationship_confidence"], "low")
+        self.assertIn("fallback", nodes["pc"]["relationship_evidence"])
+
+    def test_manual_parent_is_high_confidence(self):
+        devices = [dev("gw", GW, "UDM", is_gateway=True), dev("sw", SW, "Agg"),
+                   dev("pc", "10:20:30:00:00:10", "workstation")]
+        state = {"manual": {"pc": {"parent": "sw", "role": "auto", "medium": "auto", "zone": ""}}}
+        _, nodes = build(devices, [], state=state, tmp=tempfile.mkdtemp())
+        self.assertEqual(nodes["pc"]["relationship_confidence"], "high")
+        self.assertEqual(nodes["pc"]["relationship_evidence"], "Parent selected manually")
+
+    def test_vm_heuristic_is_medium_confidence(self):
+        devices = [dev("gw", GW, "UDM", is_gateway=True), dev("sw", SW, "Agg"),
+                   dev("pve", "AC:1F:6B:00:00:01", "DL360G7Proxmox"),
+                   dev("vm", "BC:24:11:00:00:01", "guest")]
+        clients = [wired("AC:1F:6B:00:00:01", 3), wired("BC:24:11:00:00:01", 3)]
+        _, nodes = build(devices, clients, tmp=tempfile.mkdtemp())
+        self.assertEqual(nodes["vm"]["source"], "vm")
+        self.assertEqual(nodes["vm"]["relationship_confidence"], "medium")
