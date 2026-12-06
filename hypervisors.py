@@ -33,8 +33,11 @@ class ProxmoxProvider:
     """Read VM and container inventory from a Proxmox VE cluster API."""
 
     def __init__(self, host: str, token: str, verify_tls: bool = True, timeout: float = 8.0):
+        raw_host = str(host or "").strip()
+        if "%" in raw_host:
+            raise ValueError("Use an unscoped private IP address for the Proxmox API host.")
         try:
-            address = ipaddress.ip_address(str(host or "").strip())
+            address = ipaddress.ip_address(raw_host)
         except ValueError as exc:
             raise ValueError("Proxmox host must be a private or link-local IP address.") from exc
         private_networks = (
