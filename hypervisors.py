@@ -108,7 +108,10 @@ class ProxmoxProvider:
         if not isinstance(rows, list):
             raise HypervisorError("Proxmox node inventory was not a list.")
         result = []
-        for row in rows[:256]:
+        if len(rows) > 256:
+            raise HypervisorError(
+                "Proxmox cluster has more than 256 nodes; refusing to return incomplete node inventory.")
+        for row in rows:
             if not isinstance(row, dict):
                 continue
             name = str(row.get("node") or "")
@@ -121,8 +124,12 @@ class ProxmoxProvider:
         rows = self._get("/cluster/resources?type=vm")
         if not isinstance(rows, list):
             raise HypervisorError("Proxmox VM inventory was not a list.")
+        if len(rows) > 2000:
+            raise HypervisorError(
+                "Proxmox cluster inventory exceeds the supported limit of 2000 guests; "
+                "refusing to return an incomplete inventory.")
         selected = []
-        for row in rows[:2000]:
+        for row in rows:
             if not isinstance(row, dict):
                 continue
             kind = str(row.get("type") or "")
@@ -313,7 +320,7 @@ class VMwareProvider:
                         host_names[host_id] = str(host_props["name"])[:128]
 
             guests = []
-            for item in objects[:2000]:
+            for item in objects:
                 props = {str(prop.name): prop.val for prop in (getattr(item, "propSet", []) or [])}
                 host_ref = props.get("runtime.host")
                 host_id = str(getattr(host_ref, "_moId", "") or "") if host_ref is not None else ""
