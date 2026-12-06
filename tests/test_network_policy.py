@@ -81,6 +81,17 @@ class ManagedNetworkPolicyTests(unittest.TestCase):
         self.assertEqual(result["eligible"], [])
         self.assertEqual(result["unavailable"][0]["status"], "unavailable")
 
+    def test_manual_network_refuses_equally_specific_routes_without_interface_pin(self):
+        manual = [{"id": "manual-a", "source": "manual", "cidr": "10.30.1.0/24",
+                   "iface": "", "approved": True, "enabled": True}]
+        inventory = {"networks": [
+            {"id": "route-a", "cidr": "10.30.0.0/16", "iface": "eth0", "kind": "routed"},
+            {"id": "route-b", "cidr": "10.30.0.0/16", "iface": "eth1", "kind": "routed"},
+        ]}
+        result = scan_eligibility(manual, inventory)
+        self.assertEqual(result["eligible"], [])
+        self.assertIn("multiple equally specific routes", result["unavailable"][0]["reason"])
+
     def test_overlapping_enabled_networks_require_explicit_confirmation_on_both(self):
         configured = [
             {"id": "net-lan", "cidr": "192.168.1.0/24", "iface": "eth0", "source": "interface", "approved": True, "enabled": True},
