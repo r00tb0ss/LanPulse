@@ -254,6 +254,7 @@ class VMwareProvider:
                     "status": str(getattr(runtime, "powerState", "unknown") or "unknown")[:32],
                     "guest_os": str(getattr(config, "guestFullName", "") or getattr(config, "guestId", ""))[:128],
                     "guest_ip": str(getattr(guest_summary, "ipAddress", "") or "")[:64],
+                    "hypervisor_name": str(getattr(getattr(runtime, "host", None), "name", "") or "")[:128],
                     "macs": self._macs(getattr(getattr(config, "hardware", None), "device", [])),
                     "datastores": datastore_names,
                 })
