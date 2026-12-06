@@ -290,6 +290,12 @@ echo "==> Creating Python environment"
 python3 -m venv "$DEST/venv"
 "$DEST/venv/bin/pip" install -q --upgrade pip
 "$DEST/venv/bin/pip" install -q -r "$DEST/requirements.txt"
+# VMware inventory is optional. Current pyVmomi releases require Python 3.10+; keep core LanPulse installable on older supported distros.
+if "$DEST/venv/bin/python" -c 'import sys; raise SystemExit(sys.version_info < (3, 10))'; then
+  "$DEST/venv/bin/pip" install -q "pyvmomi>=8.0.3.0,<9" || echo "    VMware inventory SDK could not be installed; core LanPulse will still work."
+else
+  echo "    VMware inventory requires Python 3.10+; skipping optional pyVmomi install."
+fi
 # Optional: PDF reports. Without it the HTML reports still work and can be saved as PDF from the browser's print dialog.
 "$DEST/venv/bin/pip" install -q "reportlab>=4.0" || echo "    note: reportlab not installed; reports stay available as printable HTML."
 # Populate YARA Forge Core on first install/upgrade; keep the install working if upstream is temporarily unavailable.
