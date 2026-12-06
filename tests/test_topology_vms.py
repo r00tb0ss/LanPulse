@@ -230,6 +230,71 @@ class SnmpTopologyResolution(unittest.TestCase):
         self.assertEqual(_lldp_chassis_ip(bytes([1, 192, 168, 0, 2]), 4), "")
 
 
+
+class ProxmoxTopologyEvidence(unittest.TestCase):
+    def test_api_reported_guest_nic_maps_to_unique_node_host_with_high_confidence(self):
+        devices = [
+            dev("gw", GW, "Gateway", is_gateway=True, ip="192.168.0.1"),
+            dev("pve", "AC:1F:6B:00:00:01", "pve", hostname="pve", ip="192.168.0.115"),
+            dev("vm1", "BC:24:11:00:00:01", "guest", ip="192.168.0.44"),
+        ]
+        nm = SimpleNamespace(devices={d["id"]: d for d in devices},
+                             label=lambda d: d.get("name") or d["ip"], net={})
+        t = Topology(nm, Path(tempfile.mkdtemp()) / "pve-topology.json")
+        t.set_hypervisors([{
+            "provider": "proxmox", "host": "192.168.0.115", "node": "pve",
+            "vmid": 101, "name": "guest-101", "kind": "vm", "status": "running",
+            "macs": [{"mac": "bc:24:11:00:00:01", "interface": "net0", "bridge": "vmbr0"}],
+        }], {"configured": True, "ok": True, "guests": 1})
+        nodes = {n["id"]: n for n in t.build()["nodes"]}
+        self.assertEqual(nodes["vm1"]["parent"], "pve")
+        self.assertEqual(nodes["vm1"]["source"], "proxmox")
+        self.assertEqual(nodes["vm1"]["link"]["how"], "api")
+        self.assertEqual(nodes["vm1"]["relationship_confidence"], "high")
+        self.assertIn("Proxmox API", nodes["vm1"]["relationship_evidence"])
+        self.assertEqual(nodes["pve"]["kind"], "host")
+        self.assertEqual(t.build()["sources"]["hypervisors"]["guests"], 1)
+
+    def test_multi_node_cluster_does_not_guess_host_from_shared_endpoint(self):
+        devices = [
+            dev("gw", GW, "Gateway", is_gateway=True, ip="192.168.0.1"),
+            dev("pve-a", "AC:1F:6B:00:00:01", "node-a", ip="192.168.0.115"),
+            dev("pve-b", "AC:1F:6B:00:00:02", "node-b", ip="192.168.0.116"),
+            dev("vm1", "BC:24:11:00:00:01", "guest"),
+        ]
+        nm = SimpleNamespace(devices={d["id"]: d for d in devices},
+                             label=lambda d: d.get("name") or d["ip"], net={})
+        t = Topology(nm, Path(tempfile.mkdtemp()) / "pve-cluster.json")
+        t.set_hypervisors([
+            {"provider": "proxmox", "host": "192.168.0.115", "node": "unknown-node",
+             "vmid": 101, "macs": [{"mac": "bc:24:11:00:00:01"}]},
+            {"provider": "proxmox", "host": "192.168.0.115", "node": "another-node",
+             "vmid": 102, "macs": [{"mac": "bc:24:11:00:00:01"}]},
+        ])
+        nodes = {n["id"]: n for n in t.build()["nodes"]}
+        self.assertNotIn(nodes["vm1"]["source"], ("proxmox",))
+        self.assertEqual(nodes["vm1"]["relationship_confidence"], "low")
+
+    def test_manual_guest_parent_is_never_overridden_by_api(self):
+        devices = [
+            dev("gw", GW, "Gateway", is_gateway=True),
+            dev("pve", "AC:1F:6B:00:00:01", "pve", hostname="pve", ip="192.168.0.115"),
+            dev("vm1", "BC:24:11:00:00:01", "guest"),
+            dev("sw", SW, "switch"),
+        ]
+        nm = SimpleNamespace(devices={d["id"]: d for d in devices},
+                             label=lambda d: d.get("name") or d["ip"], net={})
+        t = Topology(nm, Path(tempfile.mkdtemp()) / "pve-manual.json")
+        t.set_manual("vm1", "sw")
+        t.set_hypervisors([{
+            "provider": "proxmox", "host": "192.168.0.115", "node": "pve",
+            "vmid": 101, "macs": [{"mac": "bc:24:11:00:00:01"}],
+        }])
+        nodes = {n["id"]: n for n in t.build()["nodes"]}
+        self.assertEqual(nodes["vm1"]["parent"], "sw")
+        self.assertEqual(nodes["vm1"]["source"], "manual")
+
+
 if __name__ == "__main__":
     unittest.main()
 
