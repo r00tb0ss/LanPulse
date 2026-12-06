@@ -6,6 +6,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from topology import Topology, vm_platform, host_platforms
+from snmpdisc import _lldp_chassis_ip
 
 SW, GW = "24:5A:4C:00:00:01", "24:5A:4C:00:00:FF"
 
@@ -190,6 +191,43 @@ class SnmpTopologyResolution(unittest.TestCase):
         nodes = self._topology(devices, snmp)
         self.assertEqual(nodes["host"]["parent"], "gw")
         self.assertEqual(nodes["host"]["source"], "inferred")
+
+
+
+
+    def test_lldp_neighbor_can_match_by_unique_system_name(self):
+        switch_mac = "24:5A:4C:00:00:11"
+        devices = [
+            dev("gw", GW, "Gateway", is_gateway=True, ip="192.168.0.1"),
+            dev("sw", switch_mac, "access-switch", is_switch=True, ip="192.168.0.2"),
+        ]
+        nodes = self._topology(devices, {
+            "192.168.0.1": {"lldp": [{"local_port": "port 24", "chassis_mac": "",
+                                       "chassis_ip": "", "sys_name": "ACCESS-SWITCH"}], "fdb": []},
+            "192.168.0.2": {"lldp": [], "fdb": []},
+        })
+        self.assertEqual(nodes["sw"]["parent"], "gw")
+        self.assertEqual(nodes["sw"]["source"], "snmp")
+
+    def test_lldp_neighbor_can_match_by_chassis_ip(self):
+        switch_mac = "24:5A:4C:00:00:11"
+        devices = [
+            dev("gw", GW, "Gateway", is_gateway=True, ip="192.168.0.1"),
+            dev("sw", switch_mac, "access-switch", is_switch=True, ip="192.168.0.2"),
+        ]
+        nodes = self._topology(devices, {
+            "192.168.0.1": {"lldp": [{"local_port": "port 24", "chassis_mac": "",
+                                       "chassis_ip": "192.168.0.2", "sys_name": ""}], "fdb": []},
+            "192.168.0.2": {"lldp": [], "fdb": []},
+        })
+        self.assertEqual(nodes["sw"]["parent"], "gw")
+        self.assertEqual(nodes["sw"]["link"]["port"], "port 24")
+
+    def test_lldp_network_address_chassis_id_decoding(self):
+        self.assertEqual(_lldp_chassis_ip(bytes([1, 192, 168, 0, 2]), 5), "192.168.0.2")
+        self.assertEqual(_lldp_chassis_ip(bytes([2]) + bytes.fromhex("20010db8000000000000000000000001"), 5),
+                         "2001:db8::1")
+        self.assertEqual(_lldp_chassis_ip(bytes([1, 192, 168, 0, 2]), 4), "")
 
 
 if __name__ == "__main__":
