@@ -1126,7 +1126,15 @@ class LanPulse:
                                     segment.pop(mac, None)
                         else:
                             segment = await asyncio.to_thread(routed_ip_sweep, cidr, network_id, iface)
-                        found.update(segment)
+                        for key, device in segment.items():
+                            previous = found.get(key)
+                            if previous:
+                                previous_networks = previous.get("network_ids") or ([previous["network_id"]] if previous.get("network_id") else [])
+                                device_networks = device.get("network_ids") or ([device["network_id"]] if device.get("network_id") else [])
+                                found[key] = {**previous, **device,
+                                              "network_ids": list(dict.fromkeys([*previous_networks, *device_networks]))}
+                            else:
+                                found[key] = device
                     primary = next((n for n in gate["eligible"]
                                     if n.get("cidr") == self.net.get("subnet") and
                                     n.get("iface") == self.net.get("iface") and n["scan_method"] == "arp"), None)
