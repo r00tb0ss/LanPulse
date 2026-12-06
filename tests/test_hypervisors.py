@@ -110,6 +110,19 @@ class ProxmoxProviderTests(unittest.TestCase):
                 {"node": "pve-b", "status": "offline"},
             ])
 
+    def test_inventory_records_full_cluster_node_count(self):
+        provider = self.provider()
+        rows = [{"type": "qemu", "vmid": 101, "node": "pve-a", "name": "dns"}]
+        with patch.object(provider, "_get", side_effect=[
+            [{"node": "pve-a"}, {"node": "pve-b"}],
+            rows,
+            {"net0": "virtio=BC:24:11:00:00:01,bridge=vmbr0"},
+        ]):
+            inventory = provider.inventory()
+        self.assertEqual(len(inventory), 1)
+        self.assertEqual(inventory[0]["cluster_node_count"], 2)
+        self.assertEqual(inventory[0]["node"], "pve-a")
+
     def test_rejects_unexpected_inventory_shape(self):
         provider = self.provider()
         with patch.object(provider, "_get", side_effect=[[], {"unexpected": True}]):
