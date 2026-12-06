@@ -694,10 +694,12 @@ function onLocalSummary(L) {
   (L.events || []).slice().reverse().forEach((e) => { if (e.t * 1000 > cutoff) noteLocalEvent(e); });
   syncMap(JSON.parse(layoutKey || "{}"));
   renderLocalCard();
+  if (typeof setLocalThreatActivity === "function") setLocalThreatActivity(L.events || []);
 }
 function addLocalEvent(e) {
   noteLocalEvent(e);
   if (localSummary) { localSummary.events = [e, ...(localSummary.events || [])].slice(0, 60); localSummary.count++; }
+  if (typeof setLocalThreatActivity === "function") setLocalThreatActivity(localSummary?.events || [e]);
   renderLocalCard();
   syncMap(JSON.parse(layoutKey || "{}"));
   renderAltViews();
