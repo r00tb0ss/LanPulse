@@ -378,17 +378,6 @@ function topoSvg(L, T, opts = {}) {
       ${dd ? topoRateLabel(dd, (a.cx + b.cx) / 2 + 8, my + 17, "start") : ""}
       ${topoLinkLabel(n) ? `<text class="tp-d" x="${(a.cx + b.cx) / 2 + 8}" y="${my + 4}" font-size="10.5" fill="${T.onStage}">${esc(topoLinkLabel(n))}</text>` : ""}</g>`);
   }
-  // API-confirmed hypervisor ownership is a secondary relationship: keep the
-  // physical switch/controller cable as the primary tree edge.
-  const hostPositions = new Map(L.headers.map((h) => [h.node.id, h]));
-  for (const c of L.chips) {
-    const rel = c.node.hypervisor_relationship, host = rel && hostPositions.get(rel.host_id);
-    if (!host) continue;
-    const x1 = host.cx, y1 = host.y + S.hh, x2 = c.x + S.cw / 2, y2 = c.y;
-    const mid = y1 + (y2 - y1) * 0.52;
-    const color = rel.provider === "vmware" ? "#a78bfa" : "#38bdf8";
-    out.push(`<path d="M${x1},${y1} C${x1},${mid} ${x2},${mid} ${x2},${y2}" fill="none" stroke="${color}" stroke-width="2" stroke-dasharray="6 5" opacity=".9" pointer-events="none"/>`);
-  }
   // blocks of devices
   for (const b of L.blocks) {
     const owner = b.parent.node, wifi = b.list.filter((n) => (n.link || {}).medium === "wifi").length;
@@ -401,6 +390,18 @@ function topoSvg(L, T, opts = {}) {
         <text x="${b.x + b.w / 2}" y="${b.y + b.h - 15}" font-size="11" text-anchor="middle" fill="${T.accentText}">Show ${b.more} more</text></g>` : ""}
       ${b.all && b.total > S.maxChips ? `<g class="tp-more" data-less="${esc(owner.id)}" cursor="pointer"><rect x="${b.x + S.pad}" y="${b.y + b.h - 30}" width="${b.w - S.pad * 2}" height="22" rx="8" fill="${T.panel}" stroke="${T.border2}"/>
         <text x="${b.x + b.w / 2}" y="${b.y + b.h - 15}" font-size="11" text-anchor="middle" fill="${T.accentText}">Show fewer</text></g>` : ""}</g>`);
+  }
+  // API-confirmed hypervisor ownership is a secondary relationship: keep the
+  // physical switch/controller cable as the primary tree edge. Draw these after
+  // group backgrounds so Reset (which restores the grouped layout) cannot hide them.
+  const hostPositions = new Map(L.headers.map((h) => [h.node.id, h]));
+  for (const c of L.chips) {
+    const rel = c.node.hypervisor_relationship, host = rel && hostPositions.get(rel.host_id);
+    if (!host) continue;
+    const x1 = host.cx, y1 = host.y + S.hh, x2 = c.x + S.cw / 2, y2 = c.y;
+    const mid = y1 + (y2 - y1) * 0.52;
+    const color = rel.provider === "vmware" ? "#a78bfa" : "#38bdf8";
+    out.push(`<path d="M${x1},${y1} C${x1},${mid} ${x2},${mid} ${x2},${y2}" fill="none" stroke="${color}" stroke-width="2" stroke-dasharray="6 5" opacity=".9" pointer-events="none"/>`);
   }
   // one link per device (spread view): thickness and flow follow its traffic
   if (TOPO.spread) {
