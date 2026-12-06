@@ -84,6 +84,11 @@ class NetworkInventoryTests(unittest.TestCase):
         self.assertIn("-sn", run.call_args.args[0])
         self.assertEqual(run.call_args.args[0][-1], "10.20.1.0/24")
 
+    def test_routed_ip_sweep_rejects_nonzero_nmap_exit(self):
+        with patch("subprocess.run", return_value=SimpleNamespace(stdout="<nmaprun/>", stderr="permission denied", returncode=1)):
+            with self.assertRaisesRegex(RuntimeError, "status 1"):
+                routed_ip_sweep("10.20.1.0/24", "route-1")
+
     def test_routed_ip_sweep_rejects_oversized_and_public_ranges(self):
         with self.assertRaises(ValueError):
             routed_ip_sweep("10.0.0.0/8", "route-1")
