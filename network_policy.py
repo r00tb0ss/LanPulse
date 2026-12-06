@@ -111,20 +111,52 @@ def scan_eligibility(configured, inventory):
     This is intentionally a gate, not a scanner: callers must use the returned scan_method
     and must not fall back to a different interface when a configured route disappears.
     """
-    current = {str(x.get("id")): x for x in (inventory or {}).get("networks", [])
-               if isinstance(x, dict) and x.get("id")}
+    current = [x for x in (inventory or {}).get("networks", []) if isinstance(x, dict) and x.get("id")]
+    by_id = {str(x.get("id")): x for x in current}
     eligible, unavailable = [], []
+    candidates = []
     for item in configured or []:
         if not isinstance(item, dict) or not item.get("enabled") or not item.get("approved"):
             continue
         ident = str(item.get("id") or "")
-        live = current.get(ident)
-        if not live or str(live.get("cidr")) != str(item.get("cidr")) or str(live.get("iface") or "") != str(item.get("iface") or ""):
+        live = by_id.get(ident)
+        if item.get("source") == "manual":
+            try:
+                target = ipaddress.ip_network(str(item.get("cidr")), strict=False)
+            except ValueError:
+                target = None
+            matches = []
+            if target:
+                for route in current:
+                    try:
+                        routed = ipaddress.ip_network(str(route.get("cidr")), strict=False)
+                    except ValueError:
+                        continue
+                    if (routed.version == target.version and target.subnet_of(routed) and
+                            (not item.get("iface") or str(item.get("iface")) == str(route.get("iface") or ""))):
+                        matches.append((routed.prefixlen, route))
+            live = max(matches, key=lambda pair: pair[0])[1] if matches else None
+        if (not live or
+                (item.get("source") != "manual" and str(live.get("cidr")) != str(item.get("cidr"))) or
+                (item.get("source") != "manual" and str(live.get("iface") or "") != str(item.get("iface") or ""))):
             unavailable.append({**item, "status": "unavailable", "reason": "The configured network or route is no longer present; scanning is paused."})
             continue
         method = "arp" if live.get("kind") == "direct" else "routed" if live.get("kind") == "routed" else ""
         if not method:
             unavailable.append({**item, "status": "unavailable", "reason": "The current network has no supported discovery path."})
             continue
-        eligible.append({**item, "scan_method": method, "status": "ready"})
+        candidates.append(({**item, "scan_method": method, "status": "ready"}, ipaddress.ip_network(str(item["cidr"]), strict=False)))
+    blocked = set()
+    for i, (left, a) in enumerate(candidates):
+        for right, b in candidates[i + 1:]:
+            if a.version == b.version and a.overlaps(b) and not (
+                    left.get("overlap_confirmed") and right.get("overlap_confirmed")):
+                blocked.add(left["id"])
+                blocked.add(right["id"])
+    for item, _net in candidates:
+        if item["id"] in blocked:
+            unavailable.append({**item, "status": "overlap-review-required",
+                                "reason": "This range overlaps another enabled network. Confirm the overlap on both entries before scanning."})
+        else:
+            eligible.append(item)
     return {"eligible": eligible, "unavailable": unavailable}
