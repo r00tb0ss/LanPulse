@@ -514,8 +514,8 @@ def analyze_attack_intelligence(commands: list[str], logins: list[dict] | None =
 #  veto: text showing the file is something ordinary, which turns off the weak route only)
 FAMILY_HINTS = [
     ("Mirai-style IoT botnet",
-     r"mirai|TSource Engine Query|LCOGQGPTGP|dvrHelper|(?-i:/bin/busybox\s+[A-Z]{4,10}\b)",
-     [r"/dev/(?:misc/)?watchdog", r"/bin/busybox", r"/proc/net/tcp", r"\btftp\b"], 2,
+     r"TSource Engine Query|LCOGQGPTGP|dvrHelper|(?-i:/bin/busybox\s+[A-Z]{4,10}\b)",
+     [r"/dev/(?:misc/)?watchdog", r"/bin/busybox", r"/proc/net/tcp", r"\btftp\b"], 3,
      r"BusyBox v\d|/etc/rc\.common|/lib/functions\.sh"),
     ("Gafgyt / Bashlite-style botnet",
      r"gafgyt|bashlite|lizkebab|torlus|(?-i:LOLNOGTFO|KILLATTK|BOTKILL|UDPRAW|STDHEX)", None, 0, None),
@@ -581,8 +581,25 @@ def _has_irc_c2_evidence(text: str) -> bool:
                 re.search(r"kaiten|(?-i:TSUNAMI\s+<)", text, re.I) and message)
 
 
+def _has_mirai_style_evidence(text: str, strong_hit, weak, need: int, veto) -> bool:
+    """Avoid calling generic Linux/IoT downloaders Mirai from a filename or common BusyBox strings."""
+    if strong_hit:
+        return True
+    if veto and veto.search(text):
+        return False
+    weak_count = sum(1 for marker in weak if marker.search(text))
+    downloader = re.search(r"\b(?:wget|curl|tftp|ftpget)\b", text, re.I)
+    launcher = re.search(r"\b(?:chmod\s+[+0-7]*x|(?:ba)?sh\s+[^\n;]+|\./[\w.-]+)", text, re.I)
+    iot_markers = sum(bool(re.search(pattern, text, re.I)) for pattern in (
+        r"/dev/(?:misc/)?watchdog", r"/bin/busybox", r"/proc/net/tcp", r"\btftp\b"))
+    named_mirai = bool(re.search(r"(?:^|[/_.\\s-])mirai(?:[_.-]|$)", text, re.I))
+    # Require an actual downloader/launcher chain plus multiple IoT-specific signals.
+    return bool(downloader and launcher and iot_markers >= 2 and
+                (named_mirai or weak_count >= need))
+
+
 def family_hints(text: str) -> list[str]:
-    """Family labels backed by family-specific markers; IRC also requires protocol evidence."""
+    """Family labels backed by family-specific markers; IRC and Mirai require corroborating evidence."""
     out, cleaned = [], None
     for lab, strong, weak, need, veto in _FAMILY:
         if lab == "IRC-controlled Linux botnet" and not _has_irc_c2_evidence(text):
@@ -592,6 +609,11 @@ def family_hints(text: str) -> list[str]:
             if cleaned is None:
                 cleaned = _without_kill_lines(text)
             hit = strong.search(cleaned)
+        if lab == "Mirai-style IoT botnet":
+            if not _has_mirai_style_evidence(text, hit, weak, need, veto):
+                continue
+            out.append(lab)
+            continue
         if hit or (weak and not (veto and veto.search(text))
                                    and sum(1 for w in weak if w.search(text)) >= need):
             out.append(lab)
