@@ -260,7 +260,7 @@ class VMwareTopologyEvidence(unittest.TestCase):
             dev("gw", GW, "Gateway", is_gateway=True, ip="192.168.0.1"),
             dev("vcenter", "00:50:56:aa:bb:cc", "vcenter", ip="192.168.0.10"),
             dev("esxi-a", "00:50:56:aa:bb:01", "esxi-a", hostname="esxi-a"),
-            dev("esxi-b", "00:50:56:aa:bb:02", "esxi-b", hostname="esxi-b"),
+            dev("esxi-b", "00:50:56:aa:bb:02", "server-b", hostname="server-b"),
             dev("guest", "00:0c:29:11:22:33", "guest"),
         ]
         nm = SimpleNamespace(devices={d["id"]: d for d in devices},
@@ -268,7 +268,7 @@ class VMwareTopologyEvidence(unittest.TestCase):
         t = Topology(nm, Path(tempfile.mkdtemp()) / "vmware-vcenter-match.json")
         t.set_hypervisors([{
             "provider": "vmware", "host": "192.168.0.10", "api_type": "VirtualCenter",
-            "hypervisor_name": "esxi-b", "name": "Ubuntu guest",
+            "hypervisor_name": "server-b", "name": "Ubuntu guest",
             "macs": [{"mac": "00:0c:29:11:22:33"}],
         }], {"configured": True, "ok": True, "guests": 1})
         nodes = {n["id"]: n for n in t.build()["nodes"]}
