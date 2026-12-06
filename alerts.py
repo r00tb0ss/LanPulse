@@ -209,7 +209,7 @@ def masked(s: dict) -> dict:
     if out.get("snmp", {}).get("community"):
         out["snmp"]["community"] = MASK
     for item in out.get("hypervisors", {}).get("proxmox", []):
-        if item.get("token"):
+        if isinstance(item, dict) and item.get("token"):
             item["token"] = MASK
     return out
 
