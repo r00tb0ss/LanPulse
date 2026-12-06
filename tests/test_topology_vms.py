@@ -368,6 +368,27 @@ class ProxmoxTopologyEvidence(unittest.TestCase):
         self.assertNotIn(nodes["vm1"]["source"], ("proxmox",))
         self.assertEqual(nodes["vm1"]["relationship_confidence"], "low")
 
+    def test_partial_guest_inventory_does_not_mislabel_multinode_cluster_as_single_node(self):
+        devices = [
+            dev("gw", GW, "Gateway", is_gateway=True, ip="192.168.0.1"),
+            dev("pve-a", "AC:1F:6B:00:00:01", "node-a", ip="192.168.0.115"),
+            dev("pve-b", "AC:1F:6B:00:00:02", "node-b", ip="192.168.0.116"),
+            dev("vm1", "BC:24:11:00:00:01", "guest"),
+        ]
+        nm = SimpleNamespace(devices={d["id"]: d for d in devices},
+                             label=lambda d: d.get("name") or d["ip"], net={})
+        t = Topology(nm, Path(tempfile.mkdtemp()) / "pve-partial-cluster.json")
+        # Only one node currently has guests, but the provider has confirmed
+        # that the cluster itself contains two nodes.
+        t.set_hypervisors([{
+            "provider": "proxmox", "host": "192.168.0.115", "node": "unseen-node",
+            "cluster_node_count": 2, "vmid": 101,
+            "macs": [{"mac": "bc:24:11:00:00:01"}],
+        }])
+        nodes = {n["id"]: n for n in t.build()["nodes"]}
+        self.assertNotEqual(nodes["vm1"]["source"], "proxmox")
+        self.assertEqual(nodes["vm1"]["relationship_confidence"], "low")
+
     def test_manual_guest_parent_is_never_overridden_by_api(self):
         devices = [
             dev("gw", GW, "Gateway", is_gateway=True),
