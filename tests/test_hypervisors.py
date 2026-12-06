@@ -113,6 +113,20 @@ class ProxmoxProviderTests(unittest.TestCase):
             with self.assertRaises(HypervisorError):
                 provider.inventory()
 
+    def test_rejects_truncated_proxmox_guest_inventory(self):
+        provider = self.provider()
+        rows = [{"type": "qemu", "vmid": n + 1, "node": "pve-a"} for n in range(2001)]
+        with patch.object(provider, "_get", return_value=rows):
+            with self.assertRaisesRegex(HypervisorError, "incomplete inventory"):
+                provider.inventory()
+
+    def test_rejects_truncated_proxmox_node_inventory(self):
+        provider = self.provider()
+        rows = [{"node": f"pve-{n}", "status": "online"} for n in range(257)]
+        with patch.object(provider, "_get", return_value=rows):
+            with self.assertRaisesRegex(HypervisorError, "incomplete node inventory"):
+                provider.nodes()
+
 
 if __name__ == "__main__":
     unittest.main()
