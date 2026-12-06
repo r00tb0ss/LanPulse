@@ -141,7 +141,14 @@ def scan_eligibility(configured, inventory):
                 (item.get("source") != "manual" and str(live.get("iface") or "") != str(item.get("iface") or ""))):
             unavailable.append({**item, "status": "unavailable", "reason": "The configured network or route is no longer present; scanning is paused."})
             continue
+        try:
+            target_net = ipaddress.ip_network(str(item.get("cidr")), strict=False)
+        except ValueError:
+            target_net = None
         method = "arp" if live.get("kind") == "direct" else "routed" if live.get("kind") == "routed" else ""
+        if target_net is None or target_net.version != 4:
+            unavailable.append({**item, "status": "unsupported", "reason": "Active discovery currently supports private IPv4 ranges only."})
+            continue
         if not method:
             unavailable.append({**item, "status": "unavailable", "reason": "The current network has no supported discovery path."})
             continue
