@@ -99,6 +99,20 @@ class ProxmoxProvider:
                           "bridge": bridge.group(1)[:64] if bridge else ""})
         return found
 
+    def nodes(self) -> list[dict]:
+        """Return Proxmox cluster node names and states."""
+        rows = self._get("/nodes")
+        if not isinstance(rows, list):
+            raise HypervisorError("Proxmox node inventory was not a list.")
+        result = []
+        for row in rows[:256]:
+            if not isinstance(row, dict):
+                continue
+            name = str(row.get("node") or "")
+            if re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", name):
+                result.append({"node": name, "status": str(row.get("status") or "unknown")[:32]})
+        return result
+
     def inventory(self) -> list[dict]:
         """Return active and inactive QEMU/LXC guests with API-reported NIC MACs."""
         rows = self._get("/cluster/resources?type=vm")
