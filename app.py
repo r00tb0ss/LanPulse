@@ -73,7 +73,7 @@ from backup_ui import BACKUP_DIR, backup_archive_path, delete_backup_archive, li
 from runtime_telemetry import RuntimeTelemetry
 import fingerprint
 from smart import SmartDetect
-from networks import discover_host_networks
+from networks import discover_host_networks, routed_ip_sweep
 from network_policy import reconcile_networks
 
 VERSION = "1.39.74"
@@ -303,7 +303,7 @@ def resolve_name(ip: str) -> str:
 
 
 # --------------------------------------------------------------------------- scanning
-def arp_sweep(subnet: str, iface: str, gateway: str = "") -> tuple[dict[str, dict], list[tuple[str, str]]]:
+def arp_sweep(subnet: str, iface: str, gateway: str = "", network_id: str = "") -> tuple[dict[str, dict], list[tuple[str, str]]]:
     """Return ({key: {mac, ip, rtt}} for every host that answers, [every (MAC, IP) answer]). A device that answers
     for more than one address (an impersonator answering for the router as well as itself) keeps its own."""
     found: dict[str, dict] = {}
@@ -317,7 +317,7 @@ def arp_sweep(subnet: str, iface: str, gateway: str = "") -> tuple[dict[str, dic
             pairs.append((mac, rcv.psrc))
             if mac in found and rcv.psrc == gateway:
                 continue
-            found[mac] = {"mac": mac, "ip": rcv.psrc, "rtt": rtt}
+            found[mac] = {"mac": mac, "ip": rcv.psrc, "rtt": rtt, "network_id": network_id}
         return found, pairs
     # Fallback: nmap ping sweep (MACs only available when root)
     out = sh(["nmap", "-sn", "-n", "-oX", "-", subnet], timeout=180)
@@ -333,12 +333,12 @@ def arp_sweep(subnet: str, iface: str, gateway: str = "") -> tuple[dict[str, dic
             elif a.get("addrtype") == "mac":
                 mac = a.get("addr", "").upper()
         if ip:
-            key = mac or f"IP-{ip}"
+            key = mac or (f"IP-{network_id}-{ip}" if network_id else f"IP-{ip}")
             if mac:
                 pairs.append((mac, ip))
             if key in found and ip == gateway:
                 continue
-            found[key] = {"mac": mac, "ip": ip, "rtt": None}
+            found[key] = {"mac": mac, "ip": ip, "rtt": None, "network_id": network_id}
     return found, pairs
 
 
@@ -1096,17 +1096,39 @@ class LanPulse:
                 if self.args.demo:
                     found = self.demo_sweep()
                 else:
-                    gw = self.net.get("gateway") or ""
-                    found, pairs = await asyncio.to_thread(arp_sweep, self.net["subnet"], self.net["iface"], gw)
-                    # Router impersonation: anyone else answering for the router's IP is reported and never
-                    # recorded as the router (it would otherwise take over the router's place on the map).
-                    imposters = self.local.check_sweep(pairs, time.time())
-                    self.local.check_conflicts(pairs, time.time())
-                    for mac in imposters:
-                        if found.get(mac, {}).get("ip") == gw:
-                            found.pop(mac, None)
-                    if self.net["my_mac"]:
-                        found[self.net["my_mac"]] = {"mac": self.net["my_mac"], "ip": self.net["my_ip"], "rtt": 0.0}
+                    # Re-read live routes every sweep; missing routes pause a network without fallback.
+                    inventory = await asyncio.to_thread(discover_host_networks)
+                    managed = reconcile_networks(inventory, self.settings["system"].get("networks", []),
+                                                  self.net.get("iface", ""), self.net.get("subnet", ""))
+                    from network_policy import scan_eligibility
+                    gate = scan_eligibility(managed, inventory)
+                    found = {}
+                    for network in gate["eligible"]:
+                        network_id = str(network["id"])
+                        cidr = str(network["cidr"])
+                        iface = str(network.get("iface") or "")
+                        if network["scan_method"] == "arp":
+                            gw = str(network.get("gateway") or "")
+                            segment, pairs = await asyncio.to_thread(arp_sweep, cidr, iface, gw, network_id)
+                            imposters = self.local.check_sweep(pairs, time.time())
+                            self.local.check_conflicts(pairs, time.time())
+                            for mac in imposters:
+                                if segment.get(mac, {}).get("ip") == gw:
+                                    segment.pop(mac, None)
+                        else:
+                            segment = await asyncio.to_thread(routed_ip_sweep, cidr, network_id)
+                        found.update(segment)
+                    primary = next((n for n in gate["eligible"]
+                                    if n.get("cidr") == self.net.get("subnet") and
+                                    n.get("iface") == self.net.get("iface") and n["scan_method"] == "arp"), None)
+                    if self.net.get("my_mac") and primary:
+                        found[self.net["my_mac"]] = {"mac": self.net["my_mac"], "ip": self.net["my_ip"],
+                                                     "rtt": 0.0, "network_id": primary["id"]}
+                    self.meta["network_scan_status"] = {
+                        "eligible": [{"id": n["id"], "cidr": n["cidr"], "method": n["scan_method"]} for n in gate["eligible"]],
+                        "paused": [{"id": n["id"], "cidr": n["cidr"], "status": n["status"], "reason": n["reason"]}
+                                   for n in gate["unavailable"]]
+                    }
                 now = time.time()
                 self.merge(found, now)
                 offline_after = self.args.offline_after or self.args.interval * 3 + 5
