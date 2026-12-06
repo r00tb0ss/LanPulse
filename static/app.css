@@ -2596,3 +2596,5 @@ body[data-theme="light"] .topo-bar .tp-chipinfo,
 body[data-theme="light"] .topo-bar .tp-lbl,
 body[data-theme="sand"] .topo-bar .tp-chipinfo,
 body[data-theme="sand"] .topo-bar .tp-lbl{color:#334155!important}
+body[data-theme="light"] .topo-bar .tp-chipinfo b.warn,
+body[data-theme="sand"] .topo-bar .tp-chipinfo b.warn{color:#92400e!important}
