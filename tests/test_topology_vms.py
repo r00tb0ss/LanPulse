@@ -104,6 +104,36 @@ class VmTopology(unittest.TestCase):
         self.assertNotEqual(n["vm1"]["parent"], "pve-b")
         self.assertEqual(n["u:c:" + bridge_mac]["kind"], "client")
 
+    def test_empty_proxmox_api_node_identifies_bridge_vm_group_even_with_other_host(self):
+        bridge_mac = "D4:F5:EF:5F:C1:18"
+        devs = self.base + [
+            dev("pve-api", "94:40:C9:3F:96:7C", "Proxmox API endpoint", ip="192.168.0.251"),
+            dev("pve-other", "94:40:C9:3F:96:7D", "proxmox-other"),
+            dev("vm-api", "BC:24:11:00:00:01", "ubuntu-api"),
+            dev("vm-other", "BC:24:11:00:00:02", "ubuntu-other"),
+        ]
+        clients = [
+            wired("94:40:C9:3F:96:7C", 4),
+            wired("94:40:C9:3F:96:7D", 3), wired("BC:24:11:00:00:02", 3),
+            wired(bridge_mac, 7), wired("BC:24:11:00:00:01", 7),
+        ]
+        nm = SimpleNamespace(devices={d["id"]: d for d in devs},
+                             label=lambda d: d.get("name") or d["ip"], net={})
+        t = Topology(nm, Path(self.tmp) / "empty-pve-api.json")
+        t.set_unifi({"devices": [{"mac": GW, "type": "udm", "name": "UDM"},
+                                 {"mac": SW, "type": "usw", "name": "Agg"}],
+                     "clients": clients, "networks": []})
+        t.set_hypervisors([{
+            "provider": "proxmox", "kind": "host", "host": "192.168.0.251",
+            "node": "pve-api", "cluster_node_count": 1, "status": "online",
+        }], {"configured": True, "ok": True, "guests": 0})
+        nodes = {n["id"]: n for n in t.build()["nodes"]}
+        self.assertEqual(nodes["pve-api"]["kind"], "host")
+        self.assertEqual(nodes["vm-api"]["parent"], "pve-api")
+        self.assertEqual(nodes["vm-api"]["link"]["how"], "platform-bridge-api")
+        self.assertEqual(nodes["vm-other"]["parent"], "pve-other")
+        self.assertEqual(nodes["u:c:" + bridge_mac]["kind"], "client")
+
     def test_no_guess_with_two_hosts(self):
         devs = self.base + [dev("a", "AC:1F:6B:00:00:01", "proxmox-a"), dev("b", "AC:1F:6B:00:00:02", "proxmox-b"),
                             dev("vm1", "BC:24:11:00:00:01", "vm")]
