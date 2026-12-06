@@ -3536,7 +3536,7 @@ def build_app(nm: LanPulse) -> FastAPI:
                 log.exception("Proxmox inventory refresh failed")
                 errors.append(f"Unexpected provider error ({exc.__class__.__name__}).")
         nm.topology.set_hypervisors(inventory, {
-            "configured": True, "ok": bool(inventory) and not errors,
+            "configured": True, "ok": not errors,
             "error": "; ".join(errors)[:500], "t": time.time(), "guests": len(inventory),
         })
 
