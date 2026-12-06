@@ -75,6 +75,8 @@ class ProxmoxProviderTests(unittest.TestCase):
 
         def open_request(request, timeout):
             seen.append((request.full_url, request.get_method(), request.get_header("Authorization"), timeout))
+            if request.full_url.endswith("/api2/json/nodes"):
+                return Response([{"node": "pve-a", "status": "online"}])
             if "cluster/resources" in request.full_url:
                 return Response(inventory_rows)
             if "/qemu/101/config" in request.full_url:
@@ -87,11 +89,12 @@ class ProxmoxProviderTests(unittest.TestCase):
             inventory = provider.inventory()
 
         self.assertEqual(len(inventory), 2)
+        self.assertEqual(inventory[0]["cluster_node_count"], 1)
         self.assertEqual(inventory[0]["kind"], "vm")
         self.assertEqual(inventory[0]["macs"][0]["mac"], "bc:24:11:00:00:01")
         self.assertEqual(inventory[1]["kind"], "container")
         self.assertEqual(inventory[1]["macs"][0]["bridge"], "vmbr1")
-        self.assertEqual([x[1] for x in seen], ["GET", "GET", "GET"])
+        self.assertEqual([x[1] for x in seen], ["GET", "GET", "GET", "GET"])
         self.assertTrue(all(x[2] == f"PVEAPIToken={TOKEN}" for x in seen))
         self.assertTrue(all("/api2/json/" in x[0] for x in seen))
 
@@ -109,14 +112,14 @@ class ProxmoxProviderTests(unittest.TestCase):
 
     def test_rejects_unexpected_inventory_shape(self):
         provider = self.provider()
-        with patch.object(provider, "_get", return_value={"unexpected": True}):
+        with patch.object(provider, "_get", side_effect=[[], {"unexpected": True}]):
             with self.assertRaises(HypervisorError):
                 provider.inventory()
 
     def test_rejects_truncated_proxmox_guest_inventory(self):
         provider = self.provider()
         rows = [{"type": "qemu", "vmid": n + 1, "node": "pve-a"} for n in range(2001)]
-        with patch.object(provider, "_get", return_value=rows):
+        with patch.object(provider, "_get", side_effect=[[], rows]):
             with self.assertRaisesRegex(HypervisorError, "incomplete inventory"):
                 provider.inventory()
 
