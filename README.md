@@ -135,6 +135,18 @@ cable.
 
 ![Access point details](docs/images/topology_ap.png)
 
+### Hypervisor inventory
+
+Optional read-only inventory is configured in **Settings > UniFi**:
+
+- **Proxmox VE:** add the private API address and a dedicated API token. The built-in `PVEAuditor` role is sufficient for inventory. LanPulse reads the cluster node list, guest inventory and each QEMU/LXC configuration; it does not start, stop, clone or reconfigure guests.
+- **VMware ESXi / vCenter:** add the private API address and a dedicated read-only account. Standalone ESXi is supported without vCenter. The optional `pyvmomi` SDK is installed in LanPulse's virtual environment on Python 3.10+; it is not required for the rest of LanPulse.
+- **TLS:** certificate verification is enabled by default. Disable it only for a trusted endpoint with a self-signed certificate.
+- **Matching:** a guest is placed under a physical host only when its API-reported virtual NIC MAC matches a discovered LAN device and the host relationship is unambiguous. Proxmox cluster size is read from the cluster node list; a guest inventory containing VMs from only one node is not treated as proof of a single-node cluster. VMware vCenter guests are matched to their reported ESXi host name; standalone ESXi can use its own API endpoint.
+- **Validation:** use each connection's **Save & test** action to check read permissions and inventory access. A successful mocked CI test is not a substitute for testing against your hypervisor. In particular, live compatibility with older ESXi releases such as 6.5 U3 still needs validation against the actual environment.
+
+The integration is inventory-only. It does not scan guest IPs or perform actions inside VMs.
+
 ## Device traffic layer
 
 Switch the attack map to **Device traffic** or **Both** to see where your devices connect. It needs your router to log new outbound connections. On a UDM, create one policy in Settings > Policy Engine: Action Allow, Source zone Internal, Destination zone External, Connection state New, Syslog Logging on. Destination owners and locations come from the free DB-IP ASN Lite and City Lite databases (attribution: IP Geolocation by DB-IP, https://db-ip.com). Traffic is stored as per-minute totals for 7 days.
