@@ -149,6 +149,9 @@ def scan_eligibility(configured, inventory):
         if target_net is None or target_net.version != 4:
             unavailable.append({**item, "status": "unsupported", "reason": "Active discovery currently supports private IPv4 ranges only."})
             continue
+        if target_net.num_addresses > 16384:
+            unavailable.append({**item, "status": "range-too-large", "reason": "This network exceeds the 16,384-address discovery limit; narrow the CIDR before enabling it."})
+            continue
         if not method:
             unavailable.append({**item, "status": "unavailable", "reason": "The current network has no supported discovery path."})
             continue
