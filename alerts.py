@@ -426,6 +426,49 @@ def apply_update(current: dict, incoming: dict) -> dict:
                 "enabled": bool(item.get("enabled", True)),
             })
         new.setdefault("hypervisors", {})["proxmox"] = cleaned
+    if isinstance(hv, dict) and isinstance(hv.get("vmware"), list):
+        old_items = {
+            str(item.get("id")): item for item in (new.get("hypervisors", {}).get("vmware") or [])
+            if isinstance(item, dict) and item.get("id")
+        }
+        cleaned = []
+        seen_ids = set()
+        for item in hv["vmware"][:10]:
+            if not isinstance(item, dict):
+                continue
+            ident = re.sub(r"[^A-Za-z0-9_-]", "", str(item.get("id") or ""))[:40]
+            host = str(item.get("host") or "").strip()
+            try:
+                if "%" in host:
+                    raise ValueError
+                address = ipaddress.ip_address(host)
+                private_networks = (
+                    ipaddress.ip_network("10.0.0.0/8"), ipaddress.ip_network("172.16.0.0/12"),
+                    ipaddress.ip_network("192.168.0.0/16"), ipaddress.ip_network("fc00::/7"),
+                )
+                valid_host = ((address.is_link_local or any(network.version == address.version and address in network for network in private_networks)) and not
+                              (address.is_loopback or address.is_multicast or address.is_unspecified or address.is_reserved))
+            except ValueError:
+                valid_host = False
+            if not ident or ident in seen_ids or not valid_host:
+                continue
+            seen_ids.add(ident)
+            previous = old_items.get(ident, {})
+            username = re.sub(r"[\\x00-\\x1f\\x7f]", "", str(item.get("username") or "")).strip()[:256]
+            password = item.get("password")
+            if password in (None, "", MASK):
+                password = previous.get("password", "")
+            # Credentials are bound to both the ESXi/vCenter address and account.
+            if previous and (previous.get("host") != str(address) or previous.get("username") != username):
+                if item.get("password") in (None, "", MASK):
+                    password = ""
+            cleaned.append({
+                "id": ident, "host": str(address), "username": username,
+                "password": str(password or "")[:512],
+                "verify_tls": bool(item.get("verify_tls", True)),
+                "enabled": bool(item.get("enabled", True)),
+            })
+        new.setdefault("hypervisors", {})["vmware"] = cleaned
     dn = incoming.get("dns")
     if isinstance(dn, dict):
         cur = new["dns"]
