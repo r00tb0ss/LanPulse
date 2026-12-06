@@ -393,6 +393,8 @@ def apply_update(current: dict, incoming: dict) -> dict:
             ident = re.sub(r"[^A-Za-z0-9_-]", "", str(item.get("id") or ""))[:40]
             host = str(item.get("host") or "").strip()
             try:
+                if "%" in host:
+                    raise ValueError
                 address = ipaddress.ip_address(host)
                 private_networks = (
                     ipaddress.ip_network("10.0.0.0/8"), ipaddress.ip_network("172.16.0.0/12"),
