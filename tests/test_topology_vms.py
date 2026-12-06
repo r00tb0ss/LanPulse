@@ -398,3 +398,26 @@ class RelationshipEvidence(unittest.TestCase):
         _, nodes = build(devices, clients, tmp=tempfile.mkdtemp())
         self.assertEqual(nodes["vm"]["source"], "vm")
         self.assertEqual(nodes["vm"]["relationship_confidence"], "medium")
+
+
+class HypervisorAmbiguousEndpointTests(unittest.TestCase):
+    def test_standalone_esxi_endpoint_ip_must_identify_one_device(self):
+        devices = [
+            dev("gw", GW, "Gateway", is_gateway=True, ip="192.168.0.1"),
+            dev("esxi", "00:50:56:aa:bb:01", "ESXi host", ip="192.168.0.10"),
+            dev("duplicate", "10:20:30:aa:bb:cc", "Duplicate address", ip="192.168.0.10"),
+            dev("guest", "00:0c:29:11:22:33", "guest"),
+        ]
+        nm = SimpleNamespace(devices={d["id"]: d for d in devices},
+                             label=lambda d: d.get("name") or d["ip"], net={})
+        t = Topology(nm, Path(tempfile.mkdtemp()) / "ambiguous-esxi-ip.json")
+        t.set_hypervisors([{
+            "provider": "vmware", "host": "192.168.0.10", "api_type": "HostAgent",
+            "hypervisor_name": "not-discovered", "name": "Ubuntu guest",
+            "macs": [{"mac": "00:0c:29:11:22:33"}],
+        }], {"configured": True, "ok": True, "guests": 1})
+        nodes = {n["id"]: n for n in t.build()["nodes"]}
+        self.assertNotEqual(nodes["guest"]["parent"], "esxi")
+        self.assertNotEqual(nodes["guest"]["parent"], "duplicate")
+        self.assertNotEqual(nodes["guest"]["source"], "vmware")
+
