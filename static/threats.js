@@ -1174,6 +1174,7 @@ function collectThreatSettings() {
 
 function renderUnifiSettings(body) {
   const u = settings.unifi, sn = settings.snmp || {}, pve = (settings.hypervisors || {}).proxmox || [];
+  pveSettingsRows = pve;
   body.innerHTML = `<p class="hint">Connect your UniFi gateway so you can block an attacker with one tap. LanPulse keeps an IP group
       called <b>${esc(u.group || "LanPulse Blocklist")}</b> up to date.</p>
     <div class="chan"><div class="chan-fields" style="padding:12px">
@@ -1250,6 +1251,7 @@ function renderUnifiSettings(body) {
     loadBlocked();
   };
 }
+let pveSettingsRows = [];
 function collectUnifiSettings() {
   if (!$("u_host")) return;
   settings.snmp = Object.assign(settings.snmp || {}, {enabled: $("sn_on").checked, community: $("sn_comm").value,
@@ -1260,7 +1262,7 @@ function collectUnifiSettings() {
   settings.hypervisors.proxmox = pveRowsCollect();
 }
 function pveRowsCollect() {
-  return (settings.hypervisors?.proxmox || []).map((item, i) => ({
+  return (pveSettingsRows || []).map((item, i) => ({
     ...item, host: document.querySelector('[data-pve-host="' + i + '"]')?.value.trim() || "",
     token: document.querySelector('[data-pve-token="' + i + '"]')?.value.trim() || item.token || "",
     verify_tls: !!document.querySelector('[data-pve-tls="' + i + '"]')?.checked,
