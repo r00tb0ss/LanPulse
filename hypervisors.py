@@ -221,7 +221,7 @@ class VMwareProvider:
             from pyVim.connect import Disconnect, SmartConnect
             from pyVmomi import vim
         except ImportError as exc:
-            raise HypervisorError("VMware support requires the optional pyvmomi package. Install LanPulse's current requirements.") from exc
+            raise HypervisorError("VMware support requires the optional pyvmomi package. Install it in LanPulse's virtual environment with: pip install "pyvmomi>=8.0.3.0,<9".") from exc
 
         context = ssl.create_default_context() if self.verify_tls else ssl._create_unverified_context()
         service = None
