@@ -54,6 +54,29 @@ class ManagedNetworkPolicyTests(unittest.TestCase):
         self.assertEqual(result["eligible"], [])
         self.assertEqual(result["unavailable"][0]["status"], "unavailable")
 
+    def test_manual_network_uses_best_matching_live_route_and_respects_interface_pin(self):
+        manual = [{"id": "manual-a", "source": "manual", "cidr": "10.20.10.0/24", "iface": "eth0",
+                   "approved": True, "enabled": True}]
+        result = scan_eligibility(manual, self.inventory)
+        self.assertEqual(result["eligible"][0]["scan_method"], "routed")
+        manual[0]["iface"] = "eth9"
+        result = scan_eligibility(manual, self.inventory)
+        self.assertEqual(result["eligible"], [])
+        self.assertEqual(result["unavailable"][0]["status"], "unavailable")
+
+    def test_overlapping_enabled_networks_require_explicit_confirmation_on_both(self):
+        configured = [
+            {"id": "net-lan", "cidr": "192.168.1.0/24", "iface": "eth0", "source": "interface", "approved": True, "enabled": True},
+            {"id": "manual-b", "cidr": "192.168.1.0/25", "iface": "eth0", "source": "manual", "approved": True, "enabled": True},
+        ]
+        result = scan_eligibility(configured, self.inventory)
+        self.assertEqual(result["eligible"], [])
+        self.assertEqual(len(result["unavailable"]), 2)
+        for row in configured:
+            row["overlap_confirmed"] = True
+        result = scan_eligibility(configured, self.inventory)
+        self.assertEqual(len(result["eligible"]), 2)
+
     def test_scan_gate_uses_arp_only_for_directly_attached_networks(self):
         configured = [
             {"id": "net-lan", "cidr": "192.168.1.0/24", "iface": "eth0", "approved": True, "enabled": True},
