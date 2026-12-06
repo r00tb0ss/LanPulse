@@ -75,6 +75,35 @@ class VmTopology(unittest.TestCase):
         _, n = build(devs, [wired("AC:1F:6B:00:00:01", 3)], tmp=self.tmp)
         self.assertEqual(n["vm1"]["parent"], "pve")
 
+    def test_ipless_unifi_bridge_alias_does_not_become_a_second_host(self):
+        bridge_mac = "D4:F5:EF:5F:C1:18"
+        devs = self.base + [
+            dev("pve", "94:40:C9:3F:96:7C", "DL360G7Proxmox"),
+            dev("vm1", "BC:24:11:00:00:01", "ubuntu"),
+        ]
+        clients = [wired("94:40:C9:3F:96:7C", 3), wired(bridge_mac, 7), wired("BC:24:11:00:00:01", 7)]
+        _, n = build(devs, clients, tmp=self.tmp)
+        self.assertEqual(n["pve"]["kind"], "host")
+        self.assertEqual(n["vm1"]["parent"], "pve")
+        self.assertEqual(n["vm1"]["source"], "vm")
+        self.assertEqual(n["vm1"]["link"]["how"], "platform-bridge")
+        bridge = "u:c:" + bridge_mac
+        self.assertEqual(n[bridge]["kind"], "client")
+        self.assertEqual(n[bridge]["parent"], "sw")
+
+    def test_ipless_bridge_alias_does_not_resolve_between_two_hypervisors(self):
+        bridge_mac = "D4:F5:EF:5F:C1:18"
+        devs = self.base + [
+            dev("pve-a", "94:40:C9:3F:96:7C", "proxmox-a"),
+            dev("pve-b", "94:40:C9:3F:96:7D", "proxmox-b"),
+            dev("vm1", "BC:24:11:00:00:01", "ubuntu"),
+        ]
+        clients = [wired(bridge_mac, 7), wired("BC:24:11:00:00:01", 7)]
+        _, n = build(devs, clients, tmp=self.tmp)
+        self.assertNotEqual(n["vm1"]["parent"], "pve-a")
+        self.assertNotEqual(n["vm1"]["parent"], "pve-b")
+        self.assertEqual(n["u:c:" + bridge_mac]["kind"], "client")
+
     def test_no_guess_with_two_hosts(self):
         devs = self.base + [dev("a", "AC:1F:6B:00:00:01", "proxmox-a"), dev("b", "AC:1F:6B:00:00:02", "proxmox-b"),
                             dev("vm1", "BC:24:11:00:00:01", "vm")]
