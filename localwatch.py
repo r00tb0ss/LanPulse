@@ -368,7 +368,7 @@ class LocalWatch:
         while targets and now - targets[0][0] > 60:
             targets.popleft()
         unique_targets = {ip for _, ip in targets}
-        fanout_threshold = int(self.cfg.get("scan_host_threshold", 20))
+        fanout_threshold = int(self.cfg.get("scan_host_threshold", 30))
         if len(unique_targets) >= fanout_threshold:
             self.flag("tcp_sweep", src, mac, "", None,
                       f"Attempted TCP connections to {len(unique_targets)} different LAN devices in 60 seconds "
@@ -487,7 +487,10 @@ class LocalWatch:
     def flag(self, kind: str, src: str, mac: str, target: str, dport, detail: str, sensor: str = "LanPulse"):
         key = (kind, src or mac or target)
         now = time.time()
-        if now - self.last_flag.get(key, 0) < 600:          # one event per source and kind every 10 minutes
+        # Scanning detections can persist for hours (e.g. an authorized inventory job). Keep
+        # the raw event stream useful without repeatedly notifying on the same source/kind.
+        cooldown = 1800 if kind in ("port_scan", "tcp_sweep", "arp_sweep", "lateral") else 600
+        if now - self.last_flag.get(key, 0) < cooldown:
             return
         # Forged packets can use a new fake address every time: cap each kind at 10 events per 10 minutes overall,
         # and keep the dedupe table from growing without limit.
