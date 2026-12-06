@@ -134,6 +134,7 @@ class Topology:
         self.snmp: dict = {}
         self.snmp_rates: dict = {}
         self.hypervisors: list[dict] = []
+        self.hypervisor_status: dict = {"configured": False, "ok": False, "error": "", "t": 0, "guests": 0}
         self.snmp_status: dict = {"configured": False, "ok": False, "error": "", "t": 0, "hosts": 0, "links": 0}
         try:
             self.state.update(json.loads(self.path.read_text()))
@@ -198,9 +199,12 @@ class Topology:
         with self.lock:
             self.snmp_rates = rates or {}
 
-    def set_hypervisors(self, inventory: list[dict] | None):
+    def set_hypervisors(self, inventory: list[dict] | None, status: dict | None = None):
         with self.lock:
-            self.hypervisors = inventory or []
+            if inventory is not None:
+                self.hypervisors = inventory
+            if status is not None:
+                self.hypervisor_status = dict(status)
 
     def _snmp_parents(self, nodes: dict, by_mac: dict, gateway) -> dict:
         """Resolve links from LLDP plus the most downstream unambiguous FDB observation.
@@ -592,7 +596,7 @@ class Topology:
 
         rates = any((n.get("rate") or 0) > 0 or (n.get("uplink_rate") or 0) > 0 for n in nodes.values())
         return {"nodes": list(nodes.values()), "zones": zones, "changes": changes, "gateway": gateway,
-                "sources": {"unifi": self.unifi_status, "snmp": self.snmp_status, "manual": len(manual), "rates": rates},
+                "sources": {"unifi": self.unifi_status, "snmp": self.snmp_status, "hypervisors": self.hypervisor_status, "manual": len(manual), "rates": rates},
                 "custom_zones": self.state.get("zones", [])}
 
 
