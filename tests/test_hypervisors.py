@@ -160,6 +160,7 @@ class VMwareProviderTests(unittest.TestCase):
                               backing=SimpleNamespace(deviceName="VM Network",
                                                       port=SimpleNamespace(portgroupKey="pg-42")))
         vm = object()
+        host_ref = SimpleNamespace(_moId="host-1")
         # PropertyCollector returns one DynamicProperty per requested path;
         # it does not synthesize a parent "config" object for config.* paths.
         props = [
@@ -172,13 +173,17 @@ class VMwareProviderTests(unittest.TestCase):
             SimpleNamespace(name="config.hardware.device", val=[nic]),
             SimpleNamespace(name="config.datastoreUrl", val=[SimpleNamespace(name="datastore1")]),
             SimpleNamespace(name="runtime.powerState", val="poweredOn"),
-            SimpleNamespace(name="runtime.host.name", val="esxi.lab"),
+            SimpleNamespace(name="runtime.host", val=host_ref),
             SimpleNamespace(name="summary.guest.ipAddress", val="192.168.0.22"),
         ]
         view = SimpleNamespace(Destroy=MagicMock())
         page = SimpleNamespace(objects=[SimpleNamespace(obj=vm, propSet=props)], token=None)
+        host_page = SimpleNamespace(
+            objects=[SimpleNamespace(obj=host_ref, propSet=[SimpleNamespace(name="name", val="esxi.lab")])],
+            token=None,
+        )
         collector = SimpleNamespace(
-            RetrievePropertiesEx=MagicMock(return_value=page),
+            RetrievePropertiesEx=MagicMock(side_effect=[page, host_page]),
             ContinueRetrievePropertiesEx=MagicMock(),
         )
         content = SimpleNamespace(
@@ -199,7 +204,7 @@ class VMwareProviderTests(unittest.TestCase):
         )
         pyvmomi_module = ModuleType("pyVmomi")
         pyvmomi_module.vim = SimpleNamespace(
-            VirtualMachine=object, view=SimpleNamespace(ContainerView=object),
+            VirtualMachine=object, HostSystem=object, view=SimpleNamespace(ContainerView=object),
             PropertyCollector=property_collector,
         )
         with patch.dict("sys.modules", {
@@ -215,7 +220,7 @@ class VMwareProviderTests(unittest.TestCase):
         self.assertEqual(result[0]["datastores"], ["datastore1"])
         view.Destroy.assert_called_once()
         connect_module.Disconnect.assert_called_once_with(service)
-        collector.RetrievePropertiesEx.assert_called_once()
+        self.assertEqual(collector.RetrievePropertiesEx.call_count, 2)
 
     def test_missing_optional_sdk_is_reported_cleanly(self):
         provider = self.provider()
