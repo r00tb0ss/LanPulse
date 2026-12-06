@@ -32,7 +32,8 @@ function drawSystem(body, v, note = "") {
       "<label class='chk'><input type='checkbox' data-net-overlap " + (n.overlap_confirmed ? "checked" : "") + ">Confirm overlap (if applicable)</label>" +
       (manual || n.status === "unavailable" ? "<button class='btn sm danger' type='button' data-net-remove>Remove</button>" : "") +
       "</div><small class='muted'>" + esc(n.status === "approval-required" ? "Newly discovered: review and approve before scanning." :
-        n.status === "route-validation-required" ? "Manual range: scanning stays paused until a matching route is available." : "Status: " + (n.status || "detected")) +
+        n.status === "route-validation-required" ? "Manual range: scanning stays paused until a matching route is available." :
+        n.reason || ("Status: " + (n.status || "detected"))) +
       "</small></div>";
   }).join("");
   const conflictHtml = conflicts.length ? "<div class='upd-note warn' style='margin-top:8px'><i class='fa-solid fa-triangle-exclamation'></i><div><b>Overlapping network ranges</b>" +
