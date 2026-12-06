@@ -2589,7 +2589,9 @@ body[data-theme="light"] .inc-row.low,body[data-theme="sand"] .inc-row.low,body[
 @media(max-width:640px){.net-attention{left:8px;right:8px;top:8px;padding:8px;gap:8px}.net-attention .na-body span{-webkit-line-clamp:1}}
 
 
-/* Topology toolbar sits above the pale map canvas in Light and Sand themes. */
+/* Give the topology toolbar its own readable surface in pale themes. */
+body[data-theme="light"] .topo-bar,
+body[data-theme="sand"] .topo-bar{background:#f1f5f9;border:1px solid #cbd5e1;border-radius:10px}
 body[data-theme="light"] .topo-bar .tp-chipinfo,
 body[data-theme="light"] .topo-bar .tp-lbl,
 body[data-theme="sand"] .topo-bar .tp-chipinfo,
