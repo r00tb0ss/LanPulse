@@ -2,7 +2,8 @@
 """Read-only Proxmox API provider tests."""
 import json
 import unittest
-from unittest.mock import patch
+from types import ModuleType, SimpleNamespace
+from unittest.mock import MagicMock, patch
 
 from hypervisors import HypervisorError, ProxmoxProvider, VMwareProvider
 
@@ -151,6 +152,49 @@ class VMwareProviderTests(unittest.TestCase):
             "mac": "00:0c:29:aa:bb:cc", "interface": "Network adapter 1",
             "network": "VM Network", "network_id": "dvportgroup-42",
         }])
+
+    def test_inventory_reads_vm_state_nics_and_closes_session(self):
+        provider = self.provider()
+        nic = SimpleNamespace(macAddress="00:0c:29:11:22:33",
+                              deviceInfo=SimpleNamespace(label="Network adapter 1"),
+                              backing=SimpleNamespace(deviceName="VM Network",
+                                                      port=SimpleNamespace(portgroupKey="pg-42")))
+        datastore = SimpleNamespace(info=SimpleNamespace(name="datastore1"))
+        vm = SimpleNamespace(
+            config=SimpleNamespace(name="Ubuntu", instanceUuid="vm-uuid", uuid="uuid",
+                                   guestFullName="Ubuntu Linux", guestId="ubuntu64Guest",
+                                   hardware=SimpleNamespace(device=[nic])),
+            runtime=SimpleNamespace(powerState="poweredOn", host=SimpleNamespace(name="esxi.lab")),
+            summary=SimpleNamespace(guest=SimpleNamespace(ipAddress="192.168.0.22")),
+            datastore=[datastore],
+        )
+        view = SimpleNamespace(view=[vm], Destroy=MagicMock())
+        content = SimpleNamespace(
+            about=SimpleNamespace(apiType="HostAgent"),
+            viewManager=SimpleNamespace(CreateContainerView=MagicMock(return_value=view)),
+            rootFolder=object(),
+        )
+        service = SimpleNamespace(RetrieveContent=MagicMock(return_value=content))
+        connect_module = ModuleType("pyVim.connect")
+        connect_module.SmartConnect = MagicMock(return_value=service)
+        connect_module.Disconnect = MagicMock()
+        pyvim_module = ModuleType("pyVim")
+        pyvim_module.__path__ = []
+        pyvmomi_module = ModuleType("pyVmomi")
+        pyvmomi_module.vim = SimpleNamespace(VirtualMachine=object)
+        with patch.dict("sys.modules", {
+            "pyVim": pyvim_module, "pyVim.connect": connect_module, "pyVmomi": pyvmomi_module,
+        }):
+            result = provider.inventory()
+        self.assertEqual(len(result), 1)
+        self.assertEqual(result[0]["status"], "poweredOn")
+        self.assertEqual(result[0]["guest_ip"], "192.168.0.22")
+        self.assertEqual(result[0]["hypervisor_name"], "esxi.lab")
+        self.assertEqual(result[0]["api_type"], "HostAgent")
+        self.assertEqual(result[0]["macs"][0]["network_id"], "pg-42")
+        self.assertEqual(result[0]["datastores"], ["datastore1"])
+        view.Destroy.assert_called_once()
+        connect_module.Disconnect.assert_called_once_with(service)
 
     def test_missing_optional_sdk_is_reported_cleanly(self):
         provider = self.provider()
