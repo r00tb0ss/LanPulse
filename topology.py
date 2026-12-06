@@ -689,6 +689,7 @@ def _place_vms_impl(nodes: dict, devs: dict, manual: dict, gateway, inventory=No
                 guest["link"].update({"uuid": str(record.get("uuid") or "")[:128],
                                       "power_state": str(record.get("status") or "unknown")[:32],
                                       "guest_os": str(record.get("guest_os") or "")[:128],
+                                      "reported_ip": str(record.get("guest_ip") or "")[:64],
                                       "networks": networks[:16],
                                       "datastores": [str(x)[:128] for x in (record.get("datastores") or [])[:16]]})
 
