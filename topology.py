@@ -761,13 +761,16 @@ def _place_vms_impl(nodes: dict, devs: dict, manual: dict, gateway, inventory=No
                              "guest_name": str(record.get("name") or "")[:128],
                              "vmid": record.get("vmid"), "node": str(record.get("node") or "")[:64]}
             continue
-        # Keep VMware guests nested under their ESXi host, matching the established
-        # topology model and the existing Proxmox behavior. Their physical switch
-        # attachment is not a substitute for hypervisor ownership in this view.
+        # Keep the established host-parent topology for API-confirmed guests.
+        # Preserve the explicit ownership record for confidence and host VM counts.
         guest["parent"], guest["source"] = host_id, provider
         guest["kind"] = "client"
         guest["link"] = {"medium": "virtual", "platform": "VMware" if provider == "vmware" else "Proxmox",
                          "how": "api", "guest_name": str(record.get("name") or "")[:128]}
+        guest["hypervisor_relationship"] = {
+            "host_id": host_id, "provider": provider, "how": candidates[0][3],
+            "guest_name": str(record.get("name") or "")[:128],
+        }
         guest["hypervisor"] = {"host_id": host_id, "provider": provider}
         nodes[host_id]["kind"] = "host"
         if provider == "vmware":
