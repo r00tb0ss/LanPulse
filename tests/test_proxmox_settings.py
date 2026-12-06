@@ -50,6 +50,11 @@ class ProxmoxSettingsTests(unittest.TestCase):
         ]}})
         self.assertEqual([x["id"] for x in updated["hypervisors"]["proxmox"]], ["valid"])
 
+    def test_malformed_persisted_hypervisor_settings_are_normalized(self):
+        self.assertEqual(alerts.with_defaults({"hypervisors": None})["hypervisors"], {"proxmox": []})
+        current = alerts.with_defaults({"hypervisors": {"proxmox": "invalid"}})
+        self.assertEqual(alerts.masked(current)["hypervisors"]["proxmox"], [])
+
     def test_invalid_token_is_not_saved(self):
         updated = alerts.apply_update(alerts.with_defaults(None), {
             "hypervisors": {"proxmox": [{
