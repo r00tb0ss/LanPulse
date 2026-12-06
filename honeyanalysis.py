@@ -565,7 +565,7 @@ def _without_kill_lines(text: str) -> str:
 
 
 _IRC_PROTOCOL_COMMANDS = re.compile(
-    r"\\b(?:NICK|USER|JOIN|PRIVMSG|NOTICE|PING|PONG|PART|QUIT)\\b", re.I)
+    r"\b(?:NICK|USER|JOIN|PRIVMSG|NOTICE|PING|PONG|PART|QUIT)\b", re.I)
 
 
 def _has_irc_c2_evidence(text: str) -> bool:
@@ -573,12 +573,12 @@ def _has_irc_c2_evidence(text: str) -> bool:
     commands = {m.group().upper() for m in _IRC_PROTOCOL_COMMANDS.finditer(text)}
     if len(commands) < 2:
         return False
-    channel_join = re.search(r"\\bJOIN\\s+#[\\w.-]+", text, re.I)
-    message = re.search(r"\\b(?:PRIVMSG|NOTICE)\\b", text, re.I)
+    channel_join = re.search(r"\bJOIN\s+#[\w.-]+", text, re.I)
+    message = re.search(r"\b(?:PRIVMSG|NOTICE)\b", text, re.I)
     # A real bot normally joins a channel and exchanges messages. Older Kaiten/Tsunami
     # binaries may expose their family marker alongside NOTICE/PRIVMSG strings instead.
     return bool(channel_join and message or
-                re.search(r"kaiten|(?-i:TSUNAMI\\s+<)", text, re.I) and message)
+                re.search(r"kaiten|(?-i:TSUNAMI\s+<)", text, re.I) and message)
 
 
 def family_hints(text: str) -> list[str]:
