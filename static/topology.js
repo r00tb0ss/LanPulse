@@ -760,6 +760,7 @@ function renderTopoInfo() {
   if (n.source === "vmware" || n.source === "proxmox") {
     if (l.power_state) rows.push(["VM power", l.power_state]);
     if (l.guest_os) rows.push(["Guest OS", l.guest_os]);
+    if (l.reported_ip) rows.push(["VMware Tools IP", l.reported_ip]);
     if (l.guest_name) rows.push(["VM name", l.guest_name]);
     if (l.networks && l.networks.length) rows.push(["VM networks", l.networks.join(", ")]);
     if (l.datastores && l.datastores.length) rows.push(["Datastores", l.datastores.join(", ")]);
