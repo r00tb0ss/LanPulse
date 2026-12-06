@@ -216,7 +216,7 @@ class VMwareProvider:
         return list(unique.values())
 
     def inventory(self) -> list[dict]:
-        """Read VM configuration and runtime state without changing the host."""
+        """Read VM configuration and runtime state in a bounded PropertyCollector request."""
         try:
             from pyVim.connect import Disconnect, SmartConnect
             from pyVmomi import vim
@@ -233,31 +233,49 @@ class VMwareProvider:
             content = service.RetrieveContent()
             api_type = str(getattr(getattr(content, "about", None), "apiType", "") or "")[:32]
             view = content.viewManager.CreateContainerView(content.rootFolder, [vim.VirtualMachine], True)
+            traversal = vim.PropertyCollector.TraversalSpec(
+                name="containerView", path="view", skip=False, type=vim.view.ContainerView)
+            object_spec = vim.PropertyCollector.ObjectSpec(obj=view, skip=True, selectSet=[traversal])
+            property_spec = vim.PropertyCollector.PropertySpec(
+                type=vim.VirtualMachine, all=False,
+                pathSet=["name", "config.name", "config.instanceUuid", "config.uuid",
+                         "config.guestFullName", "config.guestId", "config.hardware.device",
+                         "config.datastoreUrl", "runtime.powerState", "runtime.host.name",
+                         "summary.guest.ipAddress"])
+            filter_spec = vim.PropertyCollector.FilterSpec(objectSet=[object_spec], propSet=[property_spec])
+            options = vim.PropertyCollector.RetrieveOptions(maxObjects=2000)
+            page = content.propertyCollector.RetrievePropertiesEx(specSet=[filter_spec], options=options)
+            objects = []
+            while page:
+                objects.extend(getattr(page, "objects", []) or [])
+                if len(objects) >= 2000:
+                    break
+                token = getattr(page, "token", None)
+                if not token:
+                    break
+                page = content.propertyCollector.ContinueRetrievePropertiesEx(token=token)
             guests = []
-            for vm in list(view.view)[:2000]:
-                config = getattr(vm, "config", None)
-                runtime = getattr(vm, "runtime", None)
-                summary = getattr(vm, "summary", None)
-                if config is None:
-                    continue
+            for item in objects[:2000]:
+                props = {str(prop.name): prop.val for prop in (getattr(item, "propSet", []) or [])}
+                config = props.get("config")
+                hardware = getattr(config, "hardware", None)
+                datastore_urls = getattr(config, "datastoreUrl", []) or []
                 datastore_names = sorted({
-                    str(getattr(getattr(ds, "info", None), "name", "") or getattr(ds, "name", "")).strip()
-                    for ds in (getattr(vm, "datastore", None) or [])
-                    if str(getattr(getattr(ds, "info", None), "name", "") or getattr(ds, "name", "")).strip()
+                    str(getattr(ds, "name", "") or "").strip()
+                    for ds in datastore_urls if str(getattr(ds, "name", "") or "").strip()
                 })[:64]
-                guest_summary = getattr(summary, "guest", None)
                 guests.append({
                     "provider": "vmware",
                     "host": self.host,
                     "api_type": api_type,
-                    "name": str(getattr(config, "name", "") or getattr(vm, "name", "VM"))[:128],
-                    "uuid": str(getattr(config, "instanceUuid", "") or getattr(config, "uuid", ""))[:128],
+                    "name": str(props.get("name") or getattr(config, "name", "") or "VM")[:128],
+                    "uuid": str(getattr(config, "instanceUuid", "") or getattr(config, "uuid", "") or "")[:128],
                     "kind": "vm",
-                    "status": str(getattr(runtime, "powerState", "unknown") or "unknown")[:32],
+                    "status": str(props.get("runtime.powerState") or "unknown")[:32],
                     "guest_os": str(getattr(config, "guestFullName", "") or getattr(config, "guestId", ""))[:128],
-                    "guest_ip": str(getattr(guest_summary, "ipAddress", "") or "")[:64],
-                    "hypervisor_name": str(getattr(getattr(runtime, "host", None), "name", "") or "")[:128],
-                    "macs": self._macs(getattr(getattr(config, "hardware", None), "device", [])),
+                    "guest_ip": str(props.get("summary.guest.ipAddress") or "")[:64],
+                    "hypervisor_name": str(props.get("runtime.host.name") or "")[:128],
+                    "macs": self._macs(getattr(hardware, "device", [])),
                     "datastores": datastore_names,
                 })
             return guests
