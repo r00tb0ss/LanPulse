@@ -1,10 +1,10 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 # Copyright (C) 2026 The LanPulse authors
-"""Read-only Proxmox VE inventory provider.
+"""Read-only Proxmox VE and VMware vSphere inventory providers.
 
-This module deliberately does not change VM power state or configuration. It
-collects the hypervisor's authoritative VM identity and virtual NIC MACs so a
-later topology merge can distinguish API-confirmed guests from OUI heuristics.
+These providers do not change VM power state or configuration. They collect
+hypervisor-reported guest identity and virtual NIC MACs so topology can
+distinguish API-confirmed relationships from network heuristics.
 """
 from __future__ import annotations
 
