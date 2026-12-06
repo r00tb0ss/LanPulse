@@ -1293,7 +1293,7 @@ let vmwareSettingsRows = [];
 function collectUnifiSettings() {
   if (!$("u_host")) return;
   settings.snmp = Object.assign(settings.snmp || {}, {enabled: $("sn_on").checked, community: $("sn_comm").value,
-    hosts: $("sn_hosts").value.split(/[\\s,;]+/).filter(Boolean)});
+    hosts: $("sn_hosts").value.split(/[\s,;]+/).filter(Boolean)});
   Object.assign(settings.unifi, {host: $("u_host").value, site: $("u_site").value,
     username: $("u_user").value, password: $("u_pass").value, group: $("u_group").value, verify_tls: $("u_verify").checked});
   settings.hypervisors = settings.hypervisors || {};
