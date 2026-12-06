@@ -219,7 +219,12 @@ class Topology:
         data = self.snmp or {}
         if not data:
             return {}
-        by_ip = {n["ip"]: nid for nid, n in nodes.items() if n.get("ip")}
+        ip_candidates: dict[str, list[str]] = {}
+        for nid, node in nodes.items():
+            address = str(node.get("ip") or "").strip()
+            if address:
+                ip_candidates.setdefault(address, []).append(nid)
+        by_ip = {address: ids[0] for address, ids in ip_candidates.items() if len(ids) == 1}
         names: dict[str, list[str]] = {}
         for nid, node in nodes.items():
             label = str(node.get("name") or "").strip().lower().rstrip(".")
