@@ -59,8 +59,10 @@ def infrastructure_kind(d: dict, snmp_record: dict | None = None) -> str:
         return "ap"
     if dtype in ("switch", "bridge", "network_switch"):
         return "switch"
-    if any(token in text for token in ("archer", "access point", "wireless ap", "wifi ap")) and (
-        "tp-link" in text or "tplink" in text or "archer" in text
+    # Require an explicit TP-Link vendor identity. A device merely named "Archer"
+    # (or carrying a user-assigned alias) must not be reclassified as an AP.
+    if ("tp-link" in text or "tplink" in text) and any(
+        token in text for token in ("archer", "access point", "wireless ap", "wifi ap")
     ):
         return "ap"
     if any(token in text for token in ("powerconnect", "dell networking", "force10", "n2024", "n2048", "n3024", "n3048", "s4048")):
