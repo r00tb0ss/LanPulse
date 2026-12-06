@@ -3520,9 +3520,12 @@ def build_app(nm: LanPulse) -> FastAPI:
         status = nm.topology.hypervisor_status
         if not force and time.time() - float(status.get("t") or 0) < 110:
             return
-        configs = [x for x in (nm.settings.get("hypervisors") or {}).get("proxmox", [])
+        hv_settings = nm.settings.get("hypervisors") or {}
+        configs = [x for x in hv_settings.get("proxmox", [])
                    if isinstance(x, dict) and x.get("enabled") and x.get("host") and x.get("token")]
-        if not configs:
+        vmware_configs = [x for x in hv_settings.get("vmware", [])
+                          if isinstance(x, dict) and x.get("enabled") and x.get("host") and x.get("username") and x.get("password")]
+        if not configs and not vmware_configs:
             nm.topology.set_hypervisors([], {"configured": False, "ok": False, "error": "", "t": time.time(), "guests": 0})
             return
         inventory, errors = [], []
@@ -3535,8 +3538,6 @@ def build_app(nm: LanPulse) -> FastAPI:
             except Exception as exc:
                 log.exception("Proxmox inventory refresh failed")
                 errors.append(f"Unexpected provider error ({exc.__class__.__name__}).")
-        vmware_configs = [x for x in (nm.settings.get("hypervisors") or {}).get("vmware", [])
-                           if isinstance(x, dict) and x.get("enabled") and x.get("host") and x.get("username") and x.get("password")]
         for cfg in vmware_configs[:10]:
             try:
                 provider = VMwareProvider(cfg["host"], cfg["username"], cfg["password"],
