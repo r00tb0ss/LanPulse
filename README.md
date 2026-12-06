@@ -25,6 +25,7 @@ Licensed under **GPL-2.0-or-later**. Runs on Ubuntu, Debian or a 64-bit Raspberr
 
 ## Features
 
+- **Multi-network discovery:** manage separate directly attached and routed private IPv4 ranges with per-network approval and route-aware scanning
 - **Live map** of every device on your LAN, updated every 10 seconds
 - **Device-type icons**: router, access point, PC, Mac, phone, tablet, printer, TV, camera, NAS, console, smart speaker, IoT, Raspberry Pi, server and more
 - **Device details**: IP, MAC, vendor, hostname, latency, OS guess (or pick the OS yourself from a drop-down of Windows, Linux and more), open ports (web ports are clickable), first/last seen and IP history
@@ -134,6 +135,24 @@ cable.
 - **Export** to SVG, PNG (icons are left out), draw.io or CSV.
 
 ![Access point details](docs/images/topology_ap.png)
+
+### Multiple networks and routed discovery
+
+LanPulse can inventory multiple private IPv4 networks from the host's interface addresses and routing table. Open
+**Settings > System** to review detected ranges, approve networks you own or are authorized to scan, and explicitly
+enable scanning. The existing primary interface/subnet remains the only network automatically enabled when upgrading
+an older configuration; newly detected networks require approval.
+
+- Directly attached networks use ARP discovery on the selected interface.
+- Routed networks use Nmap host discovery bound to the route's egress interface; ARP is never broadcast across a router.
+- You can add a manual private IPv4 CIDR for a routed segment. It remains paused until a matching live route exists.
+- If a route or interface disappears, scanning pauses for that range rather than silently using another path.
+- Overlapping enabled ranges require confirmation on both entries before either is scanned.
+- Active discovery is currently limited to private IPv4 ranges of at most 16,384 addresses per routed scan. IPv6 ranges
+  can appear in inventory but are not actively swept by this feature.
+
+Only approve networks that you own or are explicitly authorized to assess. Saving a range does not start an immediate
+one-off scan; the normal discovery scheduler uses the saved approvals.
 
 ### Hypervisor inventory
 
