@@ -8,7 +8,7 @@ class ManagedNetworkPolicyTests(unittest.TestCase):
     def setUp(self):
         self.inventory = {"networks": [
             {"id": "net-lan", "cidr": "192.168.1.0/24", "iface": "eth0", "kind": "direct", "scan_method": "arp", "source": "interface"},
-            {"id": "net-route", "cidr": "10.20.0.0/16", "iface": "eth0", "kind": "routed", "scan_method": "routed", "source": "route"},
+            {"id": "net-route", "cidr": "10.20.0.0/20", "iface": "eth0", "kind": "routed", "scan_method": "routed", "source": "route"},
         ]}
 
     def test_reconcile_preserves_legacy_primary_and_requires_approval_for_new_routes(self):
