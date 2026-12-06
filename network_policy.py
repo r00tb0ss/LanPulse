@@ -66,8 +66,16 @@ def clean_managed_networks(incoming, current=(), inventory=None):
         else:
             ident = str(row.get("id") or "")[:48]
             match = known.get(ident)
+            prior = old.get(ident, {})
             if not match or str(match.get("cidr")) != cidr or str(match.get("iface") or "") != iface:
-                errors.append(f"discovered network {cidr} no longer matches the current interface/route inventory")
+                if prior:
+                    if ident in seen:
+                        errors.append(f"duplicate network entry: {cidr}")
+                        continue
+                    seen.add(ident)
+                    cleaned.append({**prior, "approved": False, "enabled": False})
+                    continue
+                errors.append(f"discovered network {cidr} does not match the current interface/route inventory")
                 continue
         if ident in seen:
             errors.append(f"duplicate network entry: {cidr}")
