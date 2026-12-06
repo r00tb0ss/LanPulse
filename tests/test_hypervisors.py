@@ -94,6 +94,18 @@ class ProxmoxProviderTests(unittest.TestCase):
         self.assertTrue(all(x[2] == f"PVEAPIToken={TOKEN}" for x in seen))
         self.assertTrue(all("/api2/json/" in x[0] for x in seen))
 
+    def test_nodes_returns_real_cluster_nodes(self):
+        provider = self.provider()
+        with patch.object(provider, "_get", return_value=[
+            {"node": "pve-a", "status": "online"},
+            {"node": "pve-b", "status": "offline"},
+            {"node": "../bad", "status": "online"},
+        ]):
+            self.assertEqual(provider.nodes(), [
+                {"node": "pve-a", "status": "online"},
+                {"node": "pve-b", "status": "offline"},
+            ])
+
     def test_rejects_unexpected_inventory_shape(self):
         provider = self.provider()
         with patch.object(provider, "_get", return_value={"unexpected": True}):
