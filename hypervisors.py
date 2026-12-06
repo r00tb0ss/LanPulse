@@ -283,9 +283,10 @@ class VMwareProvider:
             raise
         except Exception as exc:
             text = str(exc).lower()
-            if "invalidlogin" in text or "notauthenticated" in text or "authentication" in text:
+            kind = exc.__class__.__name__.lower()
+            if "invalidlogin" in kind or "notauthenticated" in kind or "authentication" in text:
                 raise HypervisorError("VMware rejected the username or password.") from exc
-            if "certificate" in text or "ssl" in text or "tls" in text:
+            if "certificate" in kind or "ssl" in kind or "tls" in kind or "certificate" in text:
                 raise HypervisorError("VMware TLS verification failed. Check the host certificate or explicitly disable verification for a trusted self-signed certificate.") from exc
             raise HypervisorError(f"Could not read VMware inventory from {self.host} ({exc.__class__.__name__}).") from exc
         finally:
