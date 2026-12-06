@@ -81,7 +81,7 @@ class ProxmoxProvider:
         for key, value in config.items():
             if not re.fullmatch(r"net\d+", str(key)) or not isinstance(value, str):
                 continue
-            mac = re.search(r"(?:^|,)\s*hwaddr=([0-9a-fA-F:]{17})(?:,|$)", value)
+            mac = re.search(r"(?:^|,)\s*[A-Za-z0-9_-]+=([0-9a-fA-F:]{17})(?:,|$)", value)
             if not mac:
                 continue
             normalized = mac.group(1).lower().replace("-", ":")
