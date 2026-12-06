@@ -611,7 +611,8 @@ def _place_vms_impl(nodes: dict, devs: dict, manual: dict, gateway, inventory=No
 
     def free(nid):        # placed by LanPulse, not by you, so it may be moved under its host
         choice = manual.get(nid) or {}
-        return not choice.get("parent") and choice.get("role", "auto") == "auto" and nodes[nid]["kind"] == "client"
+        return (not choice.get("parent") and choice.get("role", "auto") == "auto"
+                and nodes[nid]["kind"] == "client" and nodes[nid].get("source") not in ("proxmox", "vmware"))
 
     def make_host(hid, vms, how):
         h = nodes[hid]
