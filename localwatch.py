@@ -493,7 +493,7 @@ class LocalWatch:
         if now - self.last_flag.get(key, 0) < cooldown:
             return
         # Forged packets can use a new fake address every time: cap each kind at 10 events per 10 minutes overall,
-        # and keep the dedupe table from growing without limit.
+        # and keep the dedupe table from growing without limit. Scan-like events use the longer cooldown above.
         recent = self.kind_times.setdefault(kind, collections.deque())
         while recent and now - recent[0] > 600:
             recent.popleft()
