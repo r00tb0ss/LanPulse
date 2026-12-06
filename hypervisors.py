@@ -42,6 +42,7 @@ class ProxmoxProvider:
         if not re.fullmatch(r"[A-Za-z0-9_.-]+@[A-Za-z0-9_.-]+![A-Za-z0-9_.-]+=[A-Fa-f0-9-]{16,}", token):
             raise ValueError("Enter the complete Proxmox API token ID and secret.")
         self.host = str(address)
+        self.authority = f"[{address}]" if address.version == 6 else self.host
         self.token = token
         self.timeout = max(1.0, min(float(timeout), 30.0))
         context = ssl.create_default_context()
@@ -51,7 +52,7 @@ class ProxmoxProvider:
         self.opener = urllib.request.build_opener(urllib.request.HTTPSHandler(context=context), _NoRedirect())
 
     def _get(self, path: str):
-        url = f"https://{self.host}:8006/api2/json{path}"
+        url = f"https://{self.authority}:8006/api2/json{path}"
         request = urllib.request.Request(
             url, method="GET",
             headers={"Accept": "application/json", "Authorization": f"PVEAPIToken={self.token}"},
