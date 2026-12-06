@@ -34,6 +34,18 @@ class ProxmoxProviderTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             ProxmoxProvider("192.168.0.115", "not-a-token")
 
+    def test_ipv6_host_is_bracketed_in_api_url(self):
+        provider = ProxmoxProvider("fd00::115", TOKEN)
+        seen = []
+
+        def open_request(request, timeout):
+            seen.append(request.full_url)
+            return Response([])
+
+        with patch.object(provider.opener, "open", side_effect=open_request):
+            self.assertEqual(provider.inventory(), [])
+        self.assertTrue(seen[0].startswith("https://[fd00::115]:8006/"))
+
     def test_parses_qemu_and_lxc_mac_formats(self):
         rows = ProxmoxProvider._interfaces({
             "net0": "virtio=BC:24:11:00:00:01,bridge=vmbr0,firewall=1",
