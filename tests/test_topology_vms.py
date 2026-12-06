@@ -269,12 +269,15 @@ class VMwareTopologyEvidence(unittest.TestCase):
         t.set_hypervisors([{
             "provider": "vmware", "host": "192.168.0.10", "api_type": "VirtualCenter",
             "hypervisor_name": "server-b", "name": "Ubuntu guest",
-            "macs": [{"mac": "00:0c:29:11:22:33"}],
+            "macs": [{"mac": "00:0c:29:11:22:33", "network": "VM Network"}],
+            "datastores": ["datastore1"],
         }], {"configured": True, "ok": True, "guests": 1})
         nodes = {n["id"]: n for n in t.build()["nodes"]}
         self.assertEqual(nodes["guest"]["parent"], "esxi-b")
         self.assertEqual(nodes["guest"]["source"], "vmware")
         self.assertEqual(nodes["guest"]["relationship_confidence"], "high")
+        self.assertEqual(nodes["guest"]["link"]["networks"], ["VM Network"])
+        self.assertEqual(nodes["guest"]["link"]["datastores"], ["datastore1"])
 
     def test_vcenter_does_not_guess_vm_host_from_vcenter_endpoint(self):
         devices = [
