@@ -231,6 +231,7 @@ class VMwareProvider:
                                    port=443, sslContext=context,
                                    httpConnectionTimeout=self.timeout)
             content = service.RetrieveContent()
+            api_type = str(getattr(getattr(content, "about", None), "apiType", "") or "")[:32]
             view = content.viewManager.CreateContainerView(content.rootFolder, [vim.VirtualMachine], True)
             guests = []
             for vm in list(view.view)[:2000]:
@@ -248,6 +249,7 @@ class VMwareProvider:
                 guests.append({
                     "provider": "vmware",
                     "host": self.host,
+                    "api_type": api_type,
                     "name": str(getattr(config, "name", "") or getattr(vm, "name", "VM"))[:128],
                     "uuid": str(getattr(config, "instanceUuid", "") or getattr(config, "uuid", ""))[:128],
                     "kind": "vm",
