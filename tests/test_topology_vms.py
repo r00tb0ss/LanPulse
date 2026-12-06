@@ -274,8 +274,8 @@ class VMwareTopologyEvidence(unittest.TestCase):
             "datastores": ["datastore1"],
         }], {"configured": True, "ok": True, "guests": 1})
         nodes = {n["id"]: n for n in t.build()["nodes"]}
-        self.assertEqual(nodes["guest"]["parent"], "esxi-b")
-        self.assertEqual(nodes["guest"]["source"], "vmware")
+        self.assertEqual(nodes["guest"]["parent"], "gw")
+        self.assertEqual(nodes["guest"]["hypervisor_relationship"]["host_id"], "esxi-b")
         self.assertEqual(nodes["guest"]["relationship_confidence"], "high")
         self.assertEqual(nodes["guest"]["hypervisor_relationship"]["networks"], ["VM Network"])
         self.assertEqual(nodes["guest"]["hypervisor_relationship"]["datastores"], ["datastore1"])
