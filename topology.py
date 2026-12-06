@@ -275,6 +275,24 @@ class Topology:
                           "extra": {}, "source": "unifi", "first_seen": 0, "last_seen": 0, "ghost": True}
             by_mac[mac] = gid
 
+        # UniFi's client table is itself a discovery source. Keep clients visible even when
+        # LanPulse's independent LAN scan has not found them (sleeping Wi-Fi clients,
+        # filtered ICMP, isolated VLANs, etc.). MAC is the stable identity in this view.
+        for mac, x in uc.items():
+            if mac in by_mac:
+                continue
+            gid = "u:c:" + mac
+            ip = str(x.get("ip") or "")
+            name = str(x.get("name") or x.get("hostname") or x.get("display_name") or ip or mac)
+            d = {"id": gid, "mac": mac, "ip": ip, "name": name, "hostname": x.get("hostname", ""),
+                 "vendor": x.get("oui") or x.get("vendor") or "", "type": "unknown", "online": True}
+            nodes[gid] = {"id": gid, "kind": "client", "name": name, "ip": ip, "mac": mac,
+                          "vendor": d["vendor"], "type": "client", "online": True,
+                          "model": x.get("model", ""), "zone": zone_of(d, x), "parent": None, "link": {},
+                          "extra": {}, "source": "unifi", "first_seen": x.get("first_seen", 0),
+                          "last_seen": x.get("last_seen", 0), "ghost": True, "unifi_only": True}
+            by_mac[mac] = gid
+
         # No gateway flagged by LanPulse's scan? Find it another way so the map always has a root.
         if gateway is None or gateway not in nodes:
             gw_ip = ""
