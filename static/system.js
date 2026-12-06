@@ -128,7 +128,7 @@ function drawSystem(body, v, note = "") {
     if (!cidr) { toast("Enter a private IPv4 CIDR first."); return; }
     v.network_inventory.managed_networks = v.network_inventory.managed_networks || [];
     v.network_inventory.managed_networks.push({id: "manual-draft-" + Date.now(), source: "manual", kind: "manual",
-      cidr, name, iface, approved: false, enabled: false, overlap_confirmed: false, status: "route-validation-required"});
+      cidr, name, iface, approved: false, enabled: false, overlap_confirmed: false, status: "manual-review-required"});
     drawSystem(body, v);
   };
 
