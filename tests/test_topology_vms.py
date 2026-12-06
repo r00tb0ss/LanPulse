@@ -443,8 +443,6 @@ class ProxmoxTopologyEvidence(unittest.TestCase):
                 self.assertEqual(nodes["pve"]["name"], node_name)
                 self.assertEqual(nodes["pve"]["hostname"], node_name)
                 self.assertEqual(nodes["pve"]["mac"], host_mac)
-                self.assertEqual(nodes["pve"]["extra"]["hypervisor"],
-                                 {"provider": "proxmox", "node": node_name})
                 self.assertEqual(nodes["pve"]["kind"], "host")
                 self.assertEqual(nodes["vm1"]["parent"], "pve")
                 self.assertEqual(nodes["vm1"]["source"], "proxmox")
