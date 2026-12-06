@@ -67,6 +67,7 @@ from honeyanalysis import HoneyAnalysis, MAX_SAMPLE, clean_base_url, cert_finger
 from discovery import Discovery, classify_from_hints
 from unifi import UniFi, UniFiError
 from topology import Topology, demo_unifi
+from hypervisors import ProxmoxProvider, HypervisorError
 import snmpdisc
 from backup_ui import BACKUP_DIR, backup_archive_path, delete_backup_archive, list_backup_archives, prune_backups
 from runtime_telemetry import RuntimeTelemetry
@@ -3508,6 +3509,34 @@ def build_app(nm: LanPulse) -> FastAPI:
     async def refresh_topology():
         await refresh_snmp()
         await refresh_unifi()
+        await refresh_hypervisors()
+
+    async def refresh_hypervisors(force: bool = False):
+        if nm.args.demo:
+            nm.topology.set_hypervisors([], {"configured": False, "ok": False, "error": "", "t": time.time(), "guests": 0})
+            return
+        status = nm.topology.hypervisor_status
+        if not force and time.time() - float(status.get("t") or 0) < 110:
+            return
+        configs = [x for x in (nm.settings.get("hypervisors") or {}).get("proxmox", [])
+                   if isinstance(x, dict) and x.get("enabled") and x.get("host") and x.get("token")]
+        if not configs:
+            nm.topology.set_hypervisors([], {"configured": False, "ok": False, "error": "", "t": time.time(), "guests": 0})
+            return
+        inventory, errors = [], []
+        for cfg in configs[:10]:
+            try:
+                provider = ProxmoxProvider(cfg["host"], cfg["token"], verify_tls=bool(cfg.get("verify_tls", True)))
+                inventory.extend(await asyncio.to_thread(provider.inventory))
+            except (ValueError, HypervisorError) as exc:
+                errors.append(str(exc)[:180])
+            except Exception as exc:
+                log.exception("Proxmox inventory refresh failed")
+                errors.append(f"Unexpected provider error ({exc.__class__.__name__}).")
+        nm.topology.set_hypervisors(inventory, {
+            "configured": True, "ok": bool(inventory) and not errors,
+            "error": "; ".join(errors)[:500], "t": time.time(), "guests": len(inventory),
+        })
 
     async def refresh_unifi():
         if nm.args.demo:
