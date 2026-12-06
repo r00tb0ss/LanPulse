@@ -42,12 +42,12 @@ LOOKBACK = 7 * 86400           # first run: pick up the last week's warnings
 
 # weight of each warning (0-100 scale). Anomalies carry their own score from baseline.py.
 LAN_WEIGHTS = {"honeypot": 45, "lateral": 40, "arp_spoof": 50, "rogue_dhcp": 40, "ips": 35, "port_scan": 30,
-               "arp_sweep": 20, "ip_conflict": 10, "router_changed": 10}
+               "arp_sweep": 20, "tcp_sweep": 20, "ip_conflict": 10, "router_changed": 10}
 WEIGHTS = {"c2": 60, "attacker": 35, "malware_dns": 45, "malware_dns_blocked": 25, "file": 50, "honeypot_hit": 45}
 # What still counts for a honeypot. Its internet traffic is the attackers' (payload fetches, C2 lookups, the router's
 # IPS flagging those fetches), so anomalies, malware DNS, bad destinations, IPS hits and captured files from it are
 # lure, not evidence. A honeypot reaching your *other* devices is different: that is an attacker breaking out of it.
-HONEYPOT_KEEP = {"lateral", "port_scan", "arp_sweep", "arp_spoof", "rogue_dhcp", "honeypot", "honeypot_hit",
+HONEYPOT_KEEP = {"lateral", "port_scan", "arp_sweep", "tcp_sweep", "arp_spoof", "rogue_dhcp", "honeypot", "honeypot_hit",
                  "ip_conflict", "router_changed"}
 BONUS = 10                     # per additional independent kind of evidence
 BANDS = ((80, "critical"), (60, "high"), (35, "medium"), (0, "low"))
@@ -111,7 +111,7 @@ class Triage:
             d = self.e.device_by_ip(ev["src"]) if ev.get("src") else self.e.device_by_mac(ev.get("mac", ""))
             if not d or d.get("is_self") or ev["kind"] not in LAN_WEIGHTS:
                 continue
-            if d.get("scans_ok") and ev["kind"] in ("port_scan", "arp_sweep", "lateral"):
+            if d.get("scans_ok") and ev["kind"] in ("port_scan", "arp_sweep", "tcp_sweep", "lateral"):
                 continue                   # a scanner you allowed (LocalWatch ignores these too; belt and braces)
             if fingerprint.honeypot_reason(d) and ev["kind"] not in HONEYPOT_KEEP:
                 continue                   # e.g. the router's IPS flagging the honeypot's payload downloads
