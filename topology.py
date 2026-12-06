@@ -113,6 +113,8 @@ def _relationship_assessment(node: dict) -> tuple[str, str]:
             return "medium", "Virtual NIC address prefix matched devices sharing the hypervisor's switch port"
         if how == "platform-bridge":
             return "medium", "Virtual NIC shared a switch port with an IP-less bridge identity, and one known host for this platform was detected"
+        if how == "platform-bridge-api":
+            return "high", "Proxmox API identified the host node; its bridge identity shares a switch port with the VM NIC"
         return "medium", "Virtual NIC address prefix matched the only detected host for this platform"
     if source == "behind":
         return "medium", "One third-party AP or switch shared an upstream controller port with these clients"
@@ -695,6 +697,7 @@ def _place_vms_impl(nodes: dict, devs: dict, manual: dict, gateway, inventory=No
             guest_ids_by_mac.setdefault(guest_mac, []).append(guest_id)
 
     api_candidates: dict[str, list[tuple[str, str, dict, str]]] = {}
+    proxmox_api_hosts: set[str] = set()
     for record in inventory or []:
         if not isinstance(record, dict) or record.get("provider") not in ("proxmox", "vmware"):
             continue
@@ -736,6 +739,10 @@ def _place_vms_impl(nodes: dict, devs: dict, manual: dict, gateway, inventory=No
                 host.setdefault("extra", {})["hypervisor"] = {"provider": "proxmox", "node": node_name}
                 if not current_name or address_label or generic_label:
                     host["name"] = node_name
+            if record.get("kind") == "host":
+                nodes[host_id]["kind"] = "host"
+                proxmox_api_hosts.add(host_id)
+                continue
         guest_macs = {norm_mac(x.get("mac")) for x in (record.get("macs") or [])
                       if isinstance(x, dict) and x.get("mac")}
         matched_ids = set()
@@ -820,6 +827,20 @@ def _place_vms_impl(nodes: dict, devs: dict, manual: dict, gateway, inventory=No
         and (n.get("link") or {}).get("medium") == "wired"
         and (n.get("link") or {}).get("shared")
     }
+
+    # If the Proxmox API identifies an otherwise empty node, an IP-less
+    # controller-only bridge MAC plus VM NICs on one shared switch port can
+    # identify that node's guest-facing interface. Use this only when there is
+    # exactly one API-identified Proxmox node and one such VM-bearing port group.
+    bridge_vm_groups: dict[tuple, list[str]] = {}
+    for nid, node in nodes.items():
+        if (plat(node) == "Proxmox" and free(nid) and node.get("source") == "unifi"
+                and (node.get("parent"), (node.get("link") or {}).get("port")) in bridge_alias_ports):
+            key = (node.get("parent"), (node.get("link") or {}).get("port"))
+            bridge_vm_groups.setdefault(key, []).append(nid)
+    if len(proxmox_api_hosts) == 1 and len(bridge_vm_groups) == 1:
+        api_host = next(iter(proxmox_api_hosts))
+        make_host(api_host, next(iter(bridge_vm_groups.values())), "platform-bridge-api")
 
     # 2. VMs UniFi can't place (or that it puts beside one known host of their kind): the one host of that kind
     by_plat: dict = {}
