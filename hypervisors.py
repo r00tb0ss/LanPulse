@@ -257,9 +257,7 @@ class VMwareProvider:
             guests = []
             for item in objects[:2000]:
                 props = {str(prop.name): prop.val for prop in (getattr(item, "propSet", []) or [])}
-                config = props.get("config")
-                hardware = getattr(config, "hardware", None)
-                datastore_urls = getattr(config, "datastoreUrl", []) or []
+                datastore_urls = props.get("config.datastoreUrl") or []
                 datastore_names = sorted({
                     str(getattr(ds, "name", "") or "").strip()
                     for ds in datastore_urls if str(getattr(ds, "name", "") or "").strip()
@@ -268,14 +266,14 @@ class VMwareProvider:
                     "provider": "vmware",
                     "host": self.host,
                     "api_type": api_type,
-                    "name": str(props.get("name") or getattr(config, "name", "") or "VM")[:128],
-                    "uuid": str(getattr(config, "instanceUuid", "") or getattr(config, "uuid", "") or "")[:128],
+                    "name": str(props.get("config.name") or props.get("name") or "VM")[:128],
+                    "uuid": str(props.get("config.instanceUuid") or props.get("config.uuid") or "")[:128],
                     "kind": "vm",
                     "status": str(props.get("runtime.powerState") or "unknown")[:32],
-                    "guest_os": str(getattr(config, "guestFullName", "") or getattr(config, "guestId", ""))[:128],
+                    "guest_os": str(props.get("config.guestFullName") or props.get("config.guestId") or "")[:128],
                     "guest_ip": str(props.get("summary.guest.ipAddress") or "")[:64],
                     "hypervisor_name": str(props.get("runtime.host.name") or "")[:128],
-                    "macs": self._macs(getattr(hardware, "device", [])),
+                    "macs": self._macs(props.get("config.hardware.device") or []),
                     "datastores": datastore_names,
                 })
             return guests
