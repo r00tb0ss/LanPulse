@@ -304,6 +304,27 @@ class VMwareTopologyEvidence(unittest.TestCase):
         self.assertEqual(nodes["guest-a"]["source"], "vmware")
         self.assertEqual(nodes["guest-b"]["source"], "vmware")
 
+    def test_duplicate_lan_guest_macs_are_not_assigned_by_api(self):
+        shared_mac = "00:0c:29:11:22:33"
+        devices = [
+            dev("gw", GW, "Gateway", is_gateway=True, ip="192.168.0.1"),
+            dev("esxi-a", "00:50:56:aa:bb:01", "esxi-a", hostname="esxi-a"),
+            dev("guest-a", shared_mac, "guest-a"),
+            dev("guest-b", shared_mac, "guest-b"),
+        ]
+        nm = SimpleNamespace(devices={d["id"]: d for d in devices},
+                             label=lambda d: d.get("name") or d["ip"], net={})
+        t = Topology(nm, Path(tempfile.mkdtemp()) / "duplicate-guest-mac.json")
+        t.set_hypervisors([{
+            "provider": "vmware", "host": "192.168.0.10", "api_type": "HostAgent",
+            "hypervisor_name": "esxi-a", "name": "Ubuntu",
+            "macs": [{"mac": shared_mac}],
+        }], {"configured": True, "ok": True, "guests": 1})
+        nodes = {n["id"]: n for n in t.build()["nodes"]}
+        for guest_id in ("guest-a", "guest-b"):
+            self.assertNotEqual(nodes[guest_id]["source"], "vmware")
+            self.assertNotEqual(nodes[guest_id]["parent"], "esxi-a")
+
     def test_conflicting_api_host_claims_leave_guest_unplaced(self):
         devices = [
             dev("gw", GW, "Gateway", is_gateway=True, ip="192.168.0.1"),
