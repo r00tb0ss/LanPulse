@@ -15,13 +15,26 @@ async function renderSystem(body) {
 
 function drawSystem(body, v, note = "") {
   const s = v.system, run = v.running;
-  const detected = v.network_inventory?.networks || [];
+  const detected = v.network_inventory?.managed_networks || v.network_inventory?.networks || [];
   const conflicts = v.network_inventory?.conflicts || [];
-  const networkRows = detected.map((n) => "<div style='display:flex;justify-content:space-between;gap:12px;padding:7px 0;border-bottom:1px solid var(--line)'>" +
-    "<span><b>" + esc(n.name || n.cidr) + "</b><small class='muted' style='display:block'>" + esc(n.iface || "Manual") +
-    " · " + esc(n.local_ip || n.gateway || "No local address") + "</small></span><span class='muted' style='text-align:right;font-size:12px'>" +
-    esc(n.cidr) + "<small style='display:block'>" + (n.kind === "direct" ? "Direct · ARP" : n.kind === "routed" ? "Routed · IP scan" : "Manual") +
-    "</small></span></div>").join("");
+  const networkRows = detected.map((n) => {
+    const manual = n.source === "manual";
+    const method = n.kind === "direct" ? "Direct · ARP" : n.kind === "routed" ? "Routed · IP scan" : "Manual · route required";
+    return "<div class='chan-fields' style='padding:9px 0;border-bottom:1px solid var(--line)' data-net-id='" + esc(n.id || "") +
+      "' data-net-source='" + esc(n.source || "") + "' data-net-cidr='" + esc(n.cidr || "") + "' data-net-iface='" + esc(n.iface || "") + "'>" +
+      "<div class='full' style='display:flex;justify-content:space-between;gap:12px;align-items:center'><span><b>" + esc(n.name || n.cidr) +
+      "</b><small class='muted' style='display:block'>" + esc(n.iface || "Route selected automatically") + " · " + esc(n.gateway || n.local_ip || "No gateway reported") +
+      " · " + esc(n.source || n.kind || "manual") + "</small></span><span class='muted' style='text-align:right;font-size:12px'>" + esc(n.cidr) +
+      "<small style='display:block'>" + method + "</small></span></div>" +
+      "<div class='full' style='display:flex;gap:16px;flex-wrap:wrap;margin-top:6px'>" +
+      "<label class='chk'><input type='checkbox' data-net-approved " + (n.approved ? "checked" : "") + ">Approve network</label>" +
+      "<label class='chk'><input type='checkbox' data-net-enabled " + (n.enabled ? "checked" : "") + (n.approved ? "" : " disabled") + ">Enable scanning</label>" +
+      "<label class='chk'><input type='checkbox' data-net-overlap " + (n.overlap_confirmed ? "checked" : "") + ">Confirm overlap (if applicable)</label>" +
+      (manual ? "<button class='btn sm danger' type='button' data-net-remove>Remove</button>" : "") +
+      "</div><small class='muted'>" + esc(n.status === "approval-required" ? "Newly discovered: review and approve before scanning." :
+        n.status === "route-validation-required" ? "Manual range: scanning stays paused until a matching route is available." : "Status: " + (n.status || "detected")) +
+      "</small></div>";
+  }).join("");
   const conflictHtml = conflicts.length ? "<div class='upd-note warn' style='margin-top:8px'><i class='fa-solid fa-triangle-exclamation'></i><div><b>Overlapping network ranges</b>" +
     conflicts.map((c) => "<div style='font-size:12px;margin-top:4px'>" + esc(c.cidrs.join(" ↔ ")) + " · " + esc(c.interfaces.join(" / ")) + "</div>").join("") +
     "</div></div>" : "";
@@ -58,9 +71,15 @@ function drawSystem(body, v, note = "") {
         <label>Network interface<select id="sy_iface">${opt("", `Automatic (${run.iface})`, s.iface)}${v.interfaces.map((n) => opt(n, n, s.iface)).join("")}</select></label>
         <label>Subnet to scan<input id="sy_subnet" value="${esc(s.subnet)}" placeholder="Automatic (${esc(run.subnet)})"></label>
         <div class="full"><b>Detected networks</b>
-          <div class="muted" style="font-size:12px;margin:4px 0 8px">Read-only inventory for now. Directly connected networks support ARP discovery; routed networks need IP-based discovery.</div>
+          <div class="muted" style="font-size:12px;margin:4px 0 8px">Approve only networks you own or are authorized to scan. ARP is used only on directly attached networks; remote ranges require a current route. Overlapping ranges stay paused until confirmed on both entries.</div>
           ${networkRows || "<div class='muted' style='font-size:12px'>No private LAN networks detected yet.</div>"}
           ${conflictHtml}
+          <div class="chan-fields" style="padding:10px 0 0">
+            <label>Network name<input id="sy_net_name" maxlength="48" placeholder="Lab VLAN"></label>
+            <label>Private IPv4 CIDR<input id="sy_net_cidr" placeholder="10.40.0.0/24"></label>
+            <label>Pin to interface (optional)<input id="sy_net_iface" maxlength="32" placeholder="eth0"></label>
+            <div class="full"><button class="btn sm" type="button" id="sy_net_add"><i class="fa-solid fa-plus"></i>Add manual network</button></div>
+          </div>
         </div>
       </div></div>
 
@@ -94,10 +113,36 @@ function drawSystem(body, v, note = "") {
   ["sy_port", "sy_https", "sy_host"].forEach((id) => $(id).addEventListener("input", warn));
   warn();
 
+  body.querySelectorAll("[data-net-approved]").forEach((el) => el.addEventListener("change", () => {
+    const enabled = el.closest("[data-net-id]")?.querySelector("[data-net-enabled]");
+    if (enabled) { enabled.disabled = !el.checked; if (!el.checked) enabled.checked = false; }
+  }));
+  body.querySelectorAll("[data-net-remove]").forEach((el) => el.addEventListener("click", () => {
+    const id = el.closest("[data-net-id]")?.dataset.netId;
+    v.network_inventory.managed_networks = (v.network_inventory.managed_networks || []).filter((n) => n.id !== id);
+    drawSystem(body, v);
+  }));
+  if ($("sy_net_add")) $("sy_net_add").onclick = () => {
+    const cidr = $("sy_net_cidr").value.trim(), name = $("sy_net_name").value.trim() || cidr, iface = $("sy_net_iface").value.trim();
+    if (!cidr) { toast("Enter a private IPv4 CIDR first."); return; }
+    v.network_inventory.managed_networks = v.network_inventory.managed_networks || [];
+    v.network_inventory.managed_networks.push({id: "manual-draft-" + Date.now(), source: "manual", kind: "manual",
+      cidr, name, iface, approved: false, enabled: false, overlap_confirmed: false, status: "route-validation-required"});
+    drawSystem(body, v);
+  };
+
   $("sySave").onclick = async () => {
     const payload = {interval: +$("sy_interval").value, offline_after: +$("sy_offline").value, deep: $("sy_deep").checked,
       top_ports: +$("sy_ports").value, rescan: +$("sy_rescan").value, workers: +$("sy_workers").value,
-      iface: $("sy_iface").value, subnet: $("sy_subnet").value.trim(), port: +$("sy_port").value, host: $("sy_host").value,
+      iface: $("sy_iface").value, subnet: $("sy_subnet").value.trim(),
+      networks: [...body.querySelectorAll("[data-net-id]")].map((row) => ({
+        id: row.dataset.netId, source: row.dataset.netSource, cidr: row.dataset.netCidr, iface: row.dataset.netIface,
+        name: row.querySelector("[data-net-name]")?.value || row.querySelector("b")?.textContent || row.dataset.netCidr,
+        approved: !!row.querySelector("[data-net-approved]")?.checked,
+        enabled: !!row.querySelector("[data-net-enabled]")?.checked,
+        overlap_confirmed: !!row.querySelector("[data-net-overlap]")?.checked
+      })),
+      port: +$("sy_port").value, host: $("sy_host").value,
       https: $("sy_https").checked, allow_hosts: $("sy_hosts").value.split(/[\s,]+/).filter(Boolean)};
     const r = await api("/api/system", "POST", payload, true);
     if (!r || r.error) { $("syRes").className = "test-res bad"; $("syRes").textContent = r?.error || "Couldn't save."; toast(r?.error || "Couldn't save."); return; }
