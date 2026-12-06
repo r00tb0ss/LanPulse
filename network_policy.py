@@ -82,12 +82,12 @@ def clean_managed_networks(incoming, current=(), inventory=None):
             continue
         seen.add(ident)
         prior = old.get(ident, {})
-        approved = bool(row.get("approved", prior.get("approved", False)))
-        enabled = bool(row.get("enabled", prior.get("enabled", False))) and approved
+        approved = row.get("approved") is True if "approved" in row else prior.get("approved") is True
+        enabled = (row.get("enabled") is True if "enabled" in row else prior.get("enabled") is True) and approved
         name = re.sub(r"[\x00-\x1f\x7f]", "", str(row.get("name") or prior.get("name") or cidr)).strip()[:48] or cidr
         cleaned.append({"id": ident, "name": name, "cidr": cidr, "iface": iface,
                         "source": source, "approved": approved, "enabled": enabled,
-                        "overlap_confirmed": bool(row.get("overlap_confirmed", prior.get("overlap_confirmed", False)))})
+                        "overlap_confirmed": row.get("overlap_confirmed") is True if "overlap_confirmed" in row else prior.get("overlap_confirmed") is True})
     return cleaned, errors
 
 
