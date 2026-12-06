@@ -247,6 +247,60 @@ class VMwareProviderTests(unittest.TestCase):
         self.assertEqual(collector.RetrievePropertiesEx.call_count, 2)
         collector.ContinueRetrievePropertiesEx.assert_called_once_with(token="vm-page-2")
 
+    def test_host_lookup_follows_property_collector_pages(self):
+        provider = self.provider()
+        host_a = SimpleNamespace(_moId="host-1")
+        host_b = SimpleNamespace(_moId="host-2")
+        vm_page = SimpleNamespace(objects=[
+            SimpleNamespace(obj=object(), propSet=[
+                SimpleNamespace(name="config.name", val="Ubuntu"),
+                SimpleNamespace(name="runtime.host", val=host_a),
+            ]),
+            SimpleNamespace(obj=object(), propSet=[
+                SimpleNamespace(name="config.name", val="Debian"),
+                SimpleNamespace(name="runtime.host", val=host_b),
+            ]),
+        ], token=None)
+        host_page = SimpleNamespace(objects=[
+            SimpleNamespace(obj=host_a, propSet=[SimpleNamespace(name="name", val="esxi-a")]),
+        ], token="host-page-2")
+        host_next_page = SimpleNamespace(objects=[
+            SimpleNamespace(obj=host_b, propSet=[SimpleNamespace(name="name", val="esxi-b")]),
+        ], token=None)
+        view = SimpleNamespace(Destroy=MagicMock())
+        collector = SimpleNamespace(
+            RetrievePropertiesEx=MagicMock(side_effect=[vm_page, host_page]),
+            ContinueRetrievePropertiesEx=MagicMock(return_value=host_next_page),
+        )
+        content = SimpleNamespace(
+            about=SimpleNamespace(apiType="VirtualCenter"),
+            viewManager=SimpleNamespace(CreateContainerView=MagicMock(return_value=view)),
+            propertyCollector=collector, rootFolder=object(),
+        )
+        service = SimpleNamespace(RetrieveContent=MagicMock(return_value=content))
+        connect_module = ModuleType("pyVim.connect")
+        connect_module.SmartConnect = MagicMock(return_value=service)
+        connect_module.Disconnect = MagicMock()
+        pyvim_module = ModuleType("pyVim")
+        pyvim_module.__path__ = []
+        factory = lambda **kwargs: SimpleNamespace(**kwargs)
+        property_collector = SimpleNamespace(
+            TraversalSpec=factory, ObjectSpec=factory, PropertySpec=factory,
+            FilterSpec=factory, RetrieveOptions=factory)
+        pyvmomi_module = ModuleType("pyVmomi")
+        pyvmomi_module.vim = SimpleNamespace(
+            VirtualMachine=object, HostSystem=object,
+            view=SimpleNamespace(ContainerView=object),
+            PropertyCollector=property_collector)
+        with patch.dict("sys.modules", {
+            "pyVim": pyvim_module, "pyVim.connect": connect_module, "pyVmomi": pyvmomi_module,
+        }):
+            result = provider.inventory()
+        self.assertEqual([guest["hypervisor_name"] for guest in result], ["esxi-a", "esxi-b"])
+        collector.ContinueRetrievePropertiesEx.assert_called_once_with(token="host-page-2")
+        view.Destroy.assert_called_once()
+        connect_module.Disconnect.assert_called_once_with(service)
+
     def test_unresolved_esxi_host_name_fails_and_closes_session(self):
         provider = self.provider()
         host_ref = SimpleNamespace(_moId="host-missing")
