@@ -318,6 +318,11 @@ class VMwareProvider:
                                   for prop in (getattr(host_item, "propSet", []) or [])}
                     if host_id and host_props.get("name"):
                         host_names[host_id] = str(host_props["name"])[:128]
+                unresolved_hosts = set(host_refs) - set(host_names)
+                if unresolved_hosts:
+                    raise HypervisorError(
+                        "VMware returned guest inventory but could not resolve every ESXi host name; "
+                        "check the account's read-only host permissions.")
 
             guests = []
             for item in objects:
