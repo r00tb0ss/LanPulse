@@ -42,6 +42,19 @@ class VmTopology(unittest.TestCase):
         self.assertIn("Proxmox", host_platforms({"ports": [{"port": 8006}]}))
         self.assertEqual(host_platforms({"name": "PLEXSERVER2022"}), set())
 
+    def test_vmware_esxi_vms_go_under_their_host(self):
+        devs = self.base + [dev("esxi", "AC:1F:6B:00:00:20", "VMware ESXi 8"),
+                            dev("vm1", "00:0C:29:00:00:01", "win-server"),
+                            dev("vm2", "00:50:56:00:00:02", "linux-vm")]
+        cl = [wired("AC:1F:6B:00:00:20", 6), wired("00:0C:29:00:00:01", 6),
+              wired("00:50:56:00:00:02", 6)]
+        _, n = build(devs, cl, tmp=self.tmp)
+        self.assertEqual(n["esxi"]["kind"], "host")
+        for vm in ("vm1", "vm2"):
+            self.assertEqual(n[vm]["parent"], "esxi")
+            self.assertEqual(n[vm]["link"]["medium"], "virtual")
+            self.assertEqual(n[vm]["link"]["platform"], "VMware")
+
     def test_vms_on_host_port_go_under_host(self):
         devs = self.base + [dev("pve", "AC:1F:6B:00:00:01", "DL360G7Proxmox"), dev("vm1", "BC:24:11:00:00:01", "ubuntu"),
                             dev("vm2", "BC:24:11:00:00:02", "pihole"), dev("plex", "AC:1F:6B:00:00:09", "PLEX")]
@@ -93,6 +106,36 @@ class VmTopology(unittest.TestCase):
         n = {x["id"]: x for x in t.build()["nodes"]}
         self.assertEqual(n["vm1"]["parent"], "pve")
         self.assertEqual(n["pve"]["kind"], "host")
+
+
+    def test_third_party_archer_ap_groups_shared_port_clients(self):
+        archer = "A0:1B:29:00:00:01"
+        clients = [wired(archer, 5), wired("10:20:30:00:00:01", 5), wired("10:20:30:00:00:02", 5),
+                   wired("10:20:30:00:00:03", 5)]
+        devs = self.base + [dev("archer", archer, "TP-Link Archer AP", vendor="TP-Link", model="Archer AX55"),
+                            dev("c1", "10:20:30:00:00:01", "phone"),
+                            dev("c2", "10:20:30:00:00:02", "tablet"),
+                            dev("c3", "10:20:30:00:00:03", "laptop")]
+        _, n = build(devs, clients, tmp=self.tmp)
+        self.assertEqual(n["archer"]["kind"], "ap")
+        for child in ("c1", "c2", "c3"):
+            self.assertEqual(n[child]["parent"], "archer")
+            self.assertEqual(n[child]["source"], "behind")
+
+    def test_dell_switch_is_inferred_from_snmp_bridge_evidence(self):
+        dell = "00:1B:21:00:00:01"
+        devs = self.base + [dev("dell", dell, "Dell N2048", vendor="Dell", ip="192.168.0.20"),
+                            dev("host", "10:20:30:00:00:10", "server")]
+        nm = SimpleNamespace(devices={d["id"]: d for d in devs}, label=lambda d: d.get("name") or d["ip"], net={})
+        t = Topology(nm, Path(self.tmp) / "dell.json")
+        t.set_unifi({"devices": [{"mac": GW, "type": "udm"}, {"mac": SW, "type": "usw"}],
+                     "clients": [wired(dell, 7), wired("10:20:30:00:00:10", 7)], "networks": []})
+        t.set_snmp({"192.168.0.20": {"lldp": [{"local_port": "1", "chassis_mac": SW, "port_id": "7"}],
+                                      "fdb": [{"mac": "10:20:30:00:00:10", "port": "12"}]}},
+                   {"configured": True, "ok": True})
+        n = {x["id"]: x for x in t.build()["nodes"]}
+        self.assertEqual(n["dell"]["kind"], "switch")
+        self.assertEqual(n["host"]["parent"], "dell")
 
     def test_never_seen_device_still_hangs_off_gateway(self):
         _, n = build(self.base + [dev("x", "AC:1F:6B:00:00:07", "new")], [], tmp=self.tmp)

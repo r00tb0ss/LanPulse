@@ -50,6 +50,28 @@ def host_platforms(d: dict) -> set:
     text = " ".join(str(d.get(k) or "") for k in ("label", "name", "hostname", "vendor", "os", "model")).lower()
     ports = {p.get("port") if isinstance(p, dict) else p for p in (d.get("ports") or [])}
     return {plat for plat, (words, pp) in HOST_HINTS.items() if any(w in text for w in words) or ports & pp}
+
+def infrastructure_kind(d: dict, snmp_record: dict | None = None) -> str:
+    """Conservative vendor-neutral role hints for infrastructure outside the UniFi controller."""
+    text = " ".join(str(d.get(k) or "") for k in ("label", "name", "hostname", "vendor", "model", "type")).lower()
+    dtype = str(d.get("type") or "").lower()
+    if dtype in ("ap", "access_point", "access-point", "wireless-ap"):
+        return "ap"
+    if dtype in ("switch", "bridge", "network_switch"):
+        return "switch"
+    # Require an explicit TP-Link vendor identity. A device merely named "Archer"
+    # (or carrying a user-assigned alias) must not be reclassified as an AP.
+    if ("tp-link" in text or "tplink" in text) and any(
+        token in text for token in ("archer", "access point", "wireless ap", "wifi ap")
+    ):
+        return "ap"
+    if any(token in text for token in ("powerconnect", "dell networking", "force10", "n2024", "n2048", "n3024", "n3048", "s4048")):
+        return "switch"
+    # A managed bridge with forwarding entries and LLDP neighbours is strong switch evidence.
+    if snmp_record and (snmp_record.get("lldp") or snmp_record.get("fdb")):
+        if snmp_record.get("lldp") or len(snmp_record.get("fdb") or []) > 1:
+            return "switch"
+    return ""
 MEDIA = ("auto", "wired", "wifi")
 
 
@@ -246,10 +268,8 @@ class Topology:
             elif uinfra:
                 t = str(uinfra.get("type", ""))
                 kind = "ap" if t == "uap" else "switch" if t == "usw" else "gateway" if t in ("ugw", "udm", "uxg", "udr") else "client"
-            elif d.get("type") == "ap":
-                kind = "ap"
-            elif d.get("type") == "switch":
-                kind = "switch"
+            elif (infra_kind := infrastructure_kind(d, self.snmp.get(str(d.get("ip") or "")))) :
+                kind = infra_kind
             elif d.get("type") == "router":
                 kind = "gateway" if not gateway else "client"
             else:
@@ -273,6 +293,24 @@ class Topology:
                           "vendor": "Ubiquiti", "type": "ap" if kind == "ap" else "switch" if kind == "switch" else "router",
                           "online": x.get("state", 1) == 1, "model": x.get("model", ""), "zone": "", "parent": None, "link": {},
                           "extra": {}, "source": "unifi", "first_seen": 0, "last_seen": 0, "ghost": True}
+            by_mac[mac] = gid
+
+        # UniFi's client table is itself a discovery source. Keep clients visible even when
+        # LanPulse's independent LAN scan has not found them (sleeping Wi-Fi clients,
+        # filtered ICMP, isolated VLANs, etc.). MAC is the stable identity in this view.
+        for mac, x in uc.items():
+            if mac in by_mac:
+                continue
+            gid = "u:c:" + mac
+            ip = str(x.get("ip") or "")
+            name = str(x.get("name") or x.get("hostname") or x.get("display_name") or ip or mac)
+            d = {"id": gid, "mac": mac, "ip": ip, "name": name, "hostname": x.get("hostname", ""),
+                 "vendor": x.get("oui") or x.get("vendor") or "", "type": "unknown", "online": True}
+            nodes[gid] = {"id": gid, "kind": "client", "name": name, "ip": ip, "mac": mac,
+                          "vendor": d["vendor"], "type": "client", "online": True,
+                          "model": x.get("model", ""), "zone": zone_of(d, x), "parent": None, "link": {},
+                          "extra": {}, "source": "unifi", "first_seen": x.get("first_seen", 0),
+                          "last_seen": x.get("last_seen", 0), "ghost": True, "unifi_only": True}
             by_mac[mac] = gid
 
         # No gateway flagged by LanPulse's scan? Find it another way so the map always has a root.

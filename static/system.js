@@ -15,6 +15,16 @@ async function renderSystem(body) {
 
 function drawSystem(body, v, note = "") {
   const s = v.system, run = v.running;
+  const detected = v.network_inventory?.networks || [];
+  const conflicts = v.network_inventory?.conflicts || [];
+  const networkRows = detected.map((n) => "<div style='display:flex;justify-content:space-between;gap:12px;padding:7px 0;border-bottom:1px solid var(--line)'>" +
+    "<span><b>" + esc(n.name || n.cidr) + "</b><small class='muted' style='display:block'>" + esc(n.iface || "Manual") +
+    " · " + esc(n.local_ip || n.gateway || "No local address") + "</small></span><span class='muted' style='text-align:right;font-size:12px'>" +
+    esc(n.cidr) + "<small style='display:block'>" + (n.kind === "direct" ? "Direct · ARP" : n.kind === "routed" ? "Routed · IP scan" : "Manual") +
+    "</small></span></div>").join("");
+  const conflictHtml = conflicts.length ? "<div class='upd-note warn' style='margin-top:8px'><i class='fa-solid fa-triangle-exclamation'></i><div><b>Overlapping network ranges</b>" +
+    conflicts.map((c) => "<div style='font-size:12px;margin-top:4px'>" + esc(c.cidrs.join(" ↔ ")) + " · " + esc(c.interfaces.join(" / ")) + "</div>").join("") +
+    "</div></div>" : "";
   const opt = (val, label, cur) => `<option value="${esc(val)}" ${String(cur) === String(val) ? "selected" : ""}>${esc(label)}</option>`;
   const portsList = [[100, "Top 100 (fastest)"], [200, "Top 200"], [1000, "Top 1000 (recommended)"], [5000, "Top 5000"]];
   if (!portsList.some(([n]) => n === +s.top_ports)) portsList.push([+s.top_ports, `Top ${s.top_ports}`]);
@@ -47,6 +57,11 @@ function drawSystem(body, v, note = "") {
       <div class="chan-fields">
         <label>Network interface<select id="sy_iface">${opt("", `Automatic (${run.iface})`, s.iface)}${v.interfaces.map((n) => opt(n, n, s.iface)).join("")}</select></label>
         <label>Subnet to scan<input id="sy_subnet" value="${esc(s.subnet)}" placeholder="Automatic (${esc(run.subnet)})"></label>
+        <div class="full"><b>Detected networks</b>
+          <div class="muted" style="font-size:12px;margin:4px 0 8px">Read-only inventory for now. Directly connected networks support ARP discovery; routed networks need IP-based discovery.</div>
+          ${networkRows || "<div class='muted' style='font-size:12px'>No private LAN networks detected yet.</div>"}
+          ${conflictHtml}
+        </div>
       </div></div>
 
     <div class="chan"><div class="chan-head"><i class="fa-solid fa-server ci"></i><div class="txt"><b>Web server</b>

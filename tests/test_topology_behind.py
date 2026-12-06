@@ -35,6 +35,24 @@ class BehindTopology(unittest.TestCase):
         self.assertEqual(n["archer"]["link"]["behind"], 2)
         self.assertEqual(n["archer"]["link"]["shared"], 0)
 
+    def test_unifi_clients_missing_from_lanpulse_scan_still_appear_behind_archer(self):
+        # The controller sees these clients on the Archer's uplink, but LanPulse's
+        # independent scanner has not discovered them (for example, sleeping Wi-Fi clients).
+        devs = [d for d in self.devs if d["id"] not in ("tv", "phone")]
+        clients = [dict(c, ip="192.168.0.50", hostname="living-room-tv") if c["mac"] == "00:11:22:00:00:01"
+                   else dict(c, ip="192.168.0.51", hostname="mobile-phone") if c["mac"] == "00:11:22:00:00:02"
+                   else c for c in self.cl]
+        _, n = build(devs, clients, tmp=self.tmp)
+        tv, phone = "u:c:00:11:22:00:00:01", "u:c:00:11:22:00:00:02"
+        self.assertIn(tv, n)
+        self.assertIn(phone, n)
+        self.assertEqual(n[tv]["name"], "living-room-tv")
+        self.assertEqual(n[tv]["parent"], "archer")
+        self.assertEqual(n[phone]["parent"], "archer")
+        self.assertEqual(n[tv]["source"], "behind")
+        self.assertEqual(n["archer"]["extra"]["clients"], 2)
+        self.assertEqual(n["archer"]["link"]["behind"], 2)
+
     def test_role_set_in_the_map_counts(self):
         devs = [dict(d, type="unknown") if d["id"] == "archer" else d for d in self.devs]
         _, n = build(devs, self.cl, tmp=self.tmp)

@@ -72,8 +72,9 @@ from backup_ui import BACKUP_DIR, backup_archive_path, delete_backup_archive, li
 from runtime_telemetry import RuntimeTelemetry
 import fingerprint
 from smart import SmartDetect
+from networks import discover_host_networks
 
-VERSION = "1.39.73"
+VERSION = "1.39.74"
 
 from concurrent.futures import ThreadPoolExecutor as _Pool
 ALERT_POOL = _Pool(max_workers=4, thread_name_prefix="lanpulse-alert")   # alerts can be raised from any thread, so they don't depend on the event loop
@@ -2605,9 +2606,13 @@ def build_app(nm: LanPulse) -> FastAPI:
             ufw = "ENABLED=yes" in Path("/etc/ufw/ufw.conf").read_text()
         except OSError:
             ufw = False
+        inventory = ({"networks": [{"id": "demo-net", "name": "demo0 · 192.168.1.0/24", "cidr": "192.168.1.0/24",
+                                     "iface": "demo0", "gateway": "192.168.1.1", "local_ip": "192.168.1.10",
+                                     "kind": "direct", "scan_method": "arp", "source": "demo"}], "conflicts": []}
+                     if nm.args.demo else discover_host_networks())
         return {"system": {k: v for k, v in sysset.items() if not k.startswith("_") and k not in ("cert", "key")},
-                "running": run, "pending": pending, "interfaces": ifaces, "ufw": ufw, "demo": nm.args.demo,
-                "version": VERSION, "ca": ca_view()}
+                "running": run, "pending": pending, "interfaces": ifaces, "network_inventory": inventory,
+                "ufw": ufw, "demo": nm.args.demo, "version": VERSION, "ca": ca_view()}
 
     def own_cert_wanted() -> str:
         """The path of a certificate the user supplied (LanPulse never replaces it), or ""."""
