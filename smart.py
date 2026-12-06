@@ -28,7 +28,8 @@ from triage import SOURCE_LABEL, Triage
 log = logging.getLogger("lanpulse.smart")
 
 TRAFFIC_EVERY = 3600          # rebuild the 7-day traffic profile used by fingerprints
-TICK = 300                    # baseline + triage every 5 minutes (the baseline itself only works on whole hours)
+BASELINE_TICK = 300            # baseline processing stays on its existing 5-minute cadence
+TRIAGE_TICK = 60               # group new warnings into incidents once a minute
 
 AI_SYSTEM_PROMPT = (
     "You are LanPulse's security analyst. You explain one incident on a home network to the person who owns it. "
@@ -283,7 +284,7 @@ class SmartDetect:
         fingerprint.link_vms(self.nm.devices)
 
     # ---- the loop
-    def tick(self, now: float | None = None) -> dict:
+    def tick(self, now: float | None = None, baseline_due: bool = True) -> dict:
         now = now or time.time()
         if self.demo and self.enabled and self.devices():
             self.seed_demo()                   # before tagging: the demo seeds its honeypot sensor's address
@@ -297,8 +298,10 @@ class SmartDetect:
             return {"hours": 0, "incidents": []}
         if self.demo:                          # the demo has a made-up learned history instead of a real one (seeded above)
             hours = 0
-        else:
+        elif baseline_due:
             hours = self.baseline.run(now)
+        else:
+            hours = 0
         changed = self.triage.run(now)
         self.last_tick = now
         if changed and self.cfg().get("ai_auto"):
@@ -310,14 +313,18 @@ class SmartDetect:
 
     async def run(self):
         await asyncio.sleep(5 if self.demo else 30)
+        last_baseline = 0.0
         while True:
+            baseline_due = time.monotonic() - last_baseline >= BASELINE_TICK
             try:
-                await asyncio.to_thread(self.tick)
+                await asyncio.to_thread(self.tick, time.time(), baseline_due)
                 self.error = ""
+                if baseline_due:
+                    last_baseline = time.monotonic()
             except Exception as e:                 # never take the rest of LanPulse down
                 self.error = str(e)[:200]
                 log.exception("smart detection tick failed")
-            await asyncio.sleep(TICK)
+            await asyncio.sleep(TRIAGE_TICK)
 
     # ---- AI summary (explains; never decides)
     def _local_ai(self) -> bool:
