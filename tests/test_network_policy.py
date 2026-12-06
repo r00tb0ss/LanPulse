@@ -1,0 +1,67 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+import unittest
+
+from network_policy import clean_managed_networks, reconcile_networks, scan_eligibility
+
+
+class ManagedNetworkPolicyTests(unittest.TestCase):
+    def setUp(self):
+        self.inventory = {"networks": [
+            {"id": "net-lan", "cidr": "192.168.1.0/24", "iface": "eth0", "kind": "direct", "scan_method": "arp", "source": "interface"},
+            {"id": "net-route", "cidr": "10.20.0.0/16", "iface": "eth0", "kind": "routed", "scan_method": "routed", "source": "route"},
+        ]}
+
+    def test_reconcile_preserves_legacy_primary_and_requires_approval_for_new_routes(self):
+        rows = reconcile_networks(self.inventory, [], "eth0", "192.168.1.0/24")
+        self.assertTrue(next(x for x in rows if x["id"] == "net-lan")["enabled"])
+        route = next(x for x in rows if x["id"] == "net-route")
+        self.assertFalse(route["enabled"])
+        self.assertEqual(route["status"], "approval-required")
+
+    def test_discovered_entry_must_match_live_inventory(self):
+        rows, errors = clean_managed_networks([{"id": "net-route", "cidr": "10.21.0.0/16", "iface": "eth0",
+                                                  "source": "route", "approved": True, "enabled": True}],
+                                               inventory=self.inventory)
+        self.assertEqual(rows, [])
+        self.assertTrue(any("no longer matches" in x for x in errors))
+
+    def test_new_network_is_not_enabled_until_approved(self):
+        rows, errors = clean_managed_networks([{"id": "net-route", "cidr": "10.20.0.0/16", "iface": "eth0",
+                                                  "source": "route", "approved": False, "enabled": True}],
+                                               inventory=self.inventory)
+        self.assertFalse(errors)
+        self.assertFalse(rows[0]["enabled"])
+
+    def test_manual_ranges_are_private_ipv4_only_and_stable(self):
+        payload = [{"cidr": "10.40.1.12/24", "name": "Lab VLAN", "approved": True, "enabled": True}]
+        first, errors = clean_managed_networks(payload)
+        second, errors2 = clean_managed_networks(payload)
+        self.assertFalse(errors or errors2)
+        self.assertEqual(first[0]["id"], second[0]["id"])
+        self.assertEqual(first[0]["cidr"], "10.40.1.0/24")
+        for bad in ("203.0.113.0/24", "192.168.1.0/15", "192.168.1.0/31", "fd00::/64"):
+            rows, problems = clean_managed_networks([{"cidr": bad, "approved": True, "enabled": True}])
+            self.assertEqual(rows, [])
+            self.assertTrue(problems)
+
+    def test_enabled_manual_requires_approval(self):
+        rows, _ = clean_managed_networks([{"cidr": "192.168.50.0/24", "enabled": True}])
+        self.assertFalse(rows[0]["enabled"])
+
+    def test_scan_gate_pauses_missing_route_without_fallback(self):
+        configured = [{"id": "net-route", "cidr": "10.20.0.0/16", "iface": "eth0", "approved": True, "enabled": True}]
+        result = scan_eligibility(configured, {"networks": []})
+        self.assertEqual(result["eligible"], [])
+        self.assertEqual(result["unavailable"][0]["status"], "unavailable")
+
+    def test_scan_gate_uses_arp_only_for_directly_attached_networks(self):
+        configured = [
+            {"id": "net-lan", "cidr": "192.168.1.0/24", "iface": "eth0", "approved": True, "enabled": True},
+            {"id": "net-route", "cidr": "10.20.0.0/16", "iface": "eth0", "approved": True, "enabled": True},
+        ]
+        result = scan_eligibility(configured, self.inventory)
+        self.assertEqual([x["scan_method"] for x in result["eligible"]], ["arp", "routed"])
+
+
+if __name__ == "__main__":
+    unittest.main()
