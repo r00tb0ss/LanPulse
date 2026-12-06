@@ -170,13 +170,23 @@ class ProxmoxProvider:
                 "macs": self._interfaces(config),
             }
 
+        # Nodes with no inventoried guests still matter to topology: the API
+        # endpoint and node name identify the physical hypervisor even when its
+        # guests are hidden by permissions or the node is currently empty.
+        guest_nodes = {node for _row, _kind, _vmid, node in selected}
+        host_records = [
+            {"provider": "proxmox", "kind": "host", "host": self.host,
+             "node": item["node"], "status": item.get("status", "unknown"),
+             "cluster_node_count": cluster_node_count}
+            for item in cluster_nodes if item["node"] not in guest_nodes
+        ]
         # Config is a per-guest endpoint. Bound concurrency so larger clusters do
         # not turn discovery into thousands of sequential round trips.
         if not selected:
-            return []
+            return host_records
         with ThreadPoolExecutor(max_workers=min(8, len(selected)), thread_name_prefix="pve-inventory") as pool:
             guests = list(pool.map(read_guest, selected))
-        return guests
+        return host_records + guests
 
 
 class VMwareProvider:
