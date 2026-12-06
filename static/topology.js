@@ -752,10 +752,15 @@ function renderTopoInfo() {
   rows.push(["Address", [n.ip, n.mac].filter(Boolean).join(" · ")]);
   if (n.model) rows.push(["Model", n.model + (e.version ? ` · v${e.version}` : "")]);
   if (n.zone) { const z = d.zones.find((x) => x.name === n.zone); rows.push(["Zone", `${n.zone}${z && z.vlan ? ` (VLAN ${z.vlan})` : ""}`]); }
-  if (par && n.kind !== "gateway") rows.push(["Connected to", `${par.name}${n.source === "manual" ? " (set by you)" : n.source === "unifi" ? "" : n.source === "snmp" ? " (via SNMP)" : n.source === "vm" ? " (virtual machine on this host)" : n.source === "remembered" ? " (where UniFi last saw it)" : n.source === "behind" ? "" : " (assumed)"}`]);
+  if (par && n.kind !== "gateway") rows.push(["Connected to", `${par.name}${n.source === "manual" ? " (set by you)" : n.source === "unifi" ? "" : n.source === "snmp" ? " (via SNMP)" : n.source === "vmware" || n.source === "proxmox" || n.source === "vm" ? " (virtual machine on this host)" : n.source === "remembered" ? " (where UniFi last saw it)" : n.source === "behind" ? "" : " (assumed)"}`]);
   if (par && n.kind !== "gateway" && n.relationship_confidence) {
     const confidence = n.relationship_confidence[0].toUpperCase() + n.relationship_confidence.slice(1);
     rows.push(["Link confidence", `${confidence} · ${n.relationship_evidence || "Evidence details unavailable"}`]);
+  }
+  if (n.source === "vmware" || n.source === "proxmox") {
+    if (l.power_state) rows.push(["VM power", l.power_state]);
+    if (l.guest_os) rows.push(["Guest OS", l.guest_os]);
+    if (l.guest_name) rows.push(["VM name", l.guest_name]);
   }
   if (n.source === "behind") rows.push(["Seen via", `${l.via || "UniFi"}${l.via_port ? ` port ${l.via_port}` : ""}, the port ${par ? par.name : "it"} is plugged into${l.medium ? "" : " · Wi-Fi or cable is not known"}`]);
   if (l.behind) rows.push(["Behind it", `${l.behind} device${l.behind === 1 ? "" : "s"}, found on its UniFi port`]);
