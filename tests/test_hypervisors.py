@@ -103,12 +103,22 @@ class ProxmoxProviderTests(unittest.TestCase):
         with patch.object(provider, "_get", return_value=[
             {"node": "pve-a", "status": "online"},
             {"node": "pve-b", "status": "offline"},
-            {"node": "../bad", "status": "online"},
         ]):
             self.assertEqual(provider.nodes(), [
                 {"node": "pve-a", "status": "online"},
                 {"node": "pve-b", "status": "offline"},
             ])
+
+    def test_nodes_rejects_invalid_entries_instead_of_under_counting_cluster(self):
+        provider = self.provider()
+        for rows in (
+            [{"node": "pve-a"}, {"node": "../bad"}],
+            [{"node": "pve-a"}, None],
+            [{"node": "pve-a"}, {"node": "pve-a"}],
+        ):
+            with self.subTest(rows=rows), patch.object(provider, "_get", return_value=rows):
+                with self.assertRaisesRegex(HypervisorError, "incomplete|ambiguous"):
+                    provider.nodes()
 
     def test_inventory_records_full_cluster_node_count(self):
         provider = self.provider()
