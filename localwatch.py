@@ -54,7 +54,9 @@ LATERAL_WINDOW = 600
 def is_private(ip: str) -> bool:
     try:
         a = ipaddress.ip_address(ip)
-        return a.is_private and not a.is_loopback and not a.is_link_local
+        # Python's is_private also includes documentation-only and other reserved ranges
+        # (for example 203.0.113.0/24). Those are not LAN destinations for scan detection.
+        return a.is_private and not a.is_reserved and not a.is_loopback and not a.is_link_local
     except ValueError:
         return False
 
