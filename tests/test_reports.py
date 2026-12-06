@@ -115,6 +115,15 @@ class EveryKind(unittest.TestCase):
         self.assertNotIn("http://203.0.113.50", out)
         self.assertIn("203[.]0[.]113[.]50", out)
 
+    def test_mirai_remediation_only_appears_for_mirai_family_hint(self):
+        generic = reports._sample_guidance({"kind": "elf", "families": ["Generic Linux IoT botnet"]}, None, [])
+        self.assertFalse(any("Mirai-family" in item for item in generic))
+        mirai = reports._sample_guidance({"kind": "elf", "families": ["Mirai-style IoT botnet"]}, None, [])
+        advice = " ".join(mirai)
+        self.assertIn("may stop the running process", advice)
+        self.assertIn("does not remove the entry point", advice)
+        self.assertNotIn("reboot removes them", advice)
+
     def test_malware_report_uses_cached_yara_results_without_scanning(self):
         self.nm.honeyan._scan_yara = lambda *a, **k: (_ for _ in ()).throw(AssertionError("report triggered YARA scan"))
         doc = reports.gather(self.nm, "honeypot-malware", 168)
