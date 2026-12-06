@@ -11,7 +11,7 @@ Local threat detection: things happening *inside* your network.
                      fake router or DNS server). LanPulse watches the DHCP replies it overhears; optionally it also
                      asks for an address every 15 minutes, under its own made-up hardware address (never the server's:
                      a request from the server's real address can make UniFi lose track of the server's IP).
-  * Port scans     - many ports probed on this LanPulse server
+  * Port scans     - many ports probed on this server or another visible LAN host; host discovery fan-out
   * Sensor events  - honeypot hits or UDM IPS / inter-VLAN drops whose source is a LAN address
                      (anything touching a honeypot on your LAN is suspicious by definition)
 """
@@ -36,7 +36,8 @@ KINDS = {
     "rogue_dhcp": ("Unknown DHCP server", "high"),
     "router_changed": ("Router hardware changed", "medium"),
     "ip_conflict": ("IP address conflict", "medium"),
-    "port_scan": ("Port scan against LanPulse", "high"),
+    "port_scan": ("TCP port scan", "high"),
+    "tcp_sweep": ("TCP host-discovery sweep", "medium"),
     "lateral": ("Possible lateral movement", "high"),
     "honeypot": ("Touched the honeypot", "high"),
     "ips": ("IPS detection inside the LAN", "high"),
@@ -87,6 +88,8 @@ class LocalWatch:
             self.db.commit()
         self.arp_req: dict[str, collections.deque] = collections.defaultdict(collections.deque)
         self.syn: dict[str, collections.deque] = collections.defaultdict(collections.deque)
+        self.syn_by_target: dict[str, dict[str, collections.deque]] = collections.defaultdict(dict)
+        self.syn_targets: dict[str, collections.deque] = collections.defaultdict(collections.deque)
         self.ip_mac: dict[str, tuple[str, float]] = {}
         self.conflicts: dict[str, dict] = {}       # ip -> {"macs": [...], "t": last seen}
         self.last_flag: dict[tuple, float] = {}
@@ -125,9 +128,9 @@ class LocalWatch:
         if os.geteuid() != 0:
             self.error = "LanPulse must run as root to watch the network"
             return []
-        my = self.nm.net["my_ip"]
-        lports = " or ".join(f"dst port {p}" for p in sorted(LATERAL_PORTS))
-        flt = (f"arp or (tcp[tcpflags] & (tcp-syn|tcp-ack) == tcp-syn and (dst host {my} or ({lports})))"
+        # Capture all initial TCP SYNs, not just connections to LanPulse or a fixed list of
+        # administrative ports. On a switched LAN, other unicast traffic still requires mirroring.
+        flt = ("arp or (tcp[tcpflags] & (tcp-syn|tcp-ack) == tcp-syn)"
                " or (udp and (port 67 or port 68 or port 5353))")
         try:
             self.sniffer = AsyncSniffer(iface=self.nm.net["iface"], filter=flt, prn=self.on_packet, store=False)
@@ -192,8 +195,10 @@ class LocalWatch:
                 self.on_arp(pkt[ARP], now)
             elif IP in pkt and TCP in pkt:
                 dport = int(pkt[TCP].dport)
-                if pkt[IP].dst == self.nm.net.get("my_ip"):
-                    self.on_syn(pkt[IP].src, dport, pkt.src.upper() if hasattr(pkt, "src") else "", now)
+                flags = int(pkt[TCP].flags)
+                if flags & 0x02 and not flags & 0x10:  # initial SYN, not SYN-ACK
+                    self.on_syn(pkt[IP].src, dport, pkt.src.upper() if hasattr(pkt, "src") else "", now,
+                                dst=pkt[IP].dst)
                 self.observe_lan(pkt[IP].src, pkt[IP].dst, dport, now)
         except Exception as e:
             log.debug("packet error: %s", e)
@@ -321,19 +326,54 @@ class LocalWatch:
                           f"Looked up {len(targets)} addresses on your network in 30 seconds (network scan).")
                 q.clear()
 
-    def on_syn(self, src: str, dport: int, mac: str, now: float):
+    def on_syn(self, src: str, dport: int, mac: str, now: float, dst: str = ""):
+        """Track visible initial TCP SYNs for vertical scans and host-discovery fan-out.
+
+        A switched LAN will not expose other devices' unicast traffic unless a mirror/SPAN
+        port or router telemetry supplies it.
+        """
         if not is_private(src) or self.ignored(src, mac):
+            return
+        dst = dst or self.nm.net.get("my_ip", "")
+        if not is_private(dst):
             return
         q = self.syn[src]
         q.append((now, dport))
         while q and now - q[0][0] > 60:
             q.popleft()
         ports = {p for _, p in q}
-        if len(ports) >= int(self.cfg.get("scan_threshold", 15)):
+        if dst == self.nm.net.get("my_ip") and len(ports) >= int(self.cfg.get("scan_threshold", 15)):
             sample = ", ".join(str(p) for p in sorted(ports)[:8])
-            self.flag("port_scan", src, mac, self.nm.net["my_ip"], None,
+            self.flag("port_scan", src, mac, dst, None,
                       f"Probed {len(ports)} ports on this server in 60 seconds ({sample}…).")
             q.clear()
+            return
+
+        by_target = self.syn_by_target[src]
+        target_q = by_target.setdefault(dst, collections.deque())
+        target_q.append((now, dport))
+        while target_q and now - target_q[0][0] > 60:
+            target_q.popleft()
+        target_ports = {p for _, p in target_q}
+        threshold = int(self.cfg.get("scan_threshold", 15))
+        if dst != self.nm.net.get("my_ip") and len(target_ports) >= threshold:
+            sample = ", ".join(str(p) for p in sorted(target_ports)[:8])
+            self.flag("port_scan", src, mac, dst, None,
+                      f"Probed {len(target_ports)} ports on {dst} in 60 seconds ({sample}…).")
+            target_q.clear()
+            return
+
+        targets = self.syn_targets[src]
+        targets.append((now, dst))
+        while targets and now - targets[0][0] > 60:
+            targets.popleft()
+        unique_targets = {ip for _, ip in targets}
+        fanout_threshold = int(self.cfg.get("scan_host_threshold", 30))
+        if len(unique_targets) >= fanout_threshold:
+            self.flag("tcp_sweep", src, mac, "", None,
+                      f"Attempted TCP connections to {len(unique_targets)} different LAN devices in 60 seconds "
+                      "(network host-discovery scan).")
+            targets.clear()
 
     # ---- lateral movement: one device reaching for many other machines on admin ports
     def observe_lan(self, src: str, dst: str, dport, now: float | None = None):
@@ -447,10 +487,13 @@ class LocalWatch:
     def flag(self, kind: str, src: str, mac: str, target: str, dport, detail: str, sensor: str = "LanPulse"):
         key = (kind, src or mac or target)
         now = time.time()
-        if now - self.last_flag.get(key, 0) < 600:          # one event per source and kind every 10 minutes
+        # Scanning detections can persist for hours (e.g. an authorized inventory job). Keep
+        # the raw event stream useful without repeatedly notifying on the same source/kind.
+        cooldown = 1800 if kind in ("port_scan", "tcp_sweep", "arp_sweep", "lateral") else 600
+        if now - self.last_flag.get(key, 0) < cooldown:
             return
         # Forged packets can use a new fake address every time: cap each kind at 10 events per 10 minutes overall,
-        # and keep the dedupe table from growing without limit.
+        # and keep the dedupe table from growing without limit. Scan-like events use the longer cooldown above.
         recent = self.kind_times.setdefault(kind, collections.deque())
         while recent and now - recent[0] > 600:
             recent.popleft()

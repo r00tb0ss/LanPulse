@@ -48,7 +48,7 @@ DEFAULT_SETTINGS = {
     "threats": {"enabled": True, "syslog_port": 514, "burst_threshold": 25, "abuseipdb_key": "",
                 "ingest_key": "", "forwards": [], "ignore_noise": True,
                 "syslog_from": [], "syslog_any": False, "auto_intel": True},
-    "local": {"enabled": True, "sweep_threshold": 40, "scan_threshold": 15, "lateral_threshold": 5, "ignore": [],
+    "local": {"enabled": True, "sweep_threshold": 40, "scan_threshold": 20, "scan_host_threshold": 30, "lateral_threshold": 5, "ignore": [],
               "dhcp_check": True, "dhcp_probe": False, "dhcp_servers": [], "gateway_mac": ""},
     "summary": {"enabled": False, "time": "08:00", "last_sent": ""},
     "unifi": {"host": "", "api_key": "", "username": "", "password": "", "site": "default",
