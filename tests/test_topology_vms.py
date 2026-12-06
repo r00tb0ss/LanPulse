@@ -231,6 +231,50 @@ class SnmpTopologyResolution(unittest.TestCase):
 
 
 
+class VMwareTopologyEvidence(unittest.TestCase):
+    def test_standalone_esxi_api_maps_guest_to_host_by_ip(self):
+        devices = [
+            dev("gw", GW, "Gateway", is_gateway=True, ip="192.168.0.1"),
+            dev("esxi", "00:50:56:aa:bb:cc", "VMware", hostname="esxi", ip="192.168.0.119"),
+            dev("guest", "00:0c:29:11:22:33", "guest", ip="192.168.0.22"),
+        ]
+        nm = SimpleNamespace(devices={d["id"]: d for d in devices},
+                             label=lambda d: d.get("name") or d["ip"], net={})
+        t = Topology(nm, Path(tempfile.mkdtemp()) / "vmware-topology.json")
+        t.set_hypervisors([{
+            "provider": "vmware", "host": "192.168.0.119", "api_type": "HostAgent",
+            "hypervisor_name": "esxi", "uuid": "vm-uuid-1", "name": "Ubuntu guest",
+            "status": "poweredOn", "guest_os": "Ubuntu Linux",
+            "macs": [{"mac": "00:0c:29:11:22:33", "interface": "Network adapter 1"}],
+        }], {"configured": True, "ok": True, "guests": 1})
+        nodes = {n["id"]: n for n in t.build()["nodes"]}
+        self.assertEqual(nodes["guest"]["parent"], "esxi")
+        self.assertEqual(nodes["guest"]["source"], "vmware")
+        self.assertEqual(nodes["guest"]["link"]["power_state"], "poweredOn")
+        self.assertEqual(nodes["guest"]["relationship_confidence"], "high")
+        self.assertIn("VMware vSphere API", nodes["guest"]["relationship_evidence"])
+        self.assertEqual(nodes["esxi"]["kind"], "host")
+
+    def test_vcenter_does_not_guess_vm_host_from_vcenter_endpoint(self):
+        devices = [
+            dev("gw", GW, "Gateway", is_gateway=True, ip="192.168.0.1"),
+            dev("vcenter", "00:50:56:aa:bb:cc", "vcenter", ip="192.168.0.10"),
+            dev("esxi-a", "00:50:56:aa:bb:01", "esxi-a", hostname="esxi-a"),
+            dev("guest", "00:0c:29:11:22:33", "guest"),
+        ]
+        nm = SimpleNamespace(devices={d["id"]: d for d in devices},
+                             label=lambda d: d.get("name") or d["ip"], net={})
+        t = Topology(nm, Path(tempfile.mkdtemp()) / "vmware-vcenter.json")
+        t.set_hypervisors([{
+            "provider": "vmware", "host": "192.168.0.10", "api_type": "VirtualCenter",
+            "hypervisor_name": "unseen-esxi", "name": "Ubuntu guest",
+            "macs": [{"mac": "00:0c:29:11:22:33"}],
+        }], {"configured": True, "ok": True, "guests": 1})
+        nodes = {n["id"]: n for n in t.build()["nodes"]}
+        self.assertNotEqual(nodes["guest"]["parent"], "vcenter")
+        self.assertNotEqual(nodes["guest"]["source"], "vmware")
+
+
 class ProxmoxTopologyEvidence(unittest.TestCase):
     def test_api_reported_guest_nic_maps_to_unique_node_host_with_high_confidence(self):
         devices = [
