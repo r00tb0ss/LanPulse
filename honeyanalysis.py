@@ -564,10 +564,29 @@ def _without_kill_lines(text: str) -> str:
     return "\n".join(keep)
 
 
+_IRC_PROTOCOL_COMMANDS = re.compile(
+    r"\\b(?:NICK|USER|JOIN|PRIVMSG|NOTICE|PING|PONG|PART|QUIT)\\b", re.I)
+
+
+def _has_irc_c2_evidence(text: str) -> bool:
+    """Require IRC command framing, not a filename, comment, or substring that resembles 'irc'."""
+    commands = {m.group().upper() for m in _IRC_PROTOCOL_COMMANDS.finditer(text)}
+    if len(commands) < 2:
+        return False
+    channel_join = re.search(r"\\bJOIN\\s+#[\\w.-]+", text, re.I)
+    message = re.search(r"\\b(?:PRIVMSG|NOTICE)\\b", text, re.I)
+    # A real bot normally joins a channel and exchanges messages. Older Kaiten/Tsunami
+    # binaries may expose their family marker alongside NOTICE/PRIVMSG strings instead.
+    return bool(channel_join and message or
+                re.search(r"kaiten|(?-i:TSUNAMI\\s+<)", text, re.I) and message)
+
+
 def family_hints(text: str) -> list[str]:
-    """Family labels whose markers appear in the file's strings, in FAMILY_HINTS order."""
+    """Family labels backed by family-specific markers; IRC also requires protocol evidence."""
     out, cleaned = [], None
     for lab, strong, weak, need, veto in _FAMILY:
+        if lab == "IRC-controlled Linux botnet" and not _has_irc_c2_evidence(text):
+            continue
         hit = strong.search(text)
         if hit and lab in KILL_TARGET_ONLY:
             if cleaned is None:
