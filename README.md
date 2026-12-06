@@ -148,7 +148,7 @@ an older configuration; newly detected networks require approval.
 - You can add a manual private IPv4 CIDR for a routed segment. It remains paused until a matching live route exists.
 - If a route or interface disappears, scanning pauses for that range rather than silently using another path.
 - Overlapping enabled ranges require confirmation on both entries before either is scanned.
-- Active discovery is currently limited to private IPv4 ranges of at most 16,384 addresses per routed scan. IPv6 ranges
+- Active discovery is currently limited to private IPv4 ranges of at most 16,384 addresses per scan. IPv6 ranges
   can appear in inventory but are not actively swept by this feature.
 
 Only approve networks that you own or are explicitly authorized to assess. Saving a range does not start an immediate
