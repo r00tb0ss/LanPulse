@@ -111,6 +111,8 @@ def _relationship_assessment(node: dict) -> tuple[str, str]:
         how = link.get("how")
         if how == "port":
             return "medium", "Virtual NIC address prefix matched devices sharing the hypervisor's switch port"
+        if how == "platform-bridge":
+            return "medium", "Virtual NIC shared a switch port with an IP-less bridge identity, and one known host for this platform was detected"
         return "medium", "Virtual NIC address prefix matched the only detected host for this platform"
     if source == "behind":
         return "medium", "One third-party AP or switch shared an upstream controller port with these clients"
