@@ -177,14 +177,22 @@ class VMwareProviderTests(unittest.TestCase):
             SimpleNamespace(name="summary.guest.ipAddress", val="192.168.0.22"),
         ]
         view = SimpleNamespace(Destroy=MagicMock())
-        page = SimpleNamespace(objects=[SimpleNamespace(obj=vm, propSet=props)], token=None)
+        second_vm = object()
+        second_props = [
+            SimpleNamespace(name="name", val="Debian"),
+            SimpleNamespace(name="config.name", val="Debian"),
+            SimpleNamespace(name="runtime.host", val=host_ref),
+            SimpleNamespace(name="runtime.powerState", val="poweredOff"),
+        ]
+        page = SimpleNamespace(objects=[SimpleNamespace(obj=vm, propSet=props)], token="vm-page-2")
+        next_page = SimpleNamespace(objects=[SimpleNamespace(obj=second_vm, propSet=second_props)], token=None)
         host_page = SimpleNamespace(
             objects=[SimpleNamespace(obj=host_ref, propSet=[SimpleNamespace(name="name", val="esxi.lab")])],
             token=None,
         )
         collector = SimpleNamespace(
             RetrievePropertiesEx=MagicMock(side_effect=[page, host_page]),
-            ContinueRetrievePropertiesEx=MagicMock(),
+            ContinueRetrievePropertiesEx=MagicMock(return_value=next_page),
         )
         content = SimpleNamespace(
             about=SimpleNamespace(apiType="HostAgent"),
@@ -211,16 +219,19 @@ class VMwareProviderTests(unittest.TestCase):
             "pyVim": pyvim_module, "pyVim.connect": connect_module, "pyVmomi": pyvmomi_module,
         }):
             result = provider.inventory()
-        self.assertEqual(len(result), 1)
+        self.assertEqual(len(result), 2)
         self.assertEqual(result[0]["status"], "poweredOn")
         self.assertEqual(result[0]["guest_ip"], "192.168.0.22")
         self.assertEqual(result[0]["hypervisor_name"], "esxi.lab")
         self.assertEqual(result[0]["api_type"], "HostAgent")
         self.assertEqual(result[0]["macs"][0]["network_id"], "pg-42")
         self.assertEqual(result[0]["datastores"], ["datastore1"])
+        self.assertEqual(result[1]["name"], "Debian")
+        self.assertEqual(result[1]["hypervisor_name"], "esxi.lab")
         view.Destroy.assert_called_once()
         connect_module.Disconnect.assert_called_once_with(service)
         self.assertEqual(collector.RetrievePropertiesEx.call_count, 2)
+        collector.ContinueRetrievePropertiesEx.assert_called_once_with(token="vm-page-2")
 
     def test_missing_optional_sdk_is_reported_cleanly(self):
         provider = self.provider()
