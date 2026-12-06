@@ -148,11 +148,17 @@ def scan_eligibility(configured, inventory):
                     if (routed.version == target.version and target.subnet_of(routed) and
                             (not item.get("iface") or str(item.get("iface")) == str(route.get("iface") or ""))):
                         matches.append((routed.prefixlen, route))
-            live = max(matches, key=lambda pair: pair[0])[1] if matches else None
+            best_prefix = max((pair[0] for pair in matches), default=-1)
+            best_matches = [route for prefix, route in matches if prefix == best_prefix]
+            manual_route_ambiguous = len(best_matches) > 1
+            live = best_matches[0] if len(best_matches) == 1 else None
         if (not live or
                 (item.get("source") != "manual" and str(live.get("cidr")) != str(item.get("cidr"))) or
                 (item.get("source") != "manual" and str(live.get("iface") or "") != str(item.get("iface") or ""))):
-            unavailable.append({**item, "status": "unavailable", "reason": "The configured network or route is no longer present; scanning is paused."})
+            reason = ("The manual CIDR matches multiple equally specific routes; pin it to an interface before scanning."
+                      if item.get("source") == "manual" and manual_route_ambiguous else
+                      "The configured network or route is no longer present; scanning is paused.")
+            unavailable.append({**item, "status": "unavailable", "reason": reason})
             continue
         try:
             target_net = ipaddress.ip_network(str(item.get("cidr")), strict=False)
