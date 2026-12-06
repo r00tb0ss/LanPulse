@@ -3678,7 +3678,7 @@ def build_app(nm: LanPulse) -> FastAPI:
         try:
             provider = ProxmoxProvider(cfg["host"], cfg["token"], verify_tls=bool(cfg.get("verify_tls", True)))
             nodes = await asyncio.to_thread(provider.nodes)
-            inventory = await asyncio.to_thread(provider.inventory)
+            inventory = await asyncio.to_thread(provider.inventory, nodes)
             return {"ok": True, "nodes": len(nodes), "guests": len(inventory), "host": cfg["host"]}
         except (ValueError, HypervisorError) as exc:
             return JSONResponse({"ok": False, "error": str(exc)[:300]}, 502)
