@@ -114,7 +114,7 @@ def _relationship_assessment(node: dict) -> tuple[str, str]:
         if how == "platform-bridge":
             return "medium", "Virtual NIC shared a switch port with an IP-less bridge identity, and one known host for this platform was detected"
         if how == "platform-bridge-api":
-            return "high", "Proxmox API identified the host node; its bridge identity shares a switch port with the VM NIC"
+            return "medium", "Proxmox API identified the host node; the VM NIC shares a switch port with an IP-less bridge identity"
         return "medium", "Virtual NIC address prefix matched the only detected host for this platform"
     if source == "behind":
         return "medium", "One third-party AP or switch shared an upstream controller port with these clients"
