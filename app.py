@@ -732,7 +732,7 @@ def apply_os_override(d: dict) -> None:
 
 
 DEVICE_DEFAULTS = {"name": "", "notes": "", "type_override": "", "trusted": False, "watched": False,
-                   "findings": [], "ports": [], "ip_history": [], "os": "", "os_accuracy": 0, "os_type": "",
+                   "findings": [], "ports": [], "ip_history": [], "network_id": "", "network_ids": [], "os": "", "os_accuracy": 0, "os_type": "",
                    "os_family": "", "deep_scanned_at": 0, "scanning": False, "hostname": "", "vendor": "",
                    "hints": {}, "evidence": [], "model": "", "friendly": "", "services": [], "probes": [], "vulners": [], "openvas": []}
 
