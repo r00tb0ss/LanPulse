@@ -761,26 +761,27 @@ def _place_vms_impl(nodes: dict, devs: dict, manual: dict, gateway, inventory=No
                              "guest_name": str(record.get("name") or "")[:128],
                              "vmid": record.get("vmid"), "node": str(record.get("node") or "")[:64]}
             continue
-        # Keep the controller/SNMP parent as the physical network attachment.
-        # Hypervisor ownership is a separate relationship, rendered as a second edge.
-        guest["hypervisor_relationship"] = {
-            "host_id": host_id, "provider": provider, "how": candidates[0][3],
-            "guest_name": str(record.get("name") or "")[:128],
-        }
+        # Keep VMware guests nested under their ESXi host, matching the established
+        # topology model and the existing Proxmox behavior. Their physical switch
+        # attachment is not a substitute for hypervisor ownership in this view.
+        guest["parent"], guest["source"] = host_id, provider
+        guest["kind"] = "client"
+        guest["link"] = {"medium": "virtual", "platform": "VMware" if provider == "vmware" else "Proxmox",
+                         "how": "api", "guest_name": str(record.get("name") or "")[:128]}
         guest["hypervisor"] = {"host_id": host_id, "provider": provider}
         nodes[host_id]["kind"] = "host"
         if provider == "vmware":
             networks = sorted({str(item.get("network") or "").strip()[:128]
                                for item in (record.get("macs") or [])
                                if isinstance(item, dict) and str(item.get("network") or "").strip()})
-            guest["hypervisor_relationship"].update({"uuid": str(record.get("uuid") or "")[:128],
+            guest["link"].update({"uuid": str(record.get("uuid") or "")[:128],
                                   "power_state": str(record.get("status") or "unknown")[:32],
                                   "guest_os": str(record.get("guest_os") or "")[:128],
                                   "reported_ip": str(record.get("guest_ip") or "")[:64],
                                   "networks": networks[:16],
                                   "datastores": [str(x)[:128] for x in (record.get("datastores") or [])[:16]]})
         else:
-            guest["hypervisor_relationship"].update({"vmid": record.get("vmid"), "node": str(record.get("node") or "")[:64]})
+            guest["link"].update({"vmid": record.get("vmid"), "node": str(record.get("node") or "")[:64]})
 
     # 1. several devices on one switch port, all but one of them VMs: that one is the host
     ports: dict = {}
