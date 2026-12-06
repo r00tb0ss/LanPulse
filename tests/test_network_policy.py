@@ -116,7 +116,7 @@ class ManagedNetworkPolicyTests(unittest.TestCase):
     def test_scan_gate_uses_arp_only_for_directly_attached_networks(self):
         configured = [
             {"id": "net-lan", "cidr": "192.168.1.0/24", "iface": "eth0", "approved": True, "enabled": True},
-            {"id": "net-route", "cidr": "10.20.0.0/16", "iface": "eth0", "approved": True, "enabled": True},
+            {"id": "net-route", "cidr": "10.20.0.0/20", "iface": "eth0", "approved": True, "enabled": True},
         ]
         result = scan_eligibility(configured, self.inventory)
         self.assertEqual([x["scan_method"] for x in result["eligible"]], ["arp", "routed"])
