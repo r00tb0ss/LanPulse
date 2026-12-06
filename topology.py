@@ -658,7 +658,7 @@ def _place_vms_impl(nodes: dict, devs: dict, manual: dict, gateway, inventory=No
             matches = list(dict.fromkeys(by_label.get(node_name, []))) if node_name else []
             if len(matches) == 1:
                 host_id = matches[0]
-            elif len({str(x.get("node") or "") for x in inventory if isinstance(x, dict) and x.get("provider") == "proxmox"}) == 1:
+            elif int(record.get("cluster_node_count") or 0) == 1:
                 host_id = by_ip.get(str(record.get("host") or ""), "")
         else:
             esxi_name = str(record.get("hypervisor_name") or "").strip().lower().rstrip(".")
