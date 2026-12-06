@@ -1128,13 +1128,7 @@ function renderThreatSettings(body) {
        "detail":"login root/admin","sensor":"esp32-honeypot",
        "lan_ip":"192.168.1.50"}'</pre>
       </div></div>
-    <div class="chan" style="margin-top:12px">
-      <div class="chan-head"><i class="fa-solid fa-server ci"></i><div class="txt"><b>Proxmox VE inventory</b>
-        <small>Read-only API inventory of QEMU VMs and LXC containers. Guest NIC MACs are matched to discovered devices to build confirmed host relationships.</small></div>
-        <button class="btn sm" id="pveAdd"><i class="fa-solid fa-plus"></i>Add host</button></div>
-      <div id="pveRows"></div>
-      <div class="muted" style="font-size:12px;padding:0 12px 12px">Create a dedicated Proxmox API token with read-only permissions (PVEAuditor is sufficient). HTTPS certificate verification is enabled by default. Use a private IP address reachable from LanPulse. API tokens are never shown after saving.</div>
-    </div>
+
     <div class="modal-foot"><button class="btn primary" id="bSaveSet"><i class="fa-solid fa-floppy-disk"></i>Save</button></div>`;
   const rebind = () => body.querySelectorAll("[data-delfw]").forEach((b) => b.onclick = () => { collectThreatSettings(); settings.threats.forwards.splice(+b.dataset.delfw, 1); renderSettings(); });
   rebind();
@@ -1203,6 +1197,13 @@ function renderUnifiSettings(body) {
         <div class="full btns"><button class="btn" id="bSnTest"><i class="fa-solid fa-plug"></i>Save &amp; test</button><span class="test-res" id="snRes"></span></div>
         <div class="full muted" style="font-size:12px">Turn on SNMP (v2c, read-only) and LLDP on the device first. SNMP v2c sends the community string in clear text, so use a read-only community and keep it on your LAN. Untested against real devices so far: please report what works.</div>
       </div></div>
+    <div class="chan" style="margin-top:12px">
+      <div class="chan-head"><i class="fa-solid fa-server ci"></i><div class="txt"><b>Proxmox VE inventory</b>
+        <small>Read-only API inventory of QEMU VMs and LXC containers. Guest NIC MACs are matched to discovered devices to build confirmed host relationships.</small></div>
+        <button class="btn sm" id="pveAdd"><i class="fa-solid fa-plus"></i>Add host</button></div>
+      <div id="pveRows"></div>
+      <div class="muted" style="font-size:12px;padding:0 12px 12px">Create a dedicated Proxmox API token with read-only permissions (PVEAuditor is sufficient). HTTPS certificate verification is enabled by default. Use a private IP address reachable from LanPulse. API tokens are never shown after saving.</div>
+    </div>
     <div class="modal-foot"><button class="btn primary" id="bSaveSet"><i class="fa-solid fa-floppy-disk"></i>Save</button></div>`;
   const drawPveRows = () => {
     $("pveRows").innerHTML = pve.map((item, i) => {
