@@ -677,9 +677,14 @@ def _place_vms_impl(nodes: dict, devs: dict, manual: dict, gateway, inventory=No
             if provider == "proxmox":
                 guest["link"].update({"vmid": record.get("vmid"), "node": str(record.get("node") or "")[:64]})
             else:
+                networks = sorted({str(item.get("network") or "").strip()[:128]
+                                   for item in (record.get("macs") or [])
+                                   if isinstance(item, dict) and str(item.get("network") or "").strip()})
                 guest["link"].update({"uuid": str(record.get("uuid") or "")[:128],
                                       "power_state": str(record.get("status") or "unknown")[:32],
-                                      "guest_os": str(record.get("guest_os") or "")[:128]})
+                                      "guest_os": str(record.get("guest_os") or "")[:128],
+                                      "networks": networks[:16],
+                                      "datastores": [str(x)[:128] for x in (record.get("datastores") or [])[:16]]})
 
     # 1. several devices on one switch port, all but one of them VMs: that one is the host
     ports: dict = {}
