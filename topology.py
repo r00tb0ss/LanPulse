@@ -196,30 +196,51 @@ class Topology:
             self.snmp_rates = rates or {}
 
     def _snmp_parents(self, nodes: dict, by_mac: dict, gateway) -> dict:
-        """Resolve SNMP links using LLDP paths and the most downstream unambiguous FDB observation.
+        """Resolve links from LLDP plus the most downstream unambiguous FDB observation.
 
-        A MAC can appear in several switches' forwarding tables: upstream switches learn it on
-        their downstream uplink as well as the access switch's edge port. Prefer the deepest
-        switch on the LLDP path. If equally deep switches disagree, leave the link unresolved.
+        LLDP neighbors are matched by chassis MAC, network-address chassis ID, or a unique
+        system name. FDB MACs seen on multiple switches are assigned to the deepest LLDP
+        neighbor; equal-depth conflicts remain unresolved rather than being guessed.
         """
         data = self.snmp or {}
         if not data:
             return {}
         by_ip = {n["ip"]: nid for nid, n in nodes.items() if n.get("ip")}
-        edges: dict[str, dict[str, str]] = {}
+        names: dict[str, list[str]] = {}
+        for nid, node in nodes.items():
+            label = str(node.get("name") or "").strip().lower().rstrip(".")
+            if label:
+                names.setdefault(label, []).append(nid)
+        by_name = {name: ids[0] for name, ids in names.items() if len(ids) == 1}
+
+        edges: dict[str, dict[str, dict]] = {}
         lldp_ports: set[tuple[str, str]] = set()
-        for ip, h in data.items():
+        for ip, host in data.items():
             a = by_ip.get(ip)
             if not a:
                 continue
-            for r in h.get("lldp", []):
-                local_port = str(r.get("local_port") or "")
+            for record in host.get("lldp", []):
+                local_port = str(record.get("local_port") or "")
                 if local_port:
                     lldp_ports.add((a, local_port))
-                b = by_mac.get(norm_mac(r.get("chassis_mac")))
-                if b and b != a:
-                    edges.setdefault(a, {})[b] = local_port
-                    edges.setdefault(b, {}).setdefault(a, str(r.get("port_id") or ""))
+                b = by_ip.get(str(record.get("chassis_ip") or ""))
+                if not b:
+                    b = by_mac.get(norm_mac(record.get("chassis_mac")))
+                if not b:
+                    remote_name = str(record.get("sys_name") or "").strip().lower().rstrip(".")
+                    b = by_name.get(remote_name)
+                if not b or b == a:
+                    continue
+                edges.setdefault(a, {})[b] = {
+                    "local_port": local_port,
+                    "remote_port": str(record.get("port_id") or ""),
+                    "remote_name": str(record.get("sys_name") or ""),
+                }
+                edges.setdefault(b, {}).setdefault(a, {
+                    "local_port": str(record.get("port_id") or ""),
+                    "remote_port": local_port,
+                    "remote_name": nodes[a].get("name", ""),
+                })
 
         out: dict[str, tuple] = {}
         depth: dict[str, int] = {}
@@ -228,32 +249,35 @@ class Topology:
             depth[gateway] = 0
             while queue:
                 cur = queue.pop(0)
-                for nxt in edges.get(cur, {}):
+                for nxt, edge in edges.get(cur, {}).items():
                     if nxt in seen:
                         continue
                     seen.add(nxt)
                     depth[nxt] = depth[cur] + 1
                     queue.append(nxt)
-                    out[nxt] = (cur, {"medium": "wired", "port": edges.get(nxt, {}).get(cur) or None,
-                                      "evidence": "lldp"})
+                    link = {"medium": "wired", "port": edge.get("local_port") or None,
+                            "evidence": "lldp"}
+                    if edge.get("remote_port"):
+                        link["remote_port"] = edge["remote_port"]
+                    if edge.get("remote_name"):
+                        link["neighbor"] = edge["remote_name"]
+                    out[nxt] = (cur, link)
 
-        # Collect rather than taking the first FDB hit: VLAN-aware tables often report the
-        # same endpoint on both an access switch and one or more upstream switches.
         candidates: dict[str, list[tuple[int, str, dict]]] = {}
-        for ip, h in data.items():
+        for ip, host in data.items():
             sw = by_ip.get(ip)
             if not sw:
                 continue
-            for f in h.get("fdb", []):
-                nid = by_mac.get(norm_mac(f.get("mac")))
-                port = str(f.get("port") or "")
+            for record in host.get("fdb", []):
+                nid = by_mac.get(norm_mac(record.get("mac")))
+                port = str(record.get("port") or "")
                 if not nid or nid == sw or not port or (sw, port) in lldp_ports:
                     continue
                 if nodes[nid]["kind"] in ("switch", "ap", "gateway") and nid in edges:
                     continue
                 link = {"medium": "wired", "port": port, "evidence": "fdb"}
-                if f.get("vlan") is not None:
-                    link["vlan"] = f["vlan"]
+                if record.get("vlan") is not None:
+                    link["vlan"] = record["vlan"]
                 candidates.setdefault(nid, []).append((depth.get(sw, -1), sw, link))
 
         for nid, found in candidates.items():
