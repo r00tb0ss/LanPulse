@@ -370,8 +370,8 @@ class Topology:
                         break
                 continue
             parent = None
-            if man.get("parent"):
-                parent = man["parent"] if man["parent"] in nodes else None
+            if man.get("parent") and man["parent"] in nodes:
+                parent = man["parent"]
                 n["source"] = "manual"
             if parent is None and uclient:
                 pm = norm_mac(uclient.get("ap_mac") if not uclient.get("is_wired") else uclient.get("sw_mac"))
@@ -443,19 +443,20 @@ class Topology:
         self._place_vms(nodes, devs, manual, gateway)
         _place_behind_impl(nodes, manual, ud, snmp_par)
 
-        # Keep relationship provenance visible so inferred fallback links are never mistaken for measured wiring.
-        for node in nodes.values():
-            node["relationship_confidence"], node["relationship_evidence"] = _relationship_assessment(node)
-
         # break cycles: anything that doesn't reach the gateway is re-parented to it
         for nid, n in nodes.items():
             seen, cur = {nid}, n.get("parent")
             while cur in nodes:
                 if cur in seen:
                     n["parent"] = gateway or "__internet"
+                    n["source"] = "inferred"
                     break
                 seen.add(cur)
                 cur = nodes[cur].get("parent")
+
+        # Keep relationship provenance visible after cycle repair so fallback links are never mislabeled.
+        for node in nodes.values():
+            node["relationship_confidence"], node["relationship_evidence"] = _relationship_assessment(node)
 
         # ---- infrastructure details
         kids: dict[str, int] = {}
