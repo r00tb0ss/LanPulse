@@ -52,11 +52,18 @@ LATERAL_WINDOW = 600
 
 
 def is_private(ip: str) -> bool:
+    """Return true only for private address space used by LAN devices.
+
+    ipaddress.is_private is broader than RFC1918: it also classifies some
+    documentation-only ranges (such as 203.0.113.0/24) as private.
+    """
     try:
-        a = ipaddress.ip_address(ip)
-        # Python's is_private also includes documentation-only and other reserved ranges
-        # (for example 203.0.113.0/24). Those are not LAN destinations for scan detection.
-        return a.is_private and not a.is_reserved and not a.is_loopback and not a.is_link_local
+        addr = ipaddress.ip_address(ip)
+        if isinstance(addr, ipaddress.IPv4Address):
+            return any(addr in ipaddress.ip_network(cidr) for cidr in (
+                "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16",
+            ))
+        return addr in ipaddress.ip_network("fc00::/7")
     except ValueError:
         return False
 
