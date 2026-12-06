@@ -33,6 +33,15 @@ class ManagedNetworkPolicyTests(unittest.TestCase):
         self.assertEqual(rows, [])
         self.assertTrue(any("no longer matches" in x for x in errors))
 
+    def test_stale_discovered_network_is_retained_but_disabled(self):
+        current = [{"id": "net-route", "cidr": "10.20.0.0/16", "iface": "eth0", "source": "route",
+                    "approved": True, "enabled": True}]
+        rows, errors = clean_managed_networks(current, current, {"networks": []})
+        self.assertFalse(errors)
+        self.assertEqual(len(rows), 1)
+        self.assertFalse(rows[0]["approved"])
+        self.assertFalse(rows[0]["enabled"])
+
     def test_new_network_is_not_enabled_until_approved(self):
         rows, errors = clean_managed_networks([{"id": "net-route", "cidr": "10.20.0.0/16", "iface": "eth0",
                                                   "source": "route", "approved": False, "enabled": True}],
