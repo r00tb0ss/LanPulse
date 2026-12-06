@@ -113,10 +113,13 @@ class ProxmoxProvider:
                 "Proxmox cluster has more than 256 nodes; refusing to return incomplete node inventory.")
         for row in rows:
             if not isinstance(row, dict):
-                continue
+                raise HypervisorError("Proxmox node inventory contained an invalid entry; refusing an incomplete cluster count.")
             name = str(row.get("node") or "")
-            if re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", name):
-                result.append({"node": name, "status": str(row.get("status") or "unknown")[:32]})
+            if not re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", name):
+                raise HypervisorError("Proxmox node inventory contained an invalid node name; refusing an incomplete cluster count.")
+            result.append({"node": name, "status": str(row.get("status") or "unknown")[:32]})
+        if len({item["node"] for item in result}) != len(result):
+            raise HypervisorError("Proxmox node inventory contained duplicate node names; refusing an ambiguous cluster count.")
         return result
 
     def inventory(self, cluster_nodes: list[dict] | None = None) -> list[dict]:
