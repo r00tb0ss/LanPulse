@@ -67,7 +67,7 @@ from honeyanalysis import HoneyAnalysis, MAX_SAMPLE, clean_base_url, cert_finger
 from discovery import Discovery, classify_from_hints
 from unifi import UniFi, UniFiError
 from topology import Topology, demo_unifi
-from hypervisors import ProxmoxProvider, HypervisorError
+from hypervisors import ProxmoxProvider, VMwareProvider, HypervisorError
 import snmpdisc
 from backup_ui import BACKUP_DIR, backup_archive_path, delete_backup_archive, list_backup_archives, prune_backups
 from runtime_telemetry import RuntimeTelemetry
@@ -3535,6 +3535,18 @@ def build_app(nm: LanPulse) -> FastAPI:
             except Exception as exc:
                 log.exception("Proxmox inventory refresh failed")
                 errors.append(f"Unexpected provider error ({exc.__class__.__name__}).")
+        vmware_configs = [x for x in (nm.settings.get("hypervisors") or {}).get("vmware", [])
+                           if isinstance(x, dict) and x.get("enabled") and x.get("host") and x.get("username") and x.get("password")]
+        for cfg in vmware_configs[:10]:
+            try:
+                provider = VMwareProvider(cfg["host"], cfg["username"], cfg["password"],
+                                          verify_tls=bool(cfg.get("verify_tls", True)))
+                inventory.extend(await asyncio.to_thread(provider.inventory))
+            except (ValueError, HypervisorError) as exc:
+                errors.append(str(exc)[:180])
+            except Exception as exc:
+                log.exception("VMware inventory refresh failed")
+                errors.append(f"Unexpected VMware provider error ({exc.__class__.__name__}).")
         nm.topology.set_hypervisors(inventory, {
             "configured": True, "ok": not errors,
             "error": "; ".join(errors)[:500], "t": time.time(), "guests": len(inventory),
@@ -3672,6 +3684,31 @@ def build_app(nm: LanPulse) -> FastAPI:
         except Exception as exc:
             log.exception("Proxmox connection test failed")
             return JSONResponse({"ok": False, "error": f"Unexpected provider error ({exc.__class__.__name__})."}, 502)
+
+    @app.post("/api/vmware/test")
+    async def vmware_test(request: Request):
+        if nm.args.demo:
+            return JSONResponse({"ok": False, "error": "Hypervisor connections are disabled in demo mode."}, 400)
+        try:
+            body = await request.json()
+        except ValueError:
+            body = None
+        ident = str((body or {}).get("id") or "") if isinstance(body, dict) else ""
+        configs = (nm.settings.get("hypervisors") or {}).get("vmware") or []
+        cfg = next((x for x in configs if isinstance(x, dict) and x.get("id") == ident), None)
+        if not cfg or not cfg.get("enabled") or not cfg.get("host") or not cfg.get("username") or not cfg.get("password"):
+            return JSONResponse({"ok": False, "error": "Save an enabled VMware host and account password first."}, 400)
+        try:
+            provider = VMwareProvider(cfg["host"], cfg["username"], cfg["password"],
+                                      verify_tls=bool(cfg.get("verify_tls", True)))
+            inventory = await asyncio.to_thread(provider.inventory)
+            powered_on = sum(1 for item in inventory if item.get("status") == "poweredOn")
+            return {"ok": True, "guests": len(inventory), "powered_on": powered_on, "host": cfg["host"]}
+        except (ValueError, HypervisorError) as exc:
+            return JSONResponse({"ok": False, "error": str(exc)[:300]}, 502)
+        except Exception as exc:
+            log.exception("VMware connection test failed")
+            return JSONResponse({"ok": False, "error": f"Unexpected VMware provider error ({exc.__class__.__name__})."}, 502)
 
     @app.get("/api/unifi/rates")
     async def unifi_rates(q: str = ""):
