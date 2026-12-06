@@ -74,6 +74,7 @@ from runtime_telemetry import RuntimeTelemetry
 import fingerprint
 from smart import SmartDetect
 from networks import discover_host_networks
+from network_policy import reconcile_networks
 
 VERSION = "1.39.74"
 
@@ -2613,6 +2614,8 @@ def build_app(nm: LanPulse) -> FastAPI:
                                      "iface": "demo0", "gateway": "192.168.1.1", "local_ip": "192.168.1.10",
                                      "kind": "direct", "scan_method": "arp", "source": "demo"}], "conflicts": []}
                      if nm.args.demo else discover_host_networks())
+        inventory["managed_networks"] = reconcile_networks(inventory, sysset.get("networks", []),
+                                                            sysset.get("iface", ""), sysset.get("subnet", ""))
         return {"system": {k: v for k, v in sysset.items() if not k.startswith("_") and k not in ("cert", "key")},
                 "running": run, "pending": pending, "interfaces": ifaces, "network_inventory": inventory,
                 "ufw": ufw, "demo": nm.args.demo, "version": VERSION, "ca": ca_view()}
@@ -2693,7 +2696,8 @@ def build_app(nm: LanPulse) -> FastAPI:
     @app.post("/api/system")
     async def system_set(request: Request):
         body = await request.json()
-        new, problems = alerts.clean_system(body if isinstance(body, dict) else {}, nm.settings["system"])
+        inventory = system_view()["network_inventory"]
+        new, problems = alerts.clean_system(body if isinstance(body, dict) else {}, nm.settings["system"], inventory)
         if problems:
             return JSONResponse({"error": "; ".join(problems).capitalize() + "."}, 400)
         risky = [k for k in (*alerts.SYSTEM_RESTART, "allow_hosts") if new.get(k) != nm.settings["system"].get(k)]
