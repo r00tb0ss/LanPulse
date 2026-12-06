@@ -111,7 +111,7 @@ def reconcile_networks(inventory, configured=(), legacy_iface="", legacy_subnet=
             continue
         if item.get("source") == "manual":
             result.append({**item, "kind": "manual", "scan_method": "routed",
-                           "status": "route-validation-required"})
+                           "status": "manual-review-required"})
         else:
             result.append({**item, "status": "unavailable",
                            "reason": "The saved interface or route is no longer present; scanning is paused."})
