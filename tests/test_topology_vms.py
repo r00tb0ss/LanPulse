@@ -280,6 +280,30 @@ class VMwareTopologyEvidence(unittest.TestCase):
         self.assertEqual(nodes["guest"]["link"]["datastores"], ["datastore1"])
         self.assertEqual(nodes["guest"]["link"]["reported_ip"], "192.168.0.44")
 
+    def test_vcenter_maps_multiple_guests_to_their_distinct_esxi_hosts(self):
+        devices = [
+            dev("gw", GW, "Gateway", is_gateway=True, ip="192.168.0.1"),
+            dev("vcenter", "00:50:56:aa:bb:cc", "vcenter", ip="192.168.0.10"),
+            dev("esxi-a", "00:50:56:aa:bb:01", "esxi-a", hostname="esxi-a"),
+            dev("esxi-b", "00:50:56:aa:bb:02", "esxi-b", hostname="esxi-b"),
+            dev("guest-a", "00:0c:29:11:22:31", "guest-a"),
+            dev("guest-b", "00:0c:29:11:22:32", "guest-b"),
+        ]
+        nm = SimpleNamespace(devices={d["id"]: d for d in devices},
+                             label=lambda d: d.get("name") or d["ip"], net={})
+        t = Topology(nm, Path(tempfile.mkdtemp()) / "vmware-multi-host.json")
+        t.set_hypervisors([
+            {"provider": "vmware", "host": "192.168.0.10", "api_type": "VirtualCenter",
+             "hypervisor_name": "esxi-a", "name": "Ubuntu", "macs": [{"mac": "00:0c:29:11:22:31"}]},
+            {"provider": "vmware", "host": "192.168.0.10", "api_type": "VirtualCenter",
+             "hypervisor_name": "esxi-b", "name": "Debian", "macs": [{"mac": "00:0c:29:11:22:32"}]},
+        ], {"configured": True, "ok": True, "guests": 2})
+        nodes = {n["id"]: n for n in t.build()["nodes"]}
+        self.assertEqual(nodes["guest-a"]["parent"], "esxi-a")
+        self.assertEqual(nodes["guest-b"]["parent"], "esxi-b")
+        self.assertEqual(nodes["guest-a"]["source"], "vmware")
+        self.assertEqual(nodes["guest-b"]["source"], "vmware")
+
     def test_vcenter_does_not_guess_vm_host_from_vcenter_endpoint(self):
         devices = [
             dev("gw", GW, "Gateway", is_gateway=True, ip="192.168.0.1"),
