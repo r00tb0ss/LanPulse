@@ -95,6 +95,9 @@ def _relationship_assessment(node: dict) -> tuple[str, str]:
     link = node.get("link") or {}
     if source == "manual":
         return "high", "Parent selected manually"
+    if node.get("hypervisor_relationship"):
+        provider = str(node["hypervisor_relationship"].get("provider") or "hypervisor").upper()
+        return "high", f"Physical attachment retained; guest-to-host ownership confirmed by the {provider} API"
     if source == "unifi":
         return "high", "Attachment reported by the UniFi controller"
     if source == "snmp":
@@ -103,9 +106,6 @@ def _relationship_assessment(node: dict) -> tuple[str, str]:
         return "high", "Guest virtual NIC MAC and host relationship reported by the Proxmox API"
     if source == "vmware":
         return "high", "Guest virtual NIC MAC and ESXi host relationship reported by the VMware vSphere API"
-    if node.get("hypervisor_relationship"):
-        provider = str(node["hypervisor_relationship"].get("provider") or "hypervisor").upper()
-        return "high", f"Guest identity and host relationship reported by the {provider} API; physical attachment retained separately"
     if source == "vm":
         how = link.get("how")
         if how == "port":
@@ -540,7 +540,9 @@ class Topology:
         for nid, n in nodes.items():
             mac = norm_mac(n["mac"])
             x = ud.get(mac)
-            ex = {"clients": kids.get(nid, 0)}
+            ex = {"clients": kids.get(nid, 0),
+                  "vms": sum(1 for guest in nodes.values()
+                             if (guest.get("hypervisor_relationship") or {}).get("host_id") == nid)}
             if x:
                 ex.update(version=x.get("version", ""), uptime=x.get("uptime"), satisfaction=x.get("satisfaction"))
                 if n["kind"] == "ap":
@@ -726,8 +728,6 @@ def _place_vms_impl(nodes: dict, devs: dict, manual: dict, gateway, inventory=No
         }
         guest["hypervisor"] = {"host_id": host_id, "provider": provider}
         nodes[host_id]["kind"] = "host"
-        host_extra = nodes[host_id].setdefault("extra", {})
-        host_extra["vms"] = int(host_extra.get("vms") or 0) + 1
         if provider == "vmware":
             networks = sorted({str(item.get("network") or "").strip()[:128]
                                for item in (record.get("macs") or [])
