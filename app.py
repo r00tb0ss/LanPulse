@@ -1666,6 +1666,8 @@ def build_app(nm: LanPulse) -> FastAPI:
             return JSONResponse({"error": "Expected a JSON object"}, 400)
         nm.settings = {**alerts.apply_update(nm.settings, body),
                        "layout": nm.settings.get("layout", {})}
+        if "hypervisors" in body:
+            nm.topology.hypervisor_status["t"] = 0
         nm.save_settings()
         await asyncio.to_thread(nm.threats.clean_noise)     # drop stored late replies if the filter is on
         return alerts.masked(nm.settings)
@@ -3646,6 +3648,30 @@ def build_app(nm: LanPulse) -> FastAPI:
             except (snmpdisc.SnmpError, OSError) as e:
                 res.append({"ip": h, "ok": False, "error": str(e)[:160]})
         return {"ok": any(x["ok"] for x in res), "ms": int((time.time() - t0) * 1000), "hosts": res}
+
+    @app.post("/api/proxmox/test")
+    async def proxmox_test(request: Request):
+        if nm.args.demo:
+            return JSONResponse({"ok": False, "error": "Hypervisor connections are disabled in demo mode."}, 400)
+        try:
+            body = await request.json()
+        except ValueError:
+            body = None
+        ident = str((body or {}).get("id") or "") if isinstance(body, dict) else ""
+        configs = (nm.settings.get("hypervisors") or {}).get("proxmox") or []
+        cfg = next((x for x in configs if isinstance(x, dict) and x.get("id") == ident), None)
+        if not cfg or not cfg.get("enabled") or not cfg.get("host") or not cfg.get("token"):
+            return JSONResponse({"ok": False, "error": "Save an enabled Proxmox host and API token first."}, 400)
+        try:
+            provider = ProxmoxProvider(cfg["host"], cfg["token"], verify_tls=bool(cfg.get("verify_tls", True)))
+            inventory = await asyncio.to_thread(provider.inventory)
+            return {"ok": True, "nodes": len({x.get("node") for x in inventory if x.get("node")}),
+                    "guests": len(inventory), "host": cfg["host"]}
+        except (ValueError, HypervisorError) as exc:
+            return JSONResponse({"ok": False, "error": str(exc)[:300]}, 502)
+        except Exception as exc:
+            log.exception("Proxmox connection test failed")
+            return JSONResponse({"ok": False, "error": f"Unexpected provider error ({exc.__class__.__name__})."}, 502)
 
     @app.get("/api/unifi/rates")
     async def unifi_rates(q: str = ""):
