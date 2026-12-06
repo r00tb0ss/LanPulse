@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import ipaddress
 import json
+from concurrent.futures import ThreadPoolExecutor
 import re
 import ssl
 import urllib.error
@@ -98,7 +99,7 @@ class ProxmoxProvider:
         rows = self._get("/cluster/resources?type=vm")
         if not isinstance(rows, list):
             raise HypervisorError("Proxmox VM inventory was not a list.")
-        guests = []
+        selected = []
         for row in rows[:2000]:
             if not isinstance(row, dict):
                 continue
@@ -112,16 +113,28 @@ class ProxmoxProvider:
             node = str(row.get("node") or "")
             if not node or not re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", node):
                 continue
+            selected.append((row, kind, vmid, node))
+
+        def read_guest(item):
+            row, kind, vmid, node = item
             resource = "qemu" if kind == "qemu" else "lxc"
-            config = self._get(f"/nodes/{urllib.parse.quote(node, safe='')}/{resource}/{vmid}/config")
-            guests.append({
+            path = "/nodes/{}/{}/{}/config".format(urllib.parse.quote(node, safe=""), resource, vmid)
+            config = self._get(path)
+            return {
                 "provider": "proxmox",
                 "host": self.host,
                 "node": node,
                 "vmid": vmid,
-                "name": str(row.get("name") or f"{kind}-{vmid}")[:128],
+                "name": str(row.get("name") or "{}-{}".format(kind, vmid))[:128],
                 "kind": "container" if kind == "lxc" else "vm",
                 "status": str(row.get("status") or "unknown")[:32],
                 "macs": self._interfaces(config),
-            })
+            }
+
+        # Config is a per-guest endpoint. Bound concurrency so larger clusters do
+        # not turn discovery into thousands of sequential round trips.
+        if not selected:
+            return []
+        with ThreadPoolExecutor(max_workers=min(8, len(selected)), thread_name_prefix="pve-inventory") as pool:
+            guests = list(pool.map(read_guest, selected))
         return guests
