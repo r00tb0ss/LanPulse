@@ -196,46 +196,75 @@ class Topology:
             self.snmp_rates = rates or {}
 
     def _snmp_parents(self, nodes: dict, by_mac: dict, gateway) -> dict:
-        """nid -> (parent nid, link) from SNMP: LLDP neighbours form a graph that is walked outward from the gateway,
-        and a MAC learned on a port that has no LLDP neighbour hangs off that switch."""
+        """Resolve SNMP links using LLDP paths and the most downstream unambiguous FDB observation.
+
+        A MAC can appear in several switches' forwarding tables: upstream switches learn it on
+        their downstream uplink as well as the access switch's edge port. Prefer the deepest
+        switch on the LLDP path. If equally deep switches disagree, leave the link unresolved.
+        """
         data = self.snmp or {}
         if not data:
             return {}
         by_ip = {n["ip"]: nid for nid, n in nodes.items() if n.get("ip")}
-        edges: dict[str, dict[str, str]] = {}                    # a -> {b: port on a}
+        edges: dict[str, dict[str, str]] = {}
         lldp_ports: set[tuple[str, str]] = set()
         for ip, h in data.items():
             a = by_ip.get(ip)
             if not a:
                 continue
             for r in h.get("lldp", []):
-                lldp_ports.add((a, r["local_port"]))
+                local_port = str(r.get("local_port") or "")
+                if local_port:
+                    lldp_ports.add((a, local_port))
                 b = by_mac.get(norm_mac(r.get("chassis_mac")))
                 if b and b != a:
-                    edges.setdefault(a, {})[b] = r["local_port"]
-                    edges.setdefault(b, {}).setdefault(a, r.get("port_id", ""))
+                    edges.setdefault(a, {})[b] = local_port
+                    edges.setdefault(b, {}).setdefault(a, str(r.get("port_id") or ""))
+
         out: dict[str, tuple] = {}
+        depth: dict[str, int] = {}
         if gateway in nodes:
             seen, queue = {gateway}, [gateway]
+            depth[gateway] = 0
             while queue:
                 cur = queue.pop(0)
-                for nxt, _p in edges.get(cur, {}).items():
+                for nxt in edges.get(cur, {}):
                     if nxt in seen:
                         continue
                     seen.add(nxt)
+                    depth[nxt] = depth[cur] + 1
                     queue.append(nxt)
-                    out[nxt] = (cur, {"medium": "wired", "port": edges.get(nxt, {}).get(cur, "") or None})
+                    out[nxt] = (cur, {"medium": "wired", "port": edges.get(nxt, {}).get(cur) or None,
+                                      "evidence": "lldp"})
+
+        # Collect rather than taking the first FDB hit: VLAN-aware tables often report the
+        # same endpoint on both an access switch and one or more upstream switches.
+        candidates: dict[str, list[tuple[int, str, dict]]] = {}
         for ip, h in data.items():
             sw = by_ip.get(ip)
             if not sw:
                 continue
             for f in h.get("fdb", []):
-                nid = by_mac.get(norm_mac(f["mac"]))
-                if not nid or nid == sw or nid in out or (sw, f["port"]) in lldp_ports:
+                nid = by_mac.get(norm_mac(f.get("mac")))
+                port = str(f.get("port") or "")
+                if not nid or nid == sw or not port or (sw, port) in lldp_ports:
                     continue
                 if nodes[nid]["kind"] in ("switch", "ap", "gateway") and nid in edges:
                     continue
-                out[nid] = (sw, {"medium": "wired", "port": f["port"]})
+                link = {"medium": "wired", "port": port, "evidence": "fdb"}
+                if f.get("vlan") is not None:
+                    link["vlan"] = f["vlan"]
+                candidates.setdefault(nid, []).append((depth.get(sw, -1), sw, link))
+
+        for nid, found in candidates.items():
+            best_depth = max(item[0] for item in found)
+            best = {(sw, link.get("port"), link.get("vlan")) for dep, sw, link in found if dep == best_depth}
+            if len(best) != 1:
+                continue
+            _, sw, _port, _vlan = next(iter(best))
+            link = next(link for dep, candidate_sw, link in found
+                        if dep == best_depth and candidate_sw == sw)
+            out[nid] = (sw, link)
         return out
 
     # ------------------------------------------------------------------ build
