@@ -145,7 +145,7 @@ an older configuration; newly detected networks require approval.
 
 - Directly attached networks use ARP discovery on the selected interface.
 - Routed networks use Nmap host discovery bound to the route's egress interface; ARP is never broadcast across a router.
-- You can add a manual private IPv4 CIDR for a routed segment. It remains paused until a matching live route exists.
+- You can add a manual private IPv4 CIDR for a routed segment. It remains paused until a matching live route exists; if multiple equally specific routes exist, pin the range to an interface.
 - If a route or interface disappears, scanning pauses for that range rather than silently using another path.
 - Overlapping enabled ranges require confirmation on both entries before either is scanned.
 - Active discovery is currently limited to private IPv4 ranges of at most 16,384 addresses per scan. IPv6 ranges
