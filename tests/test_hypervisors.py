@@ -159,10 +159,6 @@ class VMwareProviderTests(unittest.TestCase):
                               deviceInfo=SimpleNamespace(label="Network adapter 1"),
                               backing=SimpleNamespace(deviceName="VM Network",
                                                       port=SimpleNamespace(portgroupKey="pg-42")))
-        config = SimpleNamespace(name="Ubuntu", instanceUuid="vm-uuid", uuid="uuid",
-                                 guestFullName="Ubuntu Linux", guestId="ubuntu64Guest",
-                                 hardware=SimpleNamespace(device=[nic]),
-                                 datastoreUrl=[SimpleNamespace(name="datastore1")])
         vm = object()
         # PropertyCollector returns one DynamicProperty per requested path;
         # it does not synthesize a parent "config" object for config.* paths.
