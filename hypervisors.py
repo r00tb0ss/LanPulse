@@ -37,8 +37,12 @@ class ProxmoxProvider:
             address = ipaddress.ip_address(str(host or "").strip())
         except ValueError as exc:
             raise ValueError("Proxmox host must be a private or link-local IP address.") from exc
-        if (not (address.is_private or address.is_link_local) or address.is_loopback or address.is_multicast
-                or address.is_unspecified or address.is_reserved):
+        private_networks = (
+            ipaddress.ip_network("10.0.0.0/8"), ipaddress.ip_network("172.16.0.0/12"),
+            ipaddress.ip_network("192.168.0.0/16"), ipaddress.ip_network("fc00::/7"),
+        )
+        if (not (address.is_link_local or any(address in network for network in private_networks))
+                or address.is_loopback or address.is_multicast or address.is_unspecified or address.is_reserved):
             raise ValueError("Proxmox host must be a private or link-local IP address.")
         token = str(token or "").strip()
         if not re.fullmatch(r"[A-Za-z0-9_.-]+@[A-Za-z0-9_.-]+![A-Za-z0-9_.-]+=[A-Fa-f0-9-]{16,}", token):
