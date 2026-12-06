@@ -32,7 +32,7 @@ function drawSystem(body, v, note = "") {
       "<label class='chk'><input type='checkbox' data-net-overlap " + (n.overlap_confirmed ? "checked" : "") + ">Confirm overlap (if applicable)</label>" +
       (manual || n.status === "unavailable" ? "<button class='btn sm danger' type='button' data-net-remove>Remove</button>" : "") +
       "</div><small class='muted'>" + esc(n.status === "approval-required" ? "Newly discovered: review and approve before scanning." :
-        n.status === "route-validation-required" ? "Manual range: scanning stays paused until a matching route is available." :
+        n.status === "manual-review-required" ? "Manual range: verify a matching route, then approve and enable scanning." :
         n.reason || ("Status: " + (n.status || "detected"))) +
       "</small></div>";
   }).join("");
