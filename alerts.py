@@ -54,7 +54,7 @@ DEFAULT_SETTINGS = {
     "unifi": {"host": "", "api_key": "", "username": "", "password": "", "site": "default",
               "group": "LanPulse Blocklist", "verify_tls": False},
     "snmp": {"enabled": False, "community": "", "hosts": []},
-    "hypervisors": {"proxmox": []},
+    "hypervisors": {"proxmox": [], "vmware": []},
     "notify": {"repeat_minutes": 10},   # the same alert is sent at most this often
     "quiet": {"until": 0},         # quiet mode: no alert messages are sent until this time (epoch seconds)
     "layout": {},
@@ -216,6 +216,9 @@ def masked(s: dict) -> dict:
     for item in (hv.get("proxmox") or []) if isinstance(hv, dict) else []:
         if isinstance(item, dict) and item.get("token"):
             item["token"] = MASK
+    for item in (hv.get("vmware") or []) if isinstance(hv, dict) else []:
+        if isinstance(item, dict) and item.get("password"):
+            item["password"] = MASK
     return out
 
 
