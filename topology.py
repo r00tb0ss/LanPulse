@@ -50,6 +50,26 @@ def host_platforms(d: dict) -> set:
     text = " ".join(str(d.get(k) or "") for k in ("label", "name", "hostname", "vendor", "os", "model")).lower()
     ports = {p.get("port") if isinstance(p, dict) else p for p in (d.get("ports") or [])}
     return {plat for plat, (words, pp) in HOST_HINTS.items() if any(w in text for w in words) or ports & pp}
+
+def infrastructure_kind(d: dict, snmp_record: dict | None = None) -> str:
+    """Conservative vendor-neutral role hints for infrastructure outside the UniFi controller."""
+    text = " ".join(str(d.get(k) or "") for k in ("label", "name", "hostname", "vendor", "model", "type")).lower()
+    dtype = str(d.get("type") or "").lower()
+    if dtype in ("ap", "access_point", "access-point", "wireless-ap"):
+        return "ap"
+    if dtype in ("switch", "bridge", "network_switch"):
+        return "switch"
+    if any(token in text for token in ("archer", "access point", "wireless ap", "wifi ap")) and (
+        "tp-link" in text or "tplink" in text or "archer" in text
+    ):
+        return "ap"
+    if any(token in text for token in ("powerconnect", "dell networking", "force10", "n2024", "n2048", "n3024", "n3048", "s4048")):
+        return "switch"
+    # A managed bridge with forwarding entries and LLDP neighbours is strong switch evidence.
+    if snmp_record and (snmp_record.get("lldp") or snmp_record.get("fdb")):
+        if snmp_record.get("lldp") or len(snmp_record.get("fdb") or []) > 1:
+            return "switch"
+    return ""
 MEDIA = ("auto", "wired", "wifi")
 
 
@@ -246,10 +266,8 @@ class Topology:
             elif uinfra:
                 t = str(uinfra.get("type", ""))
                 kind = "ap" if t == "uap" else "switch" if t == "usw" else "gateway" if t in ("ugw", "udm", "uxg", "udr") else "client"
-            elif d.get("type") == "ap":
-                kind = "ap"
-            elif d.get("type") == "switch":
-                kind = "switch"
+            elif (infra_kind := infrastructure_kind(d, self.snmp.get(str(d.get("ip") or "")))) :
+                kind = infra_kind
             elif d.get("type") == "router":
                 kind = "gateway" if not gateway else "client"
             else:
