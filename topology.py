@@ -608,7 +608,8 @@ def _place_vms_impl(nodes: dict, devs: dict, manual: dict, gateway, inventory=No
         return {**(devs.get(nid) or {}), "label": nodes[nid]["name"], "model": nodes[nid].get("model", "")}
 
     def free(nid):        # placed by LanPulse, not by you, so it may be moved under its host
-        return not (manual.get(nid) or {}).get("parent") and nodes[nid]["kind"] == "client"
+        choice = manual.get(nid) or {}
+        return not choice.get("parent") and choice.get("role", "auto") == "auto" and nodes[nid]["kind"] == "client"
 
     def make_host(hid, vms, how):
         h = nodes[hid]
