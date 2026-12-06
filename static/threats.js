@@ -1206,7 +1206,7 @@ function renderUnifiSettings(body) {
       <div class="muted" style="font-size:12px;padding:0 12px 12px">Create a dedicated Proxmox API token with read-only permissions (PVEAuditor is sufficient). HTTPS certificate verification is enabled by default. Use a private IP address reachable from LanPulse. API tokens are never shown after saving.</div>
     </div>
     <div class="chan" style="margin-top:12px">
-      <div class="chan-head"><i class="fa-brands fa-vmware ci"></i><div class="txt"><b>VMware ESXi / vCenter inventory</b>
+      <div class="chan-head"><i class="fa-solid fa-server ci"></i><div class="txt"><b>VMware ESXi / vCenter inventory</b>
         <small>Read-only VM inventory for standalone ESXi hosts and vCenter. Virtual NIC MACs are used to verify guest-to-host topology links.</small></div>
         <button class="btn sm" id="vmwAdd"><i class="fa-solid fa-plus"></i>Add VMware host</button></div>
       <div id="vmwRows"></div>
