@@ -330,7 +330,6 @@ class Topology:
         # IP so the topology and hypervisor endpoint matching use the same device.
         for device_id, device in list(devs.items()):
             mac = norm_mac(device.get("mac"))
-            reported = uc.get(mac) or ud.get(mac) or {}
             reported_ip = (uc.get(mac) or {}).get("ip") or (ud.get(mac) or {}).get("ip")
             if device.get("ip") or not reported_ip:
                 continue
@@ -570,6 +569,10 @@ class Topology:
                     ex["ports_total"] = len(ports)
                     ex["ports_up"] = sum(1 for p in ports if p.get("up"))
                     ex["poe_watts"] = round(sum(float(p.get("poe_power") or 0) for p in ports), 1)
+            # Preserve metadata added by provider enrichment before the
+            # inventory summary is assembled (for example, Proxmox node identity).
+            if isinstance(n.get("extra"), dict):
+                ex.update(n["extra"])
             n["extra"] = ex
 
         # ---- zones
