@@ -575,8 +575,11 @@ class VulnScanner:
                     # Another source (OpenVAS, vulners) already reported it: keep that entry but borrow the
                     # signature's Metasploit module if the exploit index had none for this CVE.
                     for f in results.get(d["id"], []):
-                        if f["cve"] == sig["cve"] and f["port"] == port and not f.get("msf") and sig["msf"]:
-                            f["msf"] = _msf_pairs(sig)
+                        if f["cve"] == sig["cve"] and f["port"] == port:
+                            f.setdefault("sources", []).append("LanPulse signatures")
+                            f["sources"] = sorted(set(f["sources"]))
+                            if not f.get("msf") and sig["msf"]:
+                                f["msf"] = _msf_pairs(sig)
                     continue
                 have.add((sig["cve"], port))
                 real = sig["cve"] if sig["cve"].startswith("CVE-") else ""
