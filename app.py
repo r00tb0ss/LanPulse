@@ -1166,6 +1166,8 @@ class LanPulse:
                         network_id = str(network.get("id") or "")
                         if not network_id:
                             continue
+                        if network.get("status") == "scan-error":
+                            continue
                         previous_record = scan_records.get(network_id, {})
                         scan_records[network_id] = paused_scan(previous_record, network)
                     self.meta["network_scan_status"] = {
