@@ -8,6 +8,16 @@ What is planned next, in the order it is likely to ship. Releases are small and 
 - Expand regression coverage for VLAN interfaces, secondary addresses, multiple routed subnets, and the same private IP appearing on separate segments.
 - Preserve stable device identity across network sightings: use MAC when available and network-scoped IP identity when it is not.
 
+## Active: OpenVAS separation and workflow
+
+- Keep local Greenbone Community Edition installation supported, but add an optional remote scanner connection so resource-intensive vulnerability scans can run on a separate host.
+- Support authenticated GMP connections over TLS with certificate verification; keep credentials out of API responses and logs, and provide a connection/readiness test before enabling scans.
+- Keep scanner operations isolated from dashboard request handling: bounded scan concurrency, persisted queue/history, cancellation of queued work, timeouts, and clear failure states.
+- Add conservative local-scanner resource controls and health reporting so a scan-all request cannot silently starve LanPulse's monitoring services.
+- Move target selection and scan operations out of Settings into a dedicated OpenVAS sub-tab under Vulnerabilities. Include host selection, scan-all for eligible online devices, queue/progress, findings, and history.
+- Leave only scanner mode, connection credentials, readiness checks, and local install/remove controls in Settings.
+- Preserve existing scan history and findings when changing from local to remote; do not silently switch scanner endpoints or launch queued scans during a connection change.
+
 ## 1. Malware analysis accuracy
 - Fewer false alarms on well-known installers and admin scripts, which can still score 60 or more.
 - A score that agrees with the family hint, so a file named as a known bot family is never scored as harmless.
