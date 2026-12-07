@@ -250,7 +250,7 @@ document.addEventListener("click", (e) => {
 }, true);
 
 (function initVulns() {
-  viewHooks.vulns = () => { ovRefresh().then(() => { if (vulnData) renderVulns(); }); loadVulns(); };
+  viewHooks.vulns = () => { setVulnSubtab("findings"); ovRefresh().then(() => { if (vulnData) renderVulns(); }); loadVulns(); };
   $("vulnCheck").onclick = async () => { if (await api("/api/vulns/refresh", "POST")) { toast("Checking now"); setTimeout(loadVulns, 2500); } };
   $("vulnCfgBtn").onclick = showVulnSetup;
   $("vulnFix").addEventListener("click", (e) => {
