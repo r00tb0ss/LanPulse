@@ -34,7 +34,8 @@ function drawSystem(body, v, note = "") {
       "</div><small class='muted'>" + esc(n.status === "approval-required" ? "Newly discovered: review and approve before scanning." :
         n.status === "manual-review-required" ? "Manual range: verify a matching route, then approve and enable scanning." :
         n.reason || ("Status: " + (n.status || "detected"))) +
-      "</small></div>";
+      "</small>" + (() => { const d = n.scan; if (!d) return ""; const when = d.last_successful_scan ? new Date(d.last_successful_scan * 1000).toLocaleString() : "Never"; const details = d.last_successful_scan ? "Last success " + when + " · " + Number(d.devices_found || 0) + " devices · " + Number(d.duration_ms || 0) + " ms" : "No successful scan recorded yet"; const route = [d.iface || n.iface, d.gateway ? "next hop " + d.gateway : ""].filter(Boolean).join(" · "); const issue = d.status === "error" ? " · Last error: " + (d.last_error || d.reason || "unknown error") : d.status === "paused" ? " · Paused: " + (d.reason || "route unavailable") : ""; return "<small class='muted' style='display:block;margin-top:5px'>" + esc(details) + (route ? " · " + esc(route) : "") + esc(issue) + "</small>"; })() +
+      "</div>";
   }).join("");
   const conflictHtml = conflicts.length ? "<div class='upd-note warn' style='margin-top:8px'><i class='fa-solid fa-triangle-exclamation'></i><div><b>Overlapping network ranges</b>" +
     conflicts.map((c) => "<div style='font-size:12px;margin-top:4px'>" + esc(c.cidrs.join(" ↔ ")) + " · " + esc(c.interfaces.join(" / ")) + "</div>").join("") +
