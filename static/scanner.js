@@ -57,7 +57,8 @@ function drawScanner(body, s) {
         <label class="chk full"><input type="checkbox" id="ovAuto" ${s.auto ? "checked" : ""}>Rescan each online device automatically every week (one at a time; it's heavy on the network and the server)</label>
       </div>
       <h4 style="margin:14px 0 6px">Scan devices</h4>
-      <div class="btns"><button class="btn primary" id="ovAll" ${s.ready && s.enabled ? "" : "disabled"}><i class="fa-solid fa-shield-halved"></i>Scan all online devices</button></div>
+      <p class="hint">All-device scans are queued and run one device at a time to keep LanPulse and Greenbone responsive. You can leave this page while the queue runs.</p>
+      <div class="btns"><button class="btn primary" id="ovAll" ${s.ready && s.enabled ? "" : "disabled"}><i class="fa-solid fa-shield-halved"></i>Queue all online devices</button></div>
       <div class="ov-list">${devs.map((d) => { const x = scanOf[d.ip]; return `<div class="ov-row">
         <span><b>${esc(d.name || d.hostname || d.ip)}</b> <span class="muted">${esc(d.ip)}</span></span>
         <span class="muted">${x ? (running(x) ? `${esc(x.status)} ${x.progress || 0}%` : x.error ? esc(x.error) : x.finished ? `${x.count} findings · ${esc(ago(x.finished))}` : esc(x.status || "")) : "not scanned"}</span>
@@ -85,7 +86,7 @@ function drawScanner(body, s) {
   $("ovAuto")?.addEventListener("change", save);
   $("ovAll")?.addEventListener("click", async () => {
     const r = await api("/api/openvas/scan", "POST", {all: true});
-    if (r) { toast(`Started ${r.started} scan${r.started === 1 ? "" : "s"}`); renderScanner(body); }
+    if (r) { toast(`Queued ${r.queued} scan${r.queued === 1 ? "" : "s"}${r.skipped ? ` · ${r.skipped} skipped` : ""} — one at a time`); renderScanner(body); }
   });
   body.querySelectorAll("[data-ip]").forEach((b) => b.onclick = async () => {
     const r = await api("/api/openvas/scan", "POST", {ip: b.dataset.ip});
