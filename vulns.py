@@ -528,7 +528,13 @@ class VulnScanner:
             ports = {p["port"]: p for p in d.get("ports", [])}
             for vf in d.get("vulners", []):
                 cve = vf.get("cve", "")
-                if not cve or cve in have:
+                if not cve:
+                    continue
+                if cve in have:
+                    for existing in results.get(d["id"], []):
+                        if existing["cve"] == cve and existing.get("port") == (vf.get("port") or 0):
+                            existing.setdefault("sources", []).append("Vulners")
+                            existing["sources"] = sorted(set(existing["sources"]))
                     continue
                 have.add(cve)
                 k = self.kev.get(cve)
@@ -541,7 +547,7 @@ class VulnScanner:
                     "product": "vulners", "ver": "", "kev": bool(k), "kev_name": (k or {}).get("name", ""),
                     "ransomware": bool(k and k.get("ransomware")), "distro": False,
                     "msf": (x.get("m") or signatures.msf_for_cve(cve))[:5], "edb": x.get("e", [])[:5], "unverified": False,
-                    "os": False, "confidence": "version"})
+                    "os": False, "confidence": "version", "sources": ["NVD · service/version"]})
         # OpenVAS results: real vulnerability tests. QoD >= 80 means the test exercised the flaw or fingerprinted the
         # exact version, so those rank as Confirmed; weaker detections stay "version".
         for d in list(self.nm.devices.values()):
@@ -560,7 +566,7 @@ class VulnScanner:
                         "software": ov.get("name", "")[:80], "product": "openvas", "ver": "", "kev": bool(k),
                         "kev_name": (k or {}).get("name", ""), "ransomware": bool(k and k.get("ransomware")),
                         "distro": False, "msf": msf, "edb": x.get("e", [])[:5], "unverified": False,
-                        "os": False, "confidence": conf, "qod": ov.get("qod", 0), "probe": "openvas"})
+                        "os": False, "confidence": conf, "qod": ov.get("qod", 0), "probe": "openvas", "sources": ["OpenVAS"]})
         # Curated signatures for classic exploitable services nmap can't give a product ID for (see signatures.py)
         for d in list(self.nm.devices.values()):
             have = {(f["cve"], f["port"]) for f in results.get(d["id"], [])}
@@ -581,7 +587,7 @@ class VulnScanner:
                     "pub": "", "port": port, "software": sig["title"], "product": "signature", "ver": "",
                     "kev": bool(k), "kev_name": (k or {}).get("name", ""), "ransomware": bool(k and k.get("ransomware")),
                     "distro": False, "msf": (x.get("m") or _msf_pairs(sig))[:5], "edb": x.get("e", [])[:5],
-                    "unverified": False, "os": False, "confidence": "version"})
+                    "unverified": False, "os": False, "confidence": "version", "sources": ["Vulners"]})
         # Confirmed findings: NSE checks that actively TESTED a flaw and reported VULNERABLE (thorough scans).
         # These don't depend on a version string, so they catch patch-level holes banner-matching misses.
         for d in list(self.nm.devices.values()):
@@ -599,14 +605,27 @@ class VulnScanner:
                     "product": pr.get("id", ""), "ver": "", "kev": bool(k), "kev_name": (k or {}).get("name", ""),
                     "ransomware": bool(k and k.get("ransomware")), "distro": False,
                     "msf": (x.get("m") or signatures.msf_for_cve(cve))[:5], "edb": x.get("e", [])[:5], "unverified": False,
-                    "os": False, "confidence": "confirmed", "probe": pr.get("id", "")})
+                    "os": False, "confidence": "confirmed", "probe": pr.get("id", ""), "sources": ["Nmap NSE"]})
         for dev_id, items in results.items():
-            seen, uniq = set(), []
+            by_finding = {}
             for f in sorted(items, key=rank_key):
-                if (f["cve"], f["port"]) not in seen:
-                    seen.add((f["cve"], f["port"]))
-                    uniq.append(f)
-            results[dev_id] = uniq
+                key = (f["cve"], f["port"])
+                if key not in by_finding:
+                    f["sources"] = sorted(set(f.get("sources") or (
+                        ["OpenVAS"] if f.get("probe") == "openvas" or f.get("product") == "openvas" else
+                        ["Nmap NSE"] if f.get("probe") else
+                        ["Vulners"] if f.get("product") == "vulners" else
+                        ["LanPulse signatures"] if f.get("product") == "signature" else
+                        ["NVD · service/version"])))
+                    by_finding[key] = f
+                else:
+                    kept = by_finding[key]
+                    kept["sources"] = sorted(set(kept.get("sources", [])) | set(f.get("sources", [])))
+                    if not kept.get("msf") and f.get("msf"):
+                        kept["msf"] = f["msf"]
+                    if not kept.get("edb") and f.get("edb"):
+                        kept["edb"] = f["edb"]
+            results[dev_id] = list(by_finding.values())
         self.results = results
         if alert:
             self._alert_new_kev()
