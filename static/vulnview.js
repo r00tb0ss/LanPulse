@@ -150,6 +150,7 @@ function cveRow(f) {
   return `<div class="cve ${f.confidence === "confirmed" ? "confirmed" : f.kev ? "kev" : msf.length ? "msf" : ""}">${scoreChip(f.score)}
     <div>${isCve(f.cve) ? `<a href="${esc(nvdLink(f.cve))}" target="_blank" rel="noopener"><b>${esc(f.cve)}</b></a>` : `<b title="A scanner test with no CVE id">${esc(f.software || f.cve)}</b>`}
       ${f.confidence === "confirmed" ? '<span class="tagchip confirmed" title="An active check confirmed this flaw on the device — not inferred from a version number."><i class="fa-solid fa-circle-check"></i>confirmed</span>' : f.confidence === "suspected" ? '<span class="tagchip" title="OpenVAS reported this with a lower quality-of-detection score; retained as a possible finding, not confirmed.">lower confidence</span>' : ""}
+      ${(f.sources || []).map((source) => `<span class="tagchip" title="Finding source">${esc(source)}</span>`).join("")}
       ${f.kev ? `<span class="tagchip bad">exploited${f.ransomware ? " · ransomware" : ""}</span>` : ""}
       ${msf.length ? '<span class="tagchip msf">Metasploit</span>' : ""}${edb.length ? '<span class="tagchip edb">Exploit-DB</span>' : ""}
       ${f.os ? '<span class="tagchip" title="Windows was identified, but a scan can\'t see which updates are installed, so only flaws with a public exploit are listed.">patch level unknown</span>' : f.unverified ? '<span class="tagchip" title="LanPulse recognised the software but not its exact version, so it lists only flaws with a public exploit. Check the version.">version unknown</span>' : ""}
