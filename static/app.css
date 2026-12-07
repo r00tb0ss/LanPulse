@@ -2598,3 +2598,12 @@ body[data-theme="sand"] .topo-bar .tp-chipinfo,
 body[data-theme="sand"] .topo-bar .tp-lbl{color:#334155!important}
 body[data-theme="light"] .topo-bar .tp-chipinfo b.warn,
 body[data-theme="sand"] .topo-bar .tp-chipinfo b.warn{color:#92400e!important}
+
+
+/* Vulnerability workspace sub-navigation. */
+.v-subtabs{display:flex;gap:7px;flex-wrap:wrap;margin:0 0 14px;padding-bottom:10px;border-bottom:1px solid var(--line)}
+.v-subtabs button{border:1px solid var(--line);border-radius:8px;background:var(--panel);color:var(--muted);padding:8px 12px;font:inherit;font-size:13px;cursor:pointer}
+.v-subtabs button.on{border-color:var(--accent);background:color-mix(in srgb,var(--accent) 12%,var(--panel));color:var(--text)}
+#openvasWorkspace .ov-list{margin-top:8px}
+#openvasWorkspace .ov-row{grid-template-columns:minmax(150px,1fr) minmax(120px,1fr) auto}
+@media(max-width:700px){#openvasWorkspace .ov-row{grid-template-columns:1fr auto}#openvasWorkspace .ov-row .muted:nth-child(2){grid-column:1/-1;grid-row:2}}
