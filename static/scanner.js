@@ -26,9 +26,6 @@ function drawScanner(body, s) {
   const h = s.helper || {};
   const installing = h.state === "installing" || h.state === "queued";
   const blocked = !s.helper_installed ? "helper" : !s.login ? "login" : "";
-  const devs = [...devices.values()].filter((d) => d.ip && d.online && !d.is_self);
-  const scanOf = Object.fromEntries((s.scans || []).map((x) => [x.ip, x]));
-  const running = (x) => x && ["Requested", "Queued", "Running", "New"].includes(x.status);
   body.innerHTML = `
     <div class="upd-head"><i class="fa-solid fa-shield-halved"></i><div><b>OpenVAS vulnerability scanner</b>
       <span>${s.ready ? "ready" : s.installed ? "installed, loading its feed" : "not installed"}</span></div></div>
@@ -75,15 +72,6 @@ function drawScanner(body, s) {
     renderScanner(body);
   };
   $("ovOn")?.addEventListener("change", save);
-  $("ovAuto")?.addEventListener("change", save);
-  $("ovAll")?.addEventListener("click", async () => {
-    const r = await api("/api/openvas/scan", "POST", {all: true});
-    if (r) { toast(`Queued ${r.queued} scan${r.queued === 1 ? "" : "s"}${r.skipped ? ` · ${r.skipped} skipped` : ""} — one at a time`); renderScanner(body); }
-  });
-  body.querySelectorAll("[data-ip]").forEach((b) => b.onclick = async () => {
-    const r = await api("/api/openvas/scan", "POST", {ip: b.dataset.ip});
-    if (r) { toast("Scan started"); renderScanner(body); }
-  });
 }
 
 
