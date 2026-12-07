@@ -96,7 +96,8 @@ function setVulnSubtab(which) {
 }
 async function renderOpenvasWorkspace() {
   const body = $("openvasWorkspace");
-  if (!body || !vulnSubtabOpen()) return;
+  if (!body) return;
+  if (!vulnSubtabOpen()) { clearInterval(ovWorkspacePoll); return; }
   clearInterval(ovWorkspacePoll);
   body.innerHTML = '<div class="loading-line"><i class="fa-solid fa-spinner fa-spin"></i>Loading scanner and targets…</div>';
   const s = await api("/api/openvas", "GET");
