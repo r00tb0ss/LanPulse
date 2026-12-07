@@ -2909,18 +2909,10 @@ def build_app(nm: LanPulse) -> FastAPI:
             if body.get("all") else [str(body.get("ip", ""))]
         if not nm.openvas.cfg()["enabled"]:
             return JSONResponse({"error": "Turn on OpenVAS in Settings > Scanner first."}, 400)
-        started, err = 0, ""
-        for ip in ips[:60]:
-            e = await asyncio.to_thread(nm.openvas.start_scan, ip)
-            if e:
-                err = e
-                if not body.get("all"):
-                    break
-            else:
-                started += 1
-        if not started and err:
-            return JSONResponse({"error": err}, 400)
-        return {"started": started}
+        queued, skipped = await asyncio.to_thread(nm.openvas.queue_scans, ips[:60])
+        if not queued and skipped:
+            return JSONResponse({"error": "No scans were queued. The selected devices may already be queued, running, offline, or have IP conflicts."}, 409)
+        return {"queued": queued, "skipped": skipped, "total": len(ips[:60])}
 
     # ---- honeypot (built-in low-interaction decoy services)
     @app.get("/api/honeypot")
