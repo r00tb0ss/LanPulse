@@ -62,7 +62,7 @@ function renderVulns() {
         ${g.confidence === "confirmed" && !g.max ? '<span class="score-chip confirmed-chip" title="Confirmed vulnerable by an active check (no CVSS score)">!</span>' : scoreChip(g.max)}
         <span class="fix-main"><b>${esc(g.software)}</b> ${g.port ? `<span class="muted">port ${g.port}</span>` : ""}<br>
           <span class="fix-dev">${esc(g.name)} · ${esc(g.ip)}</span></span>
-        <span class="fix-tags">${g.confidence === "confirmed" ? '<span class="tagchip confirmed" title="An active check connected to this service and confirmed the flaw — not a version guess."><i class="fa-solid fa-circle-check"></i>confirmed</span>' : ""}
+        <span class="fix-tags">${g.confidence === "confirmed" ? '<span class="tagchip confirmed" title="An active check connected to this service and confirmed the flaw — not a version guess."><i class="fa-solid fa-circle-check"></i>confirmed</span>' : g.confidence === "suspected" ? '<span class="tagchip" title="OpenVAS reported this with a lower quality-of-detection score; retained as a possible finding, not confirmed.">lower confidence</span>' : ""}
           ${g.kev ? `<span class="tagchip bad">${g.kev} exploited</span>` : ""}
           ${g.msf ? `<span class="tagchip msf">${g.msf} Metasploit</span>` : ""}${g.edb ? `<span class="tagchip edb">${g.edb} Exploit-DB</span>` : ""}
           ${g.os ? '<span class="tagchip" title="Windows was identified, but a scan can\'t see which updates are installed. If this machine has every update for its version, some of these are already fixed.">patch level unknown</span>' : g.unverified ? '<span class="tagchip">version unknown</span>' : ""}
@@ -149,7 +149,7 @@ function cveRow(f) {
   const msf = f.msf || [], edb = f.edb || [];
   return `<div class="cve ${f.confidence === "confirmed" ? "confirmed" : f.kev ? "kev" : msf.length ? "msf" : ""}">${scoreChip(f.score)}
     <div>${isCve(f.cve) ? `<a href="${esc(nvdLink(f.cve))}" target="_blank" rel="noopener"><b>${esc(f.cve)}</b></a>` : `<b title="A scanner test with no CVE id">${esc(f.software || f.cve)}</b>`}
-      ${f.confidence === "confirmed" ? '<span class="tagchip confirmed" title="An active check confirmed this flaw on the device — not inferred from a version number."><i class="fa-solid fa-circle-check"></i>confirmed</span>' : ""}
+      ${f.confidence === "confirmed" ? '<span class="tagchip confirmed" title="An active check confirmed this flaw on the device — not inferred from a version number."><i class="fa-solid fa-circle-check"></i>confirmed</span>' : f.confidence === "suspected" ? '<span class="tagchip" title="OpenVAS reported this with a lower quality-of-detection score; retained as a possible finding, not confirmed.">lower confidence</span>' : ""}
       ${f.kev ? `<span class="tagchip bad">exploited${f.ransomware ? " · ransomware" : ""}</span>` : ""}
       ${msf.length ? '<span class="tagchip msf">Metasploit</span>' : ""}${edb.length ? '<span class="tagchip edb">Exploit-DB</span>' : ""}
       ${f.os ? '<span class="tagchip" title="Windows was identified, but a scan can\'t see which updates are installed, so only flaws with a public exploit are listed.">patch level unknown</span>' : f.unverified ? '<span class="tagchip" title="LanPulse recognised the software but not its exact version, so it lists only flaws with a public exploit. Check the version.">version unknown</span>' : ""}
