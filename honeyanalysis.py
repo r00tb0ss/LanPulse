@@ -575,15 +575,18 @@ _IRC_PROTOCOL_COMMANDS = re.compile(
 
 def _has_irc_c2_evidence(text: str) -> bool:
     """Require IRC command framing, not a filename, comment, or substring that resembles 'irc'."""
-    commands = {m.group().upper() for m in _IRC_PROTOCOL_COMMANDS.finditer(text)}
+    # Scripts commonly pass IRC framing through printf as escaped CR/LF sequences.
+    # Normalize those representations for protocol inspection without changing stored evidence.
+    protocol_text = re.sub(r"\\\\(?:r\\\\n|n|r|t)", " ", str(text))
+    commands = {m.group().upper() for m in _IRC_PROTOCOL_COMMANDS.finditer(protocol_text)}
     if len(commands) < 2:
         return False
-    channel_join = re.search(r"\bJOIN\s+#[\w.-]+", text, re.I)
-    message = re.search(r"\b(?:PRIVMSG|NOTICE)\b", text, re.I)
+    channel_join = re.search(r"\bJOIN\s+#[\w.-]+", protocol_text, re.I)
+    message = re.search(r"\b(?:PRIVMSG|NOTICE)\b", protocol_text, re.I)
     # A real bot normally joins a channel and exchanges messages. Older Kaiten/Tsunami
     # binaries may expose their family marker alongside NOTICE/PRIVMSG strings instead.
     return bool(channel_join and message or
-                re.search(r"kaiten|(?-i:TSUNAMI\s+<)", text, re.I) and message)
+                re.search(r"kaiten|(?-i:TSUNAMI\s+<)", protocol_text, re.I) and message)
 
 
 def _has_mirai_style_evidence(text: str, strong_hit, weak, need: int, veto, executable_iot: bool = False) -> bool:
@@ -946,7 +949,11 @@ def analyze_sample(data: bytes, nested: bool = False, children: list | None = No
         notes.append("Statically linked: many library dependencies are bundled into the executable. This can improve portability across compatible Linux systems; static linking alone does not establish maliciousness or identify the target device.")
     if ident["kind"] == "elf" and len(data) < 200_000 and ident.get("arch") in ("MIPS", "ARM", "SuperH", "PowerPC", "m68k", "SPARC"):
         notes.append(f"Built for {ident['arch']}: aimed at routers and IoT devices rather than PCs.")
-    families.extend(family_hints(blob, executable_iot_elf=bool(
+    # Text/script evidence is inspected in full: printable_strings intentionally drops short
+    # tokens such as IRC commands and TFTP, which are meaningful only in their surrounding context.
+    family_text = (data[:200_000].decode("latin-1", "replace")
+                   if ident["kind"] in ("script", "text", "web") else blob)
+    families.extend(family_hints(family_text, executable_iot_elf=bool(
         ident["kind"] == "elf" and ident.get("loadable") and ident.get("arch") in ("MIPS", "ARM", "SuperH", "PowerPC", "m68k", "SPARC")
     )))
     script_tags, script_analysis, deob, archive, archive_files = {}, {}, None, None, []
