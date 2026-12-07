@@ -520,7 +520,7 @@ class VulnScanner:
                         "ransomware": bool(k and k["ransomware"]), "distro": it["distro"],
                         "msf": (x.get("m") or signatures.msf_for_cve(cve["id"]))[:5], "edb": x.get("e", [])[:5], "unverified": it["unknown"],
                         "os": it.get("os", False),
-                        "confidence": "os-guess" if it.get("os") else "version"})
+                        "confidence": "os-guess" if it.get("os") else "version", "sources": ["NVD · service/version"]})
         # vulners.com lookups (thorough scans): CVEs for the detected service version. Version-based, so they rank
         # as "version" findings; only added when the NVD match above did not already list the CVE on that device.
         for d in list(self.nm.devices.values()):
@@ -547,7 +547,7 @@ class VulnScanner:
                     "product": "vulners", "ver": "", "kev": bool(k), "kev_name": (k or {}).get("name", ""),
                     "ransomware": bool(k and k.get("ransomware")), "distro": False,
                     "msf": (x.get("m") or signatures.msf_for_cve(cve))[:5], "edb": x.get("e", [])[:5], "unverified": False,
-                    "os": False, "confidence": "version", "sources": ["NVD · service/version"]})
+                    "os": False, "confidence": "version", "sources": ["Vulners"]})
         # OpenVAS results: real vulnerability tests. QoD >= 80 means the test exercised the flaw or fingerprinted the
         # exact version, so those rank as Confirmed; weaker detections stay "version".
         for d in list(self.nm.devices.values()):
@@ -587,7 +587,7 @@ class VulnScanner:
                     "pub": "", "port": port, "software": sig["title"], "product": "signature", "ver": "",
                     "kev": bool(k), "kev_name": (k or {}).get("name", ""), "ransomware": bool(k and k.get("ransomware")),
                     "distro": False, "msf": (x.get("m") or _msf_pairs(sig))[:5], "edb": x.get("e", [])[:5],
-                    "unverified": False, "os": False, "confidence": "version", "sources": ["Vulners"]})
+                    "unverified": False, "os": False, "confidence": "version", "sources": ["LanPulse signatures"]})
         # Confirmed findings: NSE checks that actively TESTED a flaw and reported VULNERABLE (thorough scans).
         # These don't depend on a version string, so they catch patch-level holes banner-matching misses.
         for d in list(self.nm.devices.values()):
