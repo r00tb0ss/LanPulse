@@ -577,7 +577,7 @@ def _has_irc_c2_evidence(text: str) -> bool:
     """Require IRC command framing, not a filename, comment, or substring that resembles 'irc'."""
     # Scripts commonly pass IRC framing through printf as escaped CR/LF sequences.
     # Normalize those representations for protocol inspection without changing stored evidence.
-    protocol_text = re.sub(r"\\\\(?:r\\\\n|n|r|t)", " ", str(text))
+    protocol_text = re.sub(r"\\(?:r\\n|n|r|t)", " ", str(text))
     commands = {m.group().upper() for m in _IRC_PROTOCOL_COMMANDS.finditer(protocol_text)}
     if len(commands) < 2:
         return False
@@ -951,7 +951,7 @@ def analyze_sample(data: bytes, nested: bool = False, children: list | None = No
         notes.append(f"Built for {ident['arch']}: aimed at routers and IoT devices rather than PCs.")
     # Text/script evidence is inspected in full: printable_strings intentionally drops short
     # tokens such as IRC commands and TFTP, which are meaningful only in their surrounding context.
-    family_text = (data[:200_000].decode("latin-1", "replace")
+    family_text = (re.sub(r"\\(?:r\\n|n|r|t)", " ", data[:200_000].decode("latin-1", "replace"))
                    if ident["kind"] in ("script", "text", "web") else blob)
     families.extend(family_hints(family_text, executable_iot_elf=bool(
         ident["kind"] == "elf" and ident.get("loadable") and ident.get("arch") in ("MIPS", "ARM", "SuperH", "PowerPC", "m68k", "SPARC")
