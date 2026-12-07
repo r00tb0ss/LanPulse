@@ -798,6 +798,9 @@ class LanPulse:
             data = json.loads(self.data_file.read_text())
             self.devices = data.get("devices", {})
             self.events = data.get("events", [])[-300:]
+            saved_network_status = data.get("network_scan_status")
+            if isinstance(saved_network_status, dict):
+                self.meta["network_scan_status"] = saved_network_status
             for d in self.devices.values():
                 for k, v in DEVICE_DEFAULTS.items():
                     d.setdefault(k, copy.deepcopy(v))
@@ -834,7 +837,8 @@ class LanPulse:
     def save(self):
         for _ in range(3):
             try:
-                self._atomic(self.data_file, {"devices": self.devices, "events": self.events[-300:]})
+                self._atomic(self.data_file, {"devices": self.devices, "events": self.events[-300:],
+                                             "network_scan_status": self.meta.get("network_scan_status", {})})
                 return
             except RuntimeError:        # saved from a worker thread while the main loop changed the device list: try again
                 time.sleep(0.05)
@@ -1112,10 +1116,15 @@ class LanPulse:
                     from network_policy import scan_eligibility
                     gate = scan_eligibility(managed, inventory)
                     found = {}
+                    previous_status = self.meta.get("network_scan_status", {})
+                    scan_records = {str(row.get("id")): dict(row) for row in previous_status.get("networks", [])
+                                    if isinstance(row, dict) and row.get("id")}
                     for network in gate["eligible"]:
                         network_id = str(network["id"])
                         cidr = str(network["cidr"])
                         iface = str(network.get("iface") or "")
+                        scan_started = time.monotonic()
+                        previous_record = scan_records.get(network_id, {})
                         try:
                             if network["scan_method"] == "arp":
                                 gw = str(network.get("gateway") or "")
@@ -1128,10 +1137,22 @@ class LanPulse:
                             else:
                                 segment = await asyncio.to_thread(routed_ip_sweep, cidr, network_id, iface)
                         except Exception as exc:
+                            elapsed_ms = int((time.monotonic() - scan_started) * 1000)
+                            error_text = str(exc)[:240] or exc.__class__.__name__
                             log.exception("Discovery failed for network %s (%s)", cidr, network_id)
-                            gate["unavailable"].append({**network, "status": "scan-error",
-                                                        "reason": f"Discovery failed on {iface or 'selected route'}: {str(exc)[:240]}"})
+                            reason = "Discovery failed on " + (iface or "selected route") + ": " + error_text
+                            gate["unavailable"].append({**network, "status": "scan-error", "reason": reason})
+                            scan_records[network_id] = {**previous_record, "id": network_id, "cidr": cidr,
+                                "status": "error", "method": network["scan_method"], "iface": iface,
+                                "gateway": network.get("gateway") or "", "local_ip": network.get("local_ip") or "",
+                                "duration_ms": elapsed_ms, "last_error": error_text, "reason": reason}
                             continue
+                        elapsed_ms = int((time.monotonic() - scan_started) * 1000)
+                        scan_records[network_id] = {**previous_record, "id": network_id, "cidr": cidr,
+                            "status": "success", "method": network["scan_method"], "iface": iface,
+                            "gateway": network.get("gateway") or "", "local_ip": network.get("local_ip") or "",
+                            "last_successful_scan": time.time(), "duration_ms": elapsed_ms,
+                            "devices_found": len(segment), "last_error": "", "reason": ""}
                         for key, device in segment.items():
                             previous = found.get(key)
                             if previous:
@@ -1147,10 +1168,23 @@ class LanPulse:
                     if self.net.get("my_mac") and primary:
                         found[self.net["my_mac"]] = {"mac": self.net["my_mac"], "ip": self.net["my_ip"],
                                                      "rtt": 0.0, "network_id": primary["id"]}
+                    for network in gate["unavailable"]:
+                        network_id = str(network.get("id") or "")
+                        if not network_id:
+                            continue
+                        previous_record = scan_records.get(network_id, {})
+                        scan_records[network_id] = {**previous_record, "id": network_id,
+                            "cidr": network.get("cidr") or previous_record.get("cidr", ""),
+                            "status": "paused", "method": network.get("scan_method") or previous_record.get("method", ""),
+                            "iface": network.get("iface") or previous_record.get("iface", ""),
+                            "gateway": network.get("gateway") or previous_record.get("gateway", ""),
+                            "local_ip": network.get("local_ip") or previous_record.get("local_ip", ""),
+                            "reason": str(network.get("reason") or network.get("status") or "Scanning is paused.")[:300]}
                     self.meta["network_scan_status"] = {
                         "eligible": [{"id": n["id"], "cidr": n["cidr"], "method": n["scan_method"]} for n in gate["eligible"]],
                         "paused": [{"id": n["id"], "cidr": n["cidr"], "status": n["status"], "reason": n["reason"]}
-                                   for n in gate["unavailable"]]
+                                   for n in gate["unavailable"]],
+                        "networks": list(scan_records.values())
                     }
                 now = time.time()
                 self.merge(found, now)
@@ -2666,7 +2700,9 @@ def build_app(nm: LanPulse) -> FastAPI:
         status_by_id = {row["id"]: row for row in [*gate["eligible"], *gate["unavailable"]]}
         inventory["managed_networks"] = [
             {**row, **({k: status_by_id[row["id"]][k] for k in ("status", "reason", "scan_method")
-                       if k in status_by_id[row["id"]]} if row.get("id") in status_by_id else {})}
+                       if k in status_by_id[row["id"]]} if row.get("id") in status_by_id else {}),
+             "scan": next((record for record in nm.meta.get("network_scan_status", {}).get("networks", [])
+                           if record.get("id") == row.get("id")), None)}
             for row in managed
         ]
         return {"system": {k: v for k, v in sysset.items() if not k.startswith("_") and k not in ("cert", "key")},
