@@ -546,7 +546,7 @@ class VulnScanner:
         # exact version, so those rank as Confirmed; weaker detections stay "version".
         for d in list(self.nm.devices.values()):
             for ov in self.nm.openvas.items_for(d):
-                conf = "confirmed" if ov.get("qod", 0) >= 80 else "version"
+                conf = "confirmed" if ov.get("qod", 0) >= 80 else "suspected"
                 for cve in [str(c).strip().upper() for c in (ov.get("cve") or [])] or [""]:
                     cid = cve or ("OPENVAS-" + (ov.get("oid", "").split(".")[-1] or "result"))
                     k = self.kev.get(cve) if cve else None
@@ -560,7 +560,7 @@ class VulnScanner:
                         "software": ov.get("name", "")[:80], "product": "openvas", "ver": "", "kev": bool(k),
                         "kev_name": (k or {}).get("name", ""), "ransomware": bool(k and k.get("ransomware")),
                         "distro": False, "msf": msf, "edb": x.get("e", [])[:5], "unverified": False,
-                        "os": False, "confidence": conf, "probe": "openvas"})
+                        "os": False, "confidence": conf, "qod": ov.get("qod", 0), "probe": "openvas"})
         # Curated signatures for classic exploitable services nmap can't give a product ID for (see signatures.py)
         for d in list(self.nm.devices.values()):
             have = {(f["cve"], f["port"]) for f in results.get(d["id"], [])}
@@ -606,7 +606,7 @@ class VulnScanner:
                 if (f["cve"], f["port"]) not in seen:
                     seen.add((f["cve"], f["port"]))
                     uniq.append(f)
-            results[dev_id] = uniq[:2000]
+            results[dev_id] = uniq
         self.results = results
         if alert:
             self._alert_new_kev()
