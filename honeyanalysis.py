@@ -161,17 +161,22 @@ def identify(data: bytes) -> dict:
                 phentsize, phnum = struct.unpack(end + "HH", data[42:46])
                 shnum, = struct.unpack(end + "H", data[48:50])
             dynamic = False
+            loadable = False
             for i in range(min(phnum, 64)):
                 o = phoff + i * phentsize
-                if o + 4 <= len(data) and struct.unpack(end + "I", data[o:o + 4])[0] == 3:    # PT_INTERP
+                if o + 4 > len(data):
+                    continue
+                p_type = struct.unpack(end + "I", data[o:o + 4])[0]
+                if p_type == 3:                         # PT_INTERP
                     dynamic = True
-                    break
+                elif p_type == 1:                       # PT_LOAD
+                    loadable = True
             arch = ELF_MACHINES.get(machine, f"machine {machine}")
             bits_txt = f"{bits}-bit {'little' if end == '<' else 'big'}-endian"
             link = "dynamically linked" if dynamic else "statically linked"
             extra = ", no section headers (stripped or packed)" if shnum == 0 else ""
             return {"kind": "elf", "detail": f"Linux ELF program, {arch}, {bits_txt}, {link}{extra}",
-                    "arch": arch, "static": not dynamic}
+                    "arch": arch, "static": not dynamic, "loadable": loadable}
         except (struct.error, IndexError):
             return {"kind": "elf", "detail": "Linux ELF program (damaged header)", "arch": "", "static": False}
     if data[:2] == b"MZ":
@@ -581,28 +586,31 @@ def _has_irc_c2_evidence(text: str) -> bool:
                 re.search(r"kaiten|(?-i:TSUNAMI\s+<)", text, re.I) and message)
 
 
-def _has_mirai_style_evidence(text: str, strong_hit, weak, need: int, veto) -> bool:
-    """Avoid calling generic Linux/IoT downloaders Mirai from a filename or common BusyBox strings."""
+def _has_mirai_style_evidence(text: str, strong_hit, weak, need: int, veto, executable_iot: bool = False) -> bool:
+    """Require a family marker, an IoT loader chain, or an executable router/IoT ELF with corroborating strings."""
     if strong_hit:
         return True
     if veto and veto.search(text):
         return False
-    weak_count = sum(1 for marker in weak if marker.search(text))
     downloader = re.search(r"\b(?:wget|curl|tftp|ftpget)\b", text, re.I)
     launcher = re.search(r"\b(?:chmod\s+[+0-7]*x|(?:ba)?sh\s+[^\n;]+|\./[\w.-]+)", text, re.I)
     iot_markers = sum(bool(re.search(pattern, text, re.I)) for pattern in (
         r"/dev/(?:misc/)?watchdog", r"/bin/busybox", r"/proc/net/tcp", r"\btftp\b"))
-    named_mirai = bool(re.search(r"(?:^|[/_.\\s-])mirai(?:[_.-]|$)", text, re.I))
-    # Require an actual downloader/launcher chain plus multiple IoT-specific signals.
-    return bool(downloader and launcher and iot_markers >= 2 and
-                (named_mirai or weak_count >= need))
+    # A downloader/launcher chain plus two independent IoT indicators is stronger than a filename hint.
+    if downloader and launcher and iot_markers >= 2:
+        return True
+    # Some stripped MIPS/ARM samples have no useful family marker beyond their loader/watchdog strings.
+    # Require a real PT_LOAD segment so inert strings or fabricated ELF headers do not trigger this path.
+    return bool(executable_iot and iot_markers >= 2)
 
 
-def family_hints(text: str) -> list[str]:
+def family_hints(text: str, *, executable_iot_elf: bool = False) -> list[str]:
     """Family labels backed by family-specific markers; IRC and Mirai require corroborating evidence."""
     out, cleaned = [], None
     for lab, strong, weak, need, veto in _FAMILY:
-        if lab == "IRC-controlled Linux botnet" and not _has_irc_c2_evidence(text):
+        if lab == "IRC-controlled Linux botnet":
+            if _has_irc_c2_evidence(text):
+                out.append(lab)
             continue
         hit = strong.search(text)
         if hit and lab in KILL_TARGET_ONLY:
@@ -610,7 +618,7 @@ def family_hints(text: str) -> list[str]:
                 cleaned = _without_kill_lines(text)
             hit = strong.search(cleaned)
         if lab == "Mirai-style IoT botnet":
-            if not _has_mirai_style_evidence(text, hit, weak, need, veto):
+            if not _has_mirai_style_evidence(text, hit, weak, need, veto, executable_iot_elf):
                 continue
             out.append(lab)
             continue
@@ -938,7 +946,9 @@ def analyze_sample(data: bytes, nested: bool = False, children: list | None = No
         notes.append("Statically linked: many library dependencies are bundled into the executable. This can improve portability across compatible Linux systems; static linking alone does not establish maliciousness or identify the target device.")
     if ident["kind"] == "elf" and len(data) < 200_000 and ident.get("arch") in ("MIPS", "ARM", "SuperH", "PowerPC", "m68k", "SPARC"):
         notes.append(f"Built for {ident['arch']}: aimed at routers and IoT devices rather than PCs.")
-    families.extend(family_hints(blob))
+    families.extend(family_hints(blob, executable_iot_elf=bool(
+        ident["kind"] == "elf" and ident.get("loadable") and ident.get("arch") in ("MIPS", "ARM", "SuperH", "PowerPC", "m68k", "SPARC")
+    )))
     script_tags, script_analysis, deob, archive, archive_files = {}, {}, None, None, []
     readable, cmd_lines = "", []
     if ident["kind"] in ("script", "text", "web"):
