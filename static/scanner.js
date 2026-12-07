@@ -71,7 +71,7 @@ function drawScanner(body, s) {
     if (r) { toast("Removing OpenVAS"); renderScanner(body); }
   });
   const save = async () => {
-    await api("/api/settings", "POST", {openvas: {enabled: $("ovOn").checked, auto: $("ovAuto").checked}});
+    await api("/api/settings", "POST", {openvas: {enabled: $("ovOn").checked}});
     renderScanner(body);
   };
   $("ovOn")?.addEventListener("change", save);
@@ -132,6 +132,7 @@ async function renderOpenvasWorkspace() {
     (!s.installed ? '<div class="upd-note warn"><i class="fa-solid fa-circle-info"></i><div>OpenVAS is not installed on this LanPulse host. Configure or install a scanner in <button class="linkbtn" type="button" id="ovWorkspaceSettings">Settings → Scanner</button>.</div></div>' :
     !s.ready ? '<div class="upd-note warn"><i class="fa-solid fa-circle-info"></i><div><b>Scanner is not ready.</b> ' + esc(s.message || "Check the scanner connection in Settings.") + '</div></div>' : '') +
     (!s.enabled ? '<div class="upd-note warn"><i class="fa-solid fa-circle-info"></i><div>Enable OpenVAS in Settings → Scanner before launching scans.</div></div>' : '') +
+    '<div class="form chan-fields" style="padding:8px 0"><label class="chk full"><input type="checkbox" id="ovWorkspaceAuto" ' + (s.auto ? "checked" : "") + '>Weekly automatic rescans (one device at a time)</label></div>' +
     '<div class="btns"><button class="btn primary" id="ovWorkspaceAll" ' + (s.ready && s.enabled && devs.length ? "" : "disabled") +
     '><i class="fa-solid fa-shield-halved"></i>Queue all online devices (' + devs.length + ')</button><button class="btn" id="ovWorkspaceRefresh"><i class="fa-solid fa-rotate"></i>Refresh</button></div>' +
     '<h4 style="margin:16px 0 6px">Targets</h4><div class="ov-list">' + (rows || '<p class="hint">No online devices are currently eligible to scan.</p>') + '</div>' +
@@ -143,6 +144,11 @@ async function renderOpenvasWorkspace() {
     '</div><p class="hint">Only scan devices you own or are authorized to assess. OpenVAS can generate substantial network and scanner load.</p>';
   $("ovWorkspaceSettings")?.addEventListener("click", () => { setTab = "scanner"; renderSettings(); });
   $("ovWorkspaceRefresh")?.addEventListener("click", renderOpenvasWorkspace);
+  $("ovWorkspaceAuto")?.addEventListener("change", async (e) => {
+    const r = await api("/api/settings", "POST", {openvas:{auto:e.target.checked}});
+    if (!r) e.target.checked = !e.target.checked;
+    else toast("Weekly OpenVAS schedule saved");
+  });
   $("ovWorkspaceAll")?.addEventListener("click", async () => {
     const b = $("ovWorkspaceAll"); b.disabled = true;
     const r = await api("/api/openvas/scan", "POST", {all:true});
