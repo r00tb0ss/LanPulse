@@ -33,8 +33,7 @@ CONFIG_NAME = "Full and fast"
 PORTLIST_NAME = "All IANA assigned TCP"
 SCANNER_NAME = "OpenVAS Default"
 CONFIRMED_QOD = 80                       # remote_vul / remote_app and better: the test exercised the flaw
-MIN_QOD = 70                             # below this OpenVAS itself treats a result as a weak guess
-MAX_RESULTS = 200
+RESULT_PAGE_SIZE = 1000                 # GMP limits pages to 1000 results
 CVE_RE = re.compile(r"CVE-\d{4}-\d{4,7}", re.I)
 IP_RE = re.compile(r"^\d{1,3}(\.\d{1,3}){3}$")
 
@@ -107,7 +106,7 @@ class Gmp:
 
 
 def parse_results(root: ET.Element, only_host: str = "") -> list[dict]:
-    """GMP <get_results_response> -> [{name, cve, port, severity, qod, desc, oid}] (worst first, capped)."""
+    """GMP <get_results_response> -> [{name, cve, port, severity, qod, desc, oid}] (worst first; all report pages, no confidence cutoff)."""
     out, seen, foreign = [], set(), set()
     for r in root.iter("result"):
         host = (r.findtext("host") or "").strip()[:45]
@@ -149,7 +148,36 @@ def parse_results(root: ET.Element, only_host: str = "") -> list[dict]:
     if foreign:
         log.warning("OpenVAS scan of %s also returned results for %s; ignored", only_host, ", ".join(sorted(foreign)))
     out.sort(key=lambda x: (-x["severity"], -x["qod"]))
-    return out[:MAX_RESULTS]
+    return out
+
+
+def fetch_task_results(g: Gmp, task_id: str, only_host: str = "", page_size: int = RESULT_PAGE_SIZE) -> list[dict]:
+    """Fetch every result in a completed task report using GMP's 1-based pagination."""
+    if not 1 <= int(page_size) <= RESULT_PAGE_SIZE:
+        raise ValueError(f"page_size must be between 1 and {RESULT_PAGE_SIZE}")
+    combined = ET.Element("results")
+    first = 1
+    total = None
+    while True:
+        root = g.cmd(
+            f'<get_results task_id="{task_id}" filter="min_qod=0 first={first} rows={page_size} '
+            f'sort-reverse=severity" details="1" get_counts="1"/>'
+        )
+        page = root.findall("result")
+        if not page:
+            break
+        for result in page:
+            combined.append(result)
+        count = root.findtext("result_count/filtered")
+        if count:
+            try:
+                total = int(count)
+            except ValueError:
+                total = None
+        first += len(page)
+        if len(page) < page_size or (total is not None and first > total):
+            break
+    return parse_results(combined, only_host)
 
 
 class OpenVAS:
@@ -444,9 +472,7 @@ class OpenVAS:
                     except ValueError:
                         pass
                     if s["status"] == "Done":
-                        res = g.cmd(f"<get_results task_id=\"{s['task']}\" filter=\"min_qod={MIN_QOD} rows=1000 "
-                                    f"sort-reverse=severity\" details=\"1\"/>")
-                        items = parse_results(res, ip)
+                        items = fetch_task_results(g, s["task"], ip)
                         s["finished"], s["count"], s["progress"] = int(time.time()), len(items), 100
                         clash = self.nm.local.conflict_for(ip, since=s.get("started", 0))
                         if clash:
