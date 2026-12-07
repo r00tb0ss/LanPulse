@@ -75,6 +75,7 @@ import fingerprint
 from smart import SmartDetect
 from networks import discover_host_networks, routed_ip_sweep
 from network_policy import reconcile_networks
+from network_diagnostics import successful_scan, failed_scan, paused_scan
 
 VERSION = "1.39.79"
 
@@ -1142,17 +1143,10 @@ class LanPulse:
                             log.exception("Discovery failed for network %s (%s)", cidr, network_id)
                             reason = "Discovery failed on " + (iface or "selected route") + ": " + error_text
                             gate["unavailable"].append({**network, "status": "scan-error", "reason": reason})
-                            scan_records[network_id] = {**previous_record, "id": network_id, "cidr": cidr,
-                                "status": "error", "method": network["scan_method"], "iface": iface,
-                                "gateway": network.get("gateway") or "", "local_ip": network.get("local_ip") or "",
-                                "duration_ms": elapsed_ms, "last_error": error_text, "reason": reason}
+                            scan_records[network_id] = failed_scan(previous_record, network, elapsed_ms, error_text)
                             continue
                         elapsed_ms = int((time.monotonic() - scan_started) * 1000)
-                        scan_records[network_id] = {**previous_record, "id": network_id, "cidr": cidr,
-                            "status": "success", "method": network["scan_method"], "iface": iface,
-                            "gateway": network.get("gateway") or "", "local_ip": network.get("local_ip") or "",
-                            "last_successful_scan": time.time(), "duration_ms": elapsed_ms,
-                            "devices_found": len(segment), "last_error": "", "reason": ""}
+                        scan_records[network_id] = successful_scan(previous_record, network, elapsed_ms, len(segment))
                         for key, device in segment.items():
                             previous = found.get(key)
                             if previous:
@@ -1173,13 +1167,7 @@ class LanPulse:
                         if not network_id:
                             continue
                         previous_record = scan_records.get(network_id, {})
-                        scan_records[network_id] = {**previous_record, "id": network_id,
-                            "cidr": network.get("cidr") or previous_record.get("cidr", ""),
-                            "status": "paused", "method": network.get("scan_method") or previous_record.get("method", ""),
-                            "iface": network.get("iface") or previous_record.get("iface", ""),
-                            "gateway": network.get("gateway") or previous_record.get("gateway", ""),
-                            "local_ip": network.get("local_ip") or previous_record.get("local_ip", ""),
-                            "reason": str(network.get("reason") or network.get("status") or "Scanning is paused.")[:300]}
+                        scan_records[network_id] = paused_scan(previous_record, network)
                     self.meta["network_scan_status"] = {
                         "eligible": [{"id": n["id"], "cidr": n["cidr"], "method": n["scan_method"]} for n in gate["eligible"]],
                         "paused": [{"id": n["id"], "cidr": n["cidr"], "status": n["status"], "reason": n["reason"]}
