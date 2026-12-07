@@ -164,7 +164,7 @@ def _sample_guidance(a: dict, g: dict | None, ind_rows: list) -> list[str]:
     if a.get("kind") == "elf" and "Mirai-style IoT botnet" in families:
         out.append("Some Mirai-family variants run primarily from memory, so rebooting may stop the running process; it does "
                    "not remove the entry point or guarantee the device stays clean. If a real device is affected, isolate it, "
-                   "close exposed Telnet and SSH access at the router, change credentials, update its firmware, then reboot "
+                   "Close Telnet and SSH access at the router, change credentials, update its firmware, then reboot "
                    "and monitor for reinfection. This is precautionary guidance based on the family hint, not proof of infection.")
     names = [n for n in a.get("names") or [] if n]
     out.append("To check a real device, search it for this SHA-256" + (" and for the names it was saved as ("
