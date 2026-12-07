@@ -11,7 +11,7 @@ What is planned next, in the order it is likely to ship. Releases are small and 
 ## Active: OpenVAS separation and workflow
 
 - Keep local Greenbone Community Edition installation supported, but add an optional remote scanner connection so resource-intensive vulnerability scans can run on a separate host.
-- Support authenticated GMP connections over TLS with certificate verification; keep credentials out of API responses and logs, and provide a connection/readiness test before enabling scans.
+- Support remote GMP over an SSH tunnel to the remote gvmd Unix socket, using strict host-key verification and key-based authentication by default; keep secrets out of API responses and logs, and provide a connection/readiness test before enabling scans. Treat legacy GMP-over-TLS only as an explicit future compatibility option, not the default.
 - Keep scanner operations isolated from dashboard request handling: bounded scan concurrency, persisted queue/history, cancellation of queued work, timeouts, and clear failure states.
 - Add conservative local-scanner resource controls and health reporting so a scan-all request cannot silently starve LanPulse's monitoring services.
 - Move target selection and scan operations out of Settings into a dedicated OpenVAS sub-tab under Vulnerabilities. Include host selection, scan-all for eligible online devices, queue/progress, findings, and history.
