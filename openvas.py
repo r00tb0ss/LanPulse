@@ -297,7 +297,61 @@ class OpenVAS:
         return len(gone)
 
     # ------------------------------------------------------------------ scanning
-    def start_scan(self, ip: str, authorized_public: bool = False) -> str:
+    def queue_scans(self, ips: list[str]) -> tuple[int, int]:
+        """Queue mapped LAN devices for serialized scans; never launch a fleet of GMP tasks at once."""
+        queued = skipped = 0
+        seen = set()
+        now = int(time.time())
+        for raw_ip in ips:
+            ip = str(raw_ip or "").strip()
+            if not IP_RE.match(ip) or ip in seen:
+                skipped += 1
+                continue
+            seen.add(ip)
+            dev = next((d for d in self.nm.devices.values() if d.get("ip") == ip and not d.get("is_self")), None)
+            if not dev:
+                skipped += 1
+                continue
+            current = self.scans.get(ip) or {}
+            if current.get("status") in ("Requested", "Queued", "Running", "New"):
+                skipped += 1
+                continue
+            clash = self.nm.local.conflict_for(ip)
+            if clash:
+                self.scans[ip] = {"task": "", "status": "Failed", "progress": 0, "started": now,
+                    "finished": now, "error": f"{ip} has an IP conflict ({', '.join(clash)}); scan not queued.",
+                    "count": 0, "mac": str(dev.get("mac") or "").lower(), "public": False,
+                    "authorized": False, "results": []}
+                skipped += 1
+                continue
+            self.scans[ip] = {"task": "", "status": "Queued", "progress": 0, "started": now,
+                "queued_at": time.time(), "finished": 0, "error": "", "count": 0,
+                "mac": str(dev.get("mac") or "").lower(), "public": False,
+                "authorized": False, "results": []}
+            queued += 1
+        if queued:
+            self._prune_history()
+            self._save()
+            self.wake.set()
+        return queued, skipped
+
+    def start_next_queued(self) -> bool:
+        """Start exactly one queued scan, and only when no real GMP task is active."""
+        if any(s.get("task") and s.get("status") in ("Requested", "Queued", "Running", "New")
+               for s in self.scans.values()):
+            return False
+        waiting = [(ip, s) for ip, s in self.scans.items()
+                   if s.get("status") == "Queued" and not s.get("task")]
+        if not waiting:
+            return False
+        ip, row = min(waiting, key=lambda item: float(item[1].get("queued_at") or item[1].get("started") or 0))
+        error = self.start_scan(ip, _from_queue=True)
+        if error:
+            row.update({"status": "Failed", "finished": int(time.time()), "error": error[:240]})
+            self._save()
+        return True
+
+    def start_scan(self, ip: str, authorized_public: bool = False, _from_queue: bool = False) -> str:
         """Create a target + task for a mapped device or explicitly authorized public IPv4 target."""
         if not IP_RE.match(ip or ""):
             return "That isn't a valid IPv4 address."
@@ -315,7 +369,14 @@ class OpenVAS:
             return "That device isn't on your network map."
         cur = self.scans.get(ip)
         if cur and cur.get("status") in ("Requested", "Queued", "Running", "New"):
-            return "A scan of this device is already running."
+            if not (_from_queue and cur.get("status") == "Queued" and not cur.get("task")):
+                return "A scan of this device is already running."
+        active = [row for row in self.scans.values()
+                  if row.get("task") and row.get("status") in ("Requested", "Queued", "Running", "New")]
+        if active:
+            return "Another OpenVAS scan is already running. LanPulse runs scans one at a time to protect the server."
+        if not _from_queue and any(row.get("status") == "Queued" and not row.get("task") for row in self.scans.values()):
+            return "OpenVAS has scans queued. This scan will be handled after the queued devices."
         if authorized_public:
             now = int(time.time())
             memory = self.__dict__.setdefault("_public_cooldown_memory", {})
@@ -360,7 +421,8 @@ class OpenVAS:
 
     def poll(self):
         """Update running scans; import results of finished ones."""
-        active = {ip: s for ip, s in self.scans.items() if s.get("status") in ("Requested", "Queued", "Running", "New")}
+        active = {ip: s for ip, s in self.scans.items()
+                  if s.get("task") and s.get("status") in ("Requested", "Queued", "Running", "New")}
         if not active:
             return
         try:
@@ -441,8 +503,12 @@ class OpenVAS:
                 c = self.cfg()
                 if c["enabled"] and self.installed():
                     await asyncio.to_thread(self.poll)
-                    if c["auto"]:
-                        await asyncio.to_thread(self.auto_scan)
+                    if not any(s.get("task") and s.get("status") in ("Requested", "Queued", "Running", "New")
+                               for s in self.scans.values()):
+                        if any(s.get("status") == "Queued" and not s.get("task") for s in self.scans.values()):
+                            await asyncio.to_thread(self.start_next_queued)
+                        elif c["auto"]:
+                            await asyncio.to_thread(self.auto_scan)
             except Exception:
                 log.exception("OpenVAS loop failed")
             try:
