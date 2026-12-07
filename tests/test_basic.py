@@ -40,6 +40,45 @@ class OpenVASResults(unittest.TestCase):
         self.assertEqual([i["name"] for i in openvas.parse_results(root, "192.168.0.198")], ["n1", "n2"])
         self.assertEqual(len(openvas.parse_results(root)), 3)
 
+    def test_low_qod_findings_are_retained_as_unconfirmed(self):
+        root = ET.fromstring(
+            '<r><result><name>Weak fingerprint</name><host>192.168.0.11</host><severity>4.0</severity>'
+            '<qod><value>35</value></qod><port>443/tcp</port><nvt oid="1.9"/></result></r>')
+        rows = openvas.parse_results(root, "192.168.0.11")
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["qod"], 35)
+
+    def test_parser_does_not_truncate_after_200_findings(self):
+        rows = [
+            f'<result><name>finding-{i}</name><host>192.168.0.11</host><severity>4.0</severity>'
+            f'<qod><value>50</value></qod><port>{1000 + i}/tcp</port><nvt oid="1.{i}"/></result>'
+            for i in range(250)
+        ]
+        root = ET.fromstring("<r>" + "".join(rows) + "</r>")
+        self.assertEqual(len(openvas.parse_results(root, "192.168.0.11")), 250)
+
+    def test_task_results_are_paged_until_complete(self):
+        class FakeGmp:
+            def __init__(self):
+                self.calls = []
+            def cmd(self, command):
+                self.calls.append(command)
+                first = int(command.split("first=")[1].split()[0])
+                all_rows = [
+                    f'<result id="{i}"><name>n{i}</name><host>192.168.0.11</host><severity>5</severity>'
+                    f'<qod><value>40</value></qod><port>{1000+i}/tcp</port><nvt oid="1.{i}"/></result>'
+                    for i in range(1, 6)
+                ]
+                page = all_rows[first - 1:first + 1]
+                return ET.fromstring("<get_results_response><result_count><filtered>5</filtered></result_count>"
+                                     + "".join(page) + "</get_results_response>")
+        g = FakeGmp()
+        rows = openvas.fetch_task_results(g, "task-id", "192.168.0.11", page_size=2)
+        self.assertEqual(len(rows), 5)
+        self.assertEqual(len(g.calls), 3)
+        self.assertIn("min_qod=0 first=1 rows=2", g.calls[0])
+        self.assertIn("min_qod=0 first=5 rows=2", g.calls[2])
+
     def test_cves_are_extracted_from_nvt_title_and_description(self):
         root = ET.fromstring(
             '<r><result><name>DistCC RCE Vulnerability (CVE-2004-2687)</name>'
