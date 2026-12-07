@@ -1,6 +1,12 @@
 # LanPulse roadmap
 
-What is planned next, in the order it is likely to ship. Releases are small and built one at a time. Dates are not promised, and the order can change. Last checked against the code at 1.39.58.
+What is planned next, in the order it is likely to ship. Releases are small and built one at a time. Dates are not promised, and the order can change. Last checked against the code at 1.39.79.
+
+## Active: multi-network reliability
+- Show per-network scan health: current state, last successful scan, duration, devices found and the most recent error.
+- Make route changes easier to diagnose: show the selected interface and next hop, and clearly pause a network when its route disappears or changes.
+- Expand regression coverage for VLAN interfaces, secondary addresses, multiple routed subnets, and the same private IP appearing on separate segments.
+- Preserve stable device identity across network sightings: use MAC when available and network-scoped IP identity when it is not.
 
 ## 1. Malware analysis accuracy
 - Fewer false alarms on well-known installers and admin scripts, which can still score 60 or more.
@@ -33,6 +39,14 @@ What is planned next, in the order it is likely to ship. Releases are small and 
 ## 6. Everyday use
 - A first-run checklist driven by the health board, picking up where the setup guide leaves off.
 - Search across devices, addresses, sessions and findings from one box.
+
+## Modular multi-protocol honeypots
+- Add separately isolated, independently managed sensor services that report into LanPulse's existing honeypot evidence and analysis workflow.
+- Start with a safe HTTP/HTTPS web honeypot for fake login panels, common admin paths, request metadata and exploit-probe capture.
+- Add RDP, SMB, FTP and database protocol sensors (MySQL, PostgreSQL and Redis) in later stages.
+- Use one versioned event format across sensors, retaining original requests, commands, session metadata and sample hashes for investigation and AI evidence.
+- Provide sensor inventory, health, configuration, updates and per-sensor event counts in LanPulse.
+- Keep sensors isolated from production networks, deny outbound access by default, quarantine uploads, and never execute captured payloads. External AI sharing remains explicit opt-in.
 
 ## Later
 User roles, an audit log, optional two-factor login, API tokens, a metrics endpoint, several sites in one dashboard, Docker and Debian packages, a written threat model with a security policy, and an independent security test.
