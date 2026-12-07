@@ -2691,7 +2691,7 @@ def build_app(nm: LanPulse) -> FastAPI:
         inventory["managed_networks"] = [
             {**row, **({k: status_by_id[row["id"]][k] for k in ("status", "reason", "scan_method")
                        if k in status_by_id[row["id"]]} if row.get("id") in status_by_id else {}),
-             "scan": next((record for record in nm.meta.get("network_scan_status", {}).get("networks", [])
+             "scan": next((record for record in getattr(nm, "meta", {}).get("network_scan_status", {}).get("networks", [])
                            if record.get("id") == row.get("id")), None)}
             for row in managed
         ]
