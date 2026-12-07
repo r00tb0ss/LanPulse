@@ -54,15 +54,7 @@ function drawScanner(body, s) {
         <div class="btns"><button class="btn primary" id="ovInstall" ${blocked ? "disabled" : ""}><i class="fa-solid fa-download"></i>Install OpenVAS</button></div></div>` : ""}
     ${s.installed ? `<div class="form chan-fields" style="padding:0;margin-top:10px">
         <label class="chk full"><input type="checkbox" id="ovOn" ${s.enabled ? "checked" : ""}>Use OpenVAS for vulnerability scans</label>
-        <label class="chk full"><input type="checkbox" id="ovAuto" ${s.auto ? "checked" : ""}>Rescan each online device automatically every week (one at a time; it's heavy on the network and the server)</label>
       </div>
-      <h4 style="margin:14px 0 6px">Scan devices</h4>
-      <p class="hint">All-device scans are queued and run one device at a time to keep LanPulse and Greenbone responsive. You can leave this page while the queue runs.</p>
-      <div class="btns"><button class="btn primary" id="ovAll" ${s.ready && s.enabled ? "" : "disabled"}><i class="fa-solid fa-shield-halved"></i>Queue all online devices</button></div>
-      <div class="ov-list">${devs.map((d) => { const x = scanOf[d.ip]; return `<div class="ov-row">
-        <span><b>${esc(d.name || d.hostname || d.ip)}</b> <span class="muted">${esc(d.ip)}</span></span>
-        <span class="muted">${x ? (running(x) ? `${esc(x.status)} ${x.progress || 0}%` : x.error ? esc(x.error) : x.finished ? `${x.count} findings · ${esc(ago(x.finished))}` : esc(x.status || "")) : "not scanned"}</span>
-        <button class="btn sm" data-ip="${esc(d.ip)}" ${s.ready && s.enabled && !running(x) ? "" : "disabled"}>Scan</button></div>`; }).join("") || `<p class="hint">No online devices yet.</p>`}</div>
       <div class="btns" style="margin-top:12px"><button class="btn danger sm" id="ovRemove" ${blocked || installing ? "disabled" : ""}>Remove OpenVAS</button></div>
       <p class="hint" style="margin-top:8px">Only scan devices you own. Scans send many probe packets and can slow fragile or old devices.</p>` : ""}
     ${s.log ? `<details class="upd-log" ${installing || h.state === "failed" ? "open" : ""}><summary>Installer log</summary><pre>${esc(s.log)}</pre></details>` : ""}`;
@@ -94,6 +86,81 @@ function drawScanner(body, s) {
   });
 }
 
+
+/* Vulnerabilities > OpenVAS: target selection and scan queue live here, not in Settings. */
+let ovWorkspacePoll = null;
+function vulnSubtabOpen() {
+  return view === "vulns" && $("openvasWorkspace") && !$("openvasWorkspace").classList.contains("hidden");
+}
+function setVulnSubtab(which) {
+  const findings = $("vulnFindingsPanel"), workspace = $("openvasWorkspace");
+  if (!findings || !workspace) return;
+  const open = which === "openvas";
+  findings.classList.toggle("hidden", open);
+  workspace.classList.toggle("hidden", !open);
+  document.querySelectorAll("[data-vuln-subtab]").forEach((b) => {
+    const active = b.dataset.vulnSubtab === (open ? "openvas" : "findings");
+    b.classList.toggle("on", active);
+    b.setAttribute("aria-selected", active ? "true" : "false");
+  });
+  if (open) renderOpenvasWorkspace();
+  else { clearInterval(ovWorkspacePoll); if (typeof loadVulns === "function") loadVulns(); }
+}
+async function renderOpenvasWorkspace() {
+  const body = $("openvasWorkspace");
+  if (!body || !vulnSubtabOpen()) return;
+  clearInterval(ovWorkspacePoll);
+  body.innerHTML = '<div class="loading-line"><i class="fa-solid fa-spinner fa-spin"></i>Loading scanner and targets…</div>';
+  const s = await api("/api/openvas", "GET");
+  if (!vulnSubtabOpen()) return;
+  if (!s) { body.innerHTML = '<p class="hint">OpenVAS status is unavailable. Check the LanPulse service and try again.</p>'; return; }
+  const devs = [...devices.values()].filter((d) => d.ip && d.online && !d.is_self).sort((a,b) => String(a.name || a.ip).localeCompare(String(b.name || b.ip)));
+  const scanOf = Object.fromEntries((s.scans || []).map((x) => [x.ip, x]));
+  const running = (x) => x && ["Requested", "Queued", "Running", "New"].includes(x.status);
+  const rows = devs.map((d) => {
+    const x = scanOf[d.ip], busy = running(x);
+    const state = !x ? "Not scanned yet" : busy ? x.status + " · " + Number(x.progress || 0) + "%" :
+      x.error ? x.error : x.finished ? Number(x.count || 0) + " findings · " + ago(x.finished) : x.status || "Not scanned";
+    return '<div class="ov-row"><span><b>' + esc(d.name || d.hostname || d.ip) + '</b> <span class="muted">' + esc(d.ip) +
+      '</span></span><span class="muted">' + esc(state) + '</span><button class="btn sm" data-ov-workscan="' + esc(d.ip) +
+      '" ' + (!s.ready || !s.enabled || busy ? "disabled" : "") + '>Scan</button></div>';
+  }).join("");
+  const history = (s.scans || []).slice().sort((a,b) => Number(b.started || 0)-Number(a.started || 0)).slice(0,100);
+  body.innerHTML = '<div class="upd-head"><i class="fa-solid fa-shield-halved"></i><div><b>OpenVAS scan workspace</b><span>' +
+    (s.ready ? "Scanner ready" : s.installed ? "Installed · waiting for feed/readiness" : "Not installed") + '</span></div></div>' +
+    '<p class="hint">Choose specific online devices or queue all eligible devices. Scans run one at a time. Findings are imported into the existing Vulnerabilities dashboard.</p>' +
+    (!s.installed ? '<div class="upd-note warn"><i class="fa-solid fa-circle-info"></i><div>OpenVAS is not installed on this LanPulse host. Configure or install a scanner in <button class="linkbtn" type="button" id="ovWorkspaceSettings">Settings → Scanner</button>.</div></div>' :
+    !s.ready ? '<div class="upd-note warn"><i class="fa-solid fa-circle-info"></i><div><b>Scanner is not ready.</b> ' + esc(s.message || "Check the scanner connection in Settings.") + '</div></div>' : '') +
+    (!s.enabled ? '<div class="upd-note warn"><i class="fa-solid fa-circle-info"></i><div>Enable OpenVAS in Settings → Scanner before launching scans.</div></div>' : '') +
+    '<div class="btns"><button class="btn primary" id="ovWorkspaceAll" ' + (s.ready && s.enabled && devs.length ? "" : "disabled") +
+    '><i class="fa-solid fa-shield-halved"></i>Queue all online devices (' + devs.length + ')</button><button class="btn" id="ovWorkspaceRefresh"><i class="fa-solid fa-rotate"></i>Refresh</button></div>' +
+    '<h4 style="margin:16px 0 6px">Targets</h4><div class="ov-list">' + (rows || '<p class="hint">No online devices are currently eligible to scan.</p>') + '</div>' +
+    '<h4 style="margin:18px 0 6px">Recent scan history</h4><div class="ov-list">' +
+    (history.map((x) => '<div class="ov-row"><span><b>' + esc(x.name || x.ip) + '</b> <span class="muted">' + esc(x.ip) +
+      '</span></span><span class="muted">' + esc(x.status || "Unknown") + (running(x) ? " · " + Number(x.progress || 0) + "%" :
+      x.finished ? " · " + ago(x.finished) : "") + (x.error ? " · " + esc(x.error) : "") + '</span><span class="muted">' +
+      (x.finished ? Number(x.count || 0) + " findings" : "") + '</span></div>').join("") || '<p class="hint">No OpenVAS scans have been run yet.</p>') +
+    '</div><p class="hint">Only scan devices you own or are authorized to assess. OpenVAS can generate substantial network and scanner load.</p>';
+  $("ovWorkspaceSettings")?.addEventListener("click", () => { setTab = "scanner"; renderSettings(); });
+  $("ovWorkspaceRefresh")?.addEventListener("click", renderOpenvasWorkspace);
+  $("ovWorkspaceAll")?.addEventListener("click", async () => {
+    const b = $("ovWorkspaceAll"); b.disabled = true;
+    const r = await api("/api/openvas/scan", "POST", {all:true});
+    if (r) toast("Queued " + r.queued + " scan(s)" + (r.skipped ? " · " + r.skipped + " skipped" : ""));
+    await renderOpenvasWorkspace();
+  });
+  body.querySelectorAll("[data-ov-workscan]").forEach((b) => b.addEventListener("click", async () => {
+    b.disabled = true;
+    const r = await api("/api/openvas/scan", "POST", {ip:b.dataset.ovWorkscan});
+    if (r) toast("Scan queued");
+    await renderOpenvasWorkspace();
+  }));
+  if ((s.scans || []).some((x) => running(x))) ovWorkspacePoll = setInterval(renderOpenvasWorkspace, 8000);
+}
+document.addEventListener("click", (e) => {
+  const b = e.target.closest("[data-vuln-subtab]");
+  if (b) setVulnSubtab(b.dataset.vulnSubtab);
+});
 
 /* Settings > YARA: install/repair the engine and manage the verified Forge Core rule feed. */
 let yaraSettingsPoll = null;
