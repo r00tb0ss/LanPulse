@@ -447,6 +447,25 @@ class OpenVAS:
         self.wake.set()
         return ""
 
+    def stop_scan(self, ip: str) -> str:
+        """Stop an active Greenbone task or remove a queued scan so its target can be retried."""
+        row = self.scans.get(ip)
+        if not row or row.get("status") not in ("Requested", "Queued", "Running", "New"):
+            return "This target has no active scan to stop."
+        task_id = str(row.get("task") or "")
+        if task_id:
+            try:
+                with self._open() as g:
+                    g.cmd(f'<stop_task task_id="{task_id}"/>')
+            except Exception as e:
+                return f"Couldn't stop the Greenbone task: {str(e)[:180]}"
+        now = int(time.time())
+        row.update({"status": "Stopped", "progress": 0, "finished": now,
+                    "error": "Stopped/reset by the user.", "task": ""})
+        self._save()
+        self.wake.set()
+        return ""
+
     def poll(self):
         """Update running scans; import results of finished ones."""
         active = {ip: s for ip, s in self.scans.items()
