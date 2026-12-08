@@ -2922,6 +2922,33 @@ def build_app(nm: LanPulse) -> FastAPI:
         except Exception as exc:
             return JSONResponse({"error": str(exc)[:300]}, 400)
 
+    @app.post("/api/openvas/remote/provision")
+    async def openvas_remote_provision(request: Request):
+        if nm.args.demo or not nm.auth.enabled:
+            return JSONResponse({"error": "A protected, non-demo LanPulse instance is required."}, 403)
+        body = await request.json()
+        action = str((body or {}).get("action") or "")
+        if action not in ("install", "remove", "status"):
+            return JSONResponse({"error": "Choose install, remove or status."}, 400)
+        cfg = nm.openvas.cfg().get("remote", {})
+        if not cfg.get("host") or not cfg.get("ssh_user"):
+            return JSONResponse({"error": "Save the remote host and SSH username first."}, 400)
+        if action in ("install", "remove"):
+            active = any(x.get("status") in ("Requested", "Queued", "Running", "New")
+                         for x in nm.openvas.scans.values())
+            if active:
+                return JSONResponse({"error": "Wait for active OpenVAS scans to finish before changing the remote scanner."}, 409)
+        script = Path(__file__).resolve().parent / "tools" / "lanpulse-openvas-remote.sh"
+        try:
+            result = await asyncio.to_thread(
+                nm.openvas.remote_tunnel.provision,
+                str(cfg["host"]), str(cfg["ssh_user"]), int(cfg.get("ssh_port") or 22),
+                int(cfg.get("gmp_port") or 9390), script, action)
+            nm.openvas.ready_cache = (0, None)
+            return {"ok": True, "action": action, **result}
+        except Exception as exc:
+            return JSONResponse({"error": str(exc)[:400]}, 400)
+
     @app.post("/api/openvas/remote/test")
     async def openvas_remote_test():
         if nm.args.demo or not nm.auth.enabled:
