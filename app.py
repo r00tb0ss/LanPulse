@@ -2914,6 +2914,19 @@ def build_app(nm: LanPulse) -> FastAPI:
             return JSONResponse({"error": "No scans were queued. The selected devices may already be queued, running, offline, or have IP conflicts."}, 409)
         return {"queued": queued, "skipped": skipped, "total": len(ips[:60])}
 
+    @app.post("/api/openvas/stop")
+    async def openvas_stop(request: Request):
+        body = await request.json()
+        if not isinstance(body, dict):
+            return JSONResponse({"error": "Bad request."}, 400)
+        ip = str(body.get("ip") or "").strip()
+        if not ip:
+            return JSONResponse({"error": "A target IP is required."}, 400)
+        error = await asyncio.to_thread(nm.openvas.stop_scan, ip)
+        if error:
+            return JSONResponse({"error": error}, 409)
+        return {"ok": True, "status": "Stopped"}
+
     # ---- honeypot (built-in low-interaction decoy services)
     @app.get("/api/honeypot")
     async def honeypot_summary(hours: int = 168):
