@@ -61,9 +61,10 @@ class SshTunnel:
         lines = [line for line in result.stdout.splitlines() if line and not line.startswith("#")]
         if not lines:
             raise RemoteTunnelError("No SSH host key was returned. Check the address, port and SSH service.")
-        # Calculate fingerprints using ssh-keygen, but do not trust or save the key yet.
+        # Fingerprint exactly the candidate key that will be displayed and trusted.
+        candidate = lines[0]
         tmp = self.root / "hostkey.candidate"
-        tmp.write_text("\n".join(lines) + "\n")
+        tmp.write_text(candidate + "\n")
         try:
             fp = subprocess.run(["ssh-keygen", "-lf", str(tmp), "-E", "sha256"],
                                 capture_output=True, text=True, timeout=5, check=False).stdout.strip()
@@ -75,6 +76,9 @@ class SshTunnel:
         key, known = self._paths()
         if not candidate or "\n" in candidate or "\r" in candidate:
             raise RemoteTunnelError("Invalid host-key candidate.")
+        current = self.inspect_host_key(host, port)
+        if current.get("candidate") != candidate:
+            raise RemoteTunnelError("The remote host key changed after inspection. Check the fingerprint again.")
         tmp = self.root / "hostkey.confirm"
         tmp.write_text(candidate + "\n")
         try:
