@@ -65,7 +65,9 @@ DEFAULT_SETTINGS = {
                               "smb": True, "rdp": True, "mysql": True},
                  "ports": {}, "banners": {}, "retention_days": 90, "flood_max": 12, "flood_minutes": 10,
                  "alert_external": True, "ignore": "", "delay_ms": 0},
-    "openvas": {"enabled": False, "auto": False, "username": "admin", "password": ""},
+    "openvas": {"enabled": False, "auto": False, "username": "admin", "password": "",
+                "remote": {"enabled": False, "host": "", "ssh_user": "", "ssh_port": 22,
+                           "gmp_port": 9390, "username": "admin", "password": ""}},
     "wizard": {"done": False},
     "ai": {"enabled": False, "provider": "ollama", "base_url": "", "model": "", "api_key": "", "cloud_evidence_consent": False, "context": 0},
     "keys": {"abuseipdb": "", "abusech": "", "nvd": "", "ai": "", "unifi": ""},
@@ -563,6 +565,27 @@ def apply_update(current: dict, incoming: dict) -> dict:
             cur["username"] = re.sub(r"[^\w.@\-]", "", str(ov["username"]))[:64] or "admin"
         if "password" in ov and ov["password"] != MASK:
             cur["password"] = re.sub(r"[^\x21-\x7e]", "", str(ov["password"]))[:128]
+        remote = ov.get("remote")
+        if isinstance(remote, dict):
+            target = cur.setdefault("remote", copy.deepcopy(DEFAULT_SETTINGS["openvas"]["remote"]))
+            host = str(remote.get("host", target.get("host", ""))).strip()
+            user = str(remote.get("ssh_user", target.get("ssh_user", ""))).strip()
+            if len(host) <= 253 and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9.:-]*", host or "x"):
+                target["host"] = host
+            if len(user) <= 64 and re.fullmatch(r"[A-Za-z0-9_.-]+", user or "x"):
+                target["ssh_user"] = user
+            for field, low, high in (("ssh_port", 1, 65535), ("gmp_port", 1, 65535)):
+                if field in remote:
+                    try:
+                        target[field] = max(low, min(high, int(remote[field])))
+                    except (TypeError, ValueError):
+                        pass
+            if "username" in remote:
+                target["username"] = re.sub(r"[^\w.@\-]", "", str(remote["username"]))[:64] or "admin"
+            if "password" in remote and remote["password"] != MASK:
+                target["password"] = re.sub(r"[^\x21-\x7e]", "", str(remote["password"]))[:128]
+            if "enabled" in remote:
+                target["enabled"] = bool(remote["enabled"])
     wz = incoming.get("wizard")
     if isinstance(wz, dict) and "done" in wz:
         new["wizard"]["done"] = bool(wz["done"])
