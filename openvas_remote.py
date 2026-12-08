@@ -51,8 +51,9 @@ class SshTunnel:
 
     def inspect_host_key(self, host: str, port: int) -> dict:
         """Return fingerprints only; caller must show and explicitly confirm the fingerprint."""
-        if not host or any(c in host for c in " \t\r\n/") or host.startswith("-"):
-            raise RemoteTunnelError("Enter a valid remote hostname or IP address.")
+        if (not host or not all(c.isalnum() or c in ".:-" for c in host) or host.startswith("-")
+                or not 1 <= int(port) <= 65535):
+            raise RemoteTunnelError("Enter a valid remote hostname/IP address and SSH port.")
         try:
             result = subprocess.run(["ssh-keyscan", "-T", "5", "-p", str(port), host],
                                     capture_output=True, text=True, timeout=8, check=False)
