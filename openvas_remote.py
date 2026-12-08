@@ -121,7 +121,7 @@ class SshTunnel:
         ssh = self._ssh_base(host, user, ssh_port)
         key, known = self._paths()
         script_path = Path(script_path)
-        if action == "install":
+        if action in ("install", "remove", "status"):
             if not script_path.is_file():
                 raise RemoteTunnelError("The bundled remote Greenbone installer is missing; update LanPulse first.")
             scp = ["scp", "-P", str(int(ssh_port)), "-i", str(key), "-o", "BatchMode=yes",
