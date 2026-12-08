@@ -2928,7 +2928,7 @@ def build_app(nm: LanPulse) -> FastAPI:
             return JSONResponse({"error": "A protected, non-demo LanPulse instance is required."}, 403)
         body = await request.json()
         action = str((body or {}).get("action") or "")
-        if action not in ("install", "remove", "status"):
+        if action not in ("install", "remove", "status", "credentials"):
             return JSONResponse({"error": "Choose install, remove or status."}, 400)
         cfg = nm.openvas.cfg().get("remote", {})
         if not cfg.get("host") or not cfg.get("ssh_user"):
