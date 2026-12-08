@@ -301,7 +301,7 @@ class OpenVAS:
         return {"installed": self.installed(), "ready": ready, "message": msg, "enabled": c["enabled"],
                 "auto": c["auto"], "remote": {**self.remote_tunnel.state(), "enabled": bool(remote.get("enabled")),
                 "host": remote.get("host", ""), "ssh_user": remote.get("ssh_user", ""),
-                "ssh_port": remote.get("ssh_port", 22), "gmp_port": remote.get("gmp_port", 9390)},
+                "ssh_port": remote.get("ssh_port", 22), "gmp_port": remote.get("gmp_port", 9390), "username": remote.get("username", "admin")},
                 "helper": helper, "scans": scans, "log": log_tail}
 
     def cached_check(self) -> tuple[bool, str]:
