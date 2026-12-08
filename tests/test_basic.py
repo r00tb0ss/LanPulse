@@ -8,6 +8,7 @@ import xml.etree.ElementTree as ET
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+import alerts  # noqa: E402
 import honeypot  # noqa: E402
 import openvas  # noqa: E402
 import signatures  # noqa: E402
@@ -87,6 +88,43 @@ class OpenVASResults(unittest.TestCase):
             '<description>Related issue CVE-2012-1823</description></result></r>')
         rows = openvas.parse_results(root, "192.168.0.11")
         self.assertEqual(rows[0]["cve"], ["CVE-2004-2687", "CVE-2012-1823"])
+
+
+class OpenVASRemoteTransport(unittest.TestCase):
+    def test_gmp_supports_tcp_transport(self):
+        import socket
+        import threading
+
+        listener = socket.socket()
+        listener.bind(("127.0.0.1", 0))
+        listener.listen(1)
+        port = listener.getsockname()[1]
+
+        def serve():
+            conn, _ = listener.accept()
+            with conn:
+                conn.recv(4096)
+                conn.sendall(b'<authenticate_response status="200"/>')
+            listener.close()
+
+        worker = threading.Thread(target=serve, daemon=True)
+        worker.start()
+        with openvas.Gmp(timeout=2, host="127.0.0.1", port=port) as g:
+            root = g.cmd("<authenticate/>")
+        worker.join(timeout=2)
+        self.assertEqual(root.tag, "authenticate_response")
+
+    def test_remote_settings_are_validated_and_password_masked(self):
+        current = __import__("copy").deepcopy(alerts.DEFAULT_SETTINGS)
+        updated = alerts.apply_update(current, {"openvas": {"remote": {
+            "enabled": True, "host": "192.168.0.50", "ssh_user": "scanner",
+            "ssh_port": 2222, "gmp_port": 9390, "username": "admin", "password": "secret"
+        }}})
+        remote = updated["openvas"]["remote"]
+        self.assertEqual(remote["host"], "192.168.0.50")
+        self.assertEqual(remote["ssh_port"], 2222)
+        self.assertEqual(remote["password"], "secret")
+        self.assertEqual(alerts.masked(updated)["openvas"]["remote"]["password"], alerts.MASK)
 
 
 class HoneypotParsing(unittest.TestCase):
