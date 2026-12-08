@@ -2877,6 +2877,50 @@ def build_app(nm: LanPulse) -> FastAPI:
         st["login"] = nm.auth.enabled
         return st
 
+    @app.post("/api/openvas/remote/key")
+    async def openvas_remote_key():
+        if nm.args.demo or not nm.auth.enabled:
+            return JSONResponse({"error": "A protected, non-demo LanPulse instance is required."}, 403)
+        try:
+            public_key = await asyncio.to_thread(nm.openvas.remote_tunnel.generate_key)
+            return {"ok": True, "public_key": public_key}
+        except Exception as exc:
+            return JSONResponse({"error": str(exc)[:300]}, 400)
+
+    @app.post("/api/openvas/remote/host-key")
+    async def openvas_remote_host_key(request: Request):
+        body = await request.json()
+        remote = (body or {}).get("remote", {}) if isinstance(body, dict) else {}
+        try:
+            host = str(remote.get("host") or "").strip()
+            port = int(remote.get("ssh_port") or 22)
+            result = await asyncio.to_thread(nm.openvas.remote_tunnel.inspect_host_key, host, port)
+            return {"ok": True, **result}
+        except Exception as exc:
+            return JSONResponse({"error": str(exc)[:300]}, 400)
+
+    @app.post("/api/openvas/remote/trust")
+    async def openvas_remote_trust(request: Request):
+        body = await request.json()
+        remote = (body or {}).get("remote", {}) if isinstance(body, dict) else {}
+        try:
+            await asyncio.to_thread(nm.openvas.remote_tunnel.trust_host_key,
+                str(remote.get("host") or "").strip(), int(remote.get("ssh_port") or 22),
+                str(body.get("candidate") or ""), str(body.get("fingerprint") or ""))
+            return {"ok": True}
+        except Exception as exc:
+            return JSONResponse({"error": str(exc)[:300]}, 400)
+
+    @app.post("/api/openvas/remote/test")
+    async def openvas_remote_test():
+        if nm.args.demo or not nm.auth.enabled:
+            return JSONResponse({"error": "A protected, non-demo LanPulse instance is required."}, 403)
+        remote = nm.openvas.cfg().get("remote", {})
+        if not remote.get("host") or not remote.get("ssh_user") or not remote.get("password"):
+            return JSONResponse({"error": "Save the remote SSH and Greenbone login settings first."}, 400)
+        ready, message = await asyncio.to_thread(nm.openvas.check)
+        return {"ok": ready, "message": message}
+
     @app.post("/api/openvas/install")
     async def openvas_install(request: Request):
         body = await request.json()
