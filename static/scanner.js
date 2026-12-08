@@ -53,7 +53,7 @@ function drawScanner(body, s) {
         <label>SSH username<input id="ovRemoteSshUser" value="${esc(s.remote?.ssh_user || "")}" placeholder="lanpulse"></label>
         <label>SSH port<input id="ovRemoteSshPort" type="number" min="1" max="65535" value="${Number(s.remote?.ssh_port || 22)}"></label>
         <label>Remote GMP loopback port<input id="ovRemoteGmpPort" type="number" min="1" max="65535" value="${Number(s.remote?.gmp_port || 9390)}"></label>
-        <label>Greenbone username<input id="ovRemoteGmpUser" value="admin" autocomplete="username"></label>
+        <label>Greenbone username<input id="ovRemoteGmpUser" value="\${esc(s.remote?.username || "admin")}" autocomplete="username"></label>
         <label>Greenbone password<input id="ovRemoteGmpPassword" type="password" autocomplete="new-password" placeholder="Leave blank to keep saved password"></label>
       </div>
       <div class="btns" style="margin-top:10px">
@@ -71,10 +71,10 @@ function drawScanner(body, s) {
         <span class="muted">Needs about 4 GB of RAM, 15 GB of disk and internet access. It installs Docker (if missing) and the
         official Greenbone containers, and keeps their web page private to this machine.</span></div>
         <div class="btns"><button class="btn primary" id="ovInstall" ${blocked ? "disabled" : ""}><i class="fa-solid fa-download"></i>Install OpenVAS</button></div></div>` : ""}
-    ${s.installed && !s.remote?.enabled ? `<div class="form chan-fields" style="padding:0;margin-top:10px">
+    ${s.installed ? `<div class="form chan-fields" style="padding:0;margin-top:10px">
         <label class="chk full"><input type="checkbox" id="ovOn" ${s.enabled ? "checked" : ""}>Use OpenVAS for vulnerability scans</label>
       </div>
-      <div class="btns" style="margin-top:12px"><button class="btn danger sm" id="ovRemove" ${blocked || installing ? "disabled" : ""}>Remove OpenVAS</button></div>
+      ${!s.remote?.enabled ? `<div class="btns" style="margin-top:12px"><button class="btn danger sm" id="ovRemove" ${blocked || installing ? "disabled" : ""}>Remove OpenVAS</button></div>` : ""}
       <p class="hint" style="margin-top:8px">Only scan devices you own. Scans send many probe packets and can slow fragile or old devices.</p>` : ""}
     ${s.log ? `<details class="upd-log" ${installing || h.state === "failed" ? "open" : ""}><summary>Installer log</summary><pre>${esc(s.log)}</pre></details>` : ""}`;
 
