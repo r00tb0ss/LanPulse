@@ -105,7 +105,7 @@ done
 [[ -n "$started" ]] || fail "Greenbone containers did not become healthy. Check internet access and the Greenbone data-container logs."
 
 state installing "Waiting for the Greenbone admin account…"
-PW=$(head -c 64 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | head -c 32)
+PW=$(python3 -c 'import secrets,string; print("".join(secrets.choice(string.ascii_letters+string.digits) for _ in range(32)))')
 ok=""
 for i in $(seq 1 60); do
   if dc exec -T -u gvmd gvmd gvmd --user=admin --new-password="$PW" >/dev/null 2>&1; then ok=1; break; fi
