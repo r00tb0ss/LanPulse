@@ -1734,6 +1734,15 @@ def build_app(nm: LanPulse) -> FastAPI:
             body = None
         if not isinstance(body, dict):
             return JSONResponse({"error": "Expected a JSON object"}, 400)
+        ov_update = body.get("openvas") if isinstance(body.get("openvas"), dict) else {}
+        remote_update = ov_update.get("remote") if isinstance(ov_update.get("remote"), dict) else {}
+        old_remote = (nm.settings.get("openvas") or {}).get("remote") or {}
+        active_openvas = any(row.get("status") in ("Requested", "Queued", "Running", "New")
+                             for row in nm.openvas.scans.values())
+        changes_scanner = any(k in remote_update and remote_update.get(k) != old_remote.get(k)
+                              for k in ("enabled", "host", "ssh_user", "ssh_port", "gmp_port", "username"))
+        if active_openvas and changes_scanner:
+            return JSONResponse({"error": "Finish or stop queued/running OpenVAS scans before changing scanner connection settings."}, 409)
         nm.settings = {**alerts.apply_update(nm.settings, body),
                        "layout": nm.settings.get("layout", {})}
         if "hypervisors" in body:
