@@ -24,7 +24,7 @@ mkdir -p "$STATE_DIR"
 chmod 700 "$STATE_DIR"
 touch "$LOG"
 chmod 600 "$LOG"
-exec >>"$LOG" 2>&1
+exec 3>&1\nexec >>"$LOG" 2>&1
 
 state() {
   local status=$1 message=$2
@@ -44,7 +44,7 @@ dc() { docker compose -f "$COMPOSE" -p "$PROJECT" "$@"; }
 
 case "$ACTION" in
   status)
-    if [[ -f "$STATE_DIR/status.json" ]]; then cat "$STATE_DIR/status.json"; else echo '{"state":"not-installed","message":"Remote scanner is not installed."}'; fi
+    if [[ -f "$STATE_DIR/status.json" ]]; then cat "$STATE_DIR/status.json" >&3; else echo '{"state":"not-installed","message":"Remote scanner is not installed."}' >&3; fi
     exit 0
     ;;
   remove)
