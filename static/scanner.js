@@ -45,17 +45,77 @@ function drawScanner(body, s) {
     ${s.installed && !s.ready ? `<div class="upd-note busy"><i class="fa-solid fa-spinner fa-spin"></i><div><b>Waiting for OpenVAS to finish loading</b>
       <span>${esc(s.message || "")} The first load of the vulnerability feed takes 30 to 90 minutes.</span></div></div>` : ""}
     ${s.ready ? `<div class="upd-note ok"><i class="fa-solid fa-circle-check"></i><div><b>OpenVAS is ready.</b></div></div>` : ""}
+    <div class="chan" style="margin-top:12px"><div class="chan-head"><i class="fa-solid fa-network-wired ci"></i><div class="txt"><b>Remote Greenbone scanner</b>
+      <small>Offload vulnerability scanning to another Linux host; findings still import into Vulnerabilities → Findings.</small></div></div>
+      <div class="chan-fields">
+        <label class="chk full"><input type="checkbox" id="ovRemoteOn" ${s.remote?.enabled ? "checked" : ""}>Use a remote Greenbone scanner</label>
+        <label>Remote host<input id="ovRemoteHost" value="${esc(s.remote?.host || "")}" placeholder="192.168.0.50 or scanner.example.net"></label>
+        <label>SSH username<input id="ovRemoteSshUser" value="${esc(s.remote?.ssh_user || "")}" placeholder="lanpulse"></label>
+        <label>SSH port<input id="ovRemoteSshPort" type="number" min="1" max="65535" value="${Number(s.remote?.ssh_port || 22)}"></label>
+        <label>Remote GMP loopback port<input id="ovRemoteGmpPort" type="number" min="1" max="65535" value="${Number(s.remote?.gmp_port || 9390)}"></label>
+        <label>Greenbone username<input id="ovRemoteGmpUser" value="admin" autocomplete="username"></label>
+        <label>Greenbone password<input id="ovRemoteGmpPassword" type="password" autocomplete="new-password" placeholder="Leave blank to keep saved password"></label>
+      </div>
+      <div class="btns" style="margin-top:10px">
+        <button class="btn" id="ovRemoteSave">Save remote settings</button>
+        <button class="btn" id="ovRemoteKey">Generate SSH key</button>
+        <button class="btn" id="ovRemoteHostKey">Check host fingerprint</button>
+        <button class="btn" id="ovRemoteTrust" disabled>Trust displayed fingerprint</button>
+        <button class="btn primary" id="ovRemoteTest">Test connection</button>
+      </div>
+      <div id="ovRemoteFeedback" class="hint" style="margin-top:8px">${s.remote?.host_key_trusted ? "SSH host key saved. Verify it again if the remote server is rebuilt." : "Verify the SSH host fingerprint before trusting it."}</div>
+      <textarea id="ovRemotePublicKey" rows="2" readonly placeholder="Generated public SSH key will appear here for you to add to the remote account's authorized_keys"></textarea>
+      <p class="hint">Security: LanPulse uses key-only SSH with strict host-key checking and forwards GMP through an encrypted tunnel. The remote Greenbone GMP service must listen on remote loopback only. Do not expose GMP to your LAN or the internet. Remote installation and managed upgrades are not enabled yet; install Greenbone on the remote host first.</p>
+    </div>
     ${(!s.installed || /login doesn't match/.test(s.message || "")) && !installing ? `<div class="upd-staged"><div><b>Install OpenVAS on this server</b>
         <span class="muted">Needs about 4 GB of RAM, 15 GB of disk and internet access. It installs Docker (if missing) and the
         official Greenbone containers, and keeps their web page private to this machine.</span></div>
         <div class="btns"><button class="btn primary" id="ovInstall" ${blocked ? "disabled" : ""}><i class="fa-solid fa-download"></i>Install OpenVAS</button></div></div>` : ""}
-    ${s.installed ? `<div class="form chan-fields" style="padding:0;margin-top:10px">
+    ${s.installed && !s.remote?.enabled ? `<div class="form chan-fields" style="padding:0;margin-top:10px">
         <label class="chk full"><input type="checkbox" id="ovOn" ${s.enabled ? "checked" : ""}>Use OpenVAS for vulnerability scans</label>
       </div>
       <div class="btns" style="margin-top:12px"><button class="btn danger sm" id="ovRemove" ${blocked || installing ? "disabled" : ""}>Remove OpenVAS</button></div>
       <p class="hint" style="margin-top:8px">Only scan devices you own. Scans send many probe packets and can slow fragile or old devices.</p>` : ""}
     ${s.log ? `<details class="upd-log" ${installing || h.state === "failed" ? "open" : ""}><summary>Installer log</summary><pre>${esc(s.log)}</pre></details>` : ""}`;
 
+  let remoteCandidate = "";
+  const remoteFields = () => ({
+    enabled: $("ovRemoteOn").checked, host: $("ovRemoteHost").value.trim(),
+    ssh_user: $("ovRemoteSshUser").value.trim(), ssh_port: Number($("ovRemoteSshPort").value || 22),
+    gmp_port: Number($("ovRemoteGmpPort").value || 9390), username: $("ovRemoteGmpUser").value.trim() || "admin",
+    ...($("ovRemoteGmpPassword").value ? {password:$("ovRemoteGmpPassword").value} : {})
+  });
+  const remoteSave = async () => {
+    const r = await api("/api/settings", "POST", {openvas:{remote:remoteFields()}});
+    if (r) { $("ovRemoteGmpPassword").value = ""; toast("Remote scanner settings saved"); }
+    return !!r;
+  };
+  $("ovRemoteSave")?.addEventListener("click", remoteSave);
+  $("ovRemoteKey")?.addEventListener("click", async () => {
+    if (!confirm("Generate a dedicated SSH key for LanPulse? The private key stays on this LanPulse host.")) return;
+    const r = await api("/api/openvas/remote/key", "POST", {});
+    if (r?.public_key) { $("ovRemotePublicKey").value = r.public_key; toast("SSH key generated; add the public key to the remote account's authorized_keys"); }
+  });
+  $("ovRemoteHostKey")?.addEventListener("click", async () => {
+    if (!await remoteSave()) return;
+    const r = await api("/api/openvas/remote/host-key", "POST", {remote:remoteFields()});
+    if (r?.candidate && r?.fingerprint) {
+      remoteCandidate = r.candidate;
+      $("ovRemoteFeedback").textContent = "Compare this fingerprint with the one shown directly on the remote host: " + r.fingerprint;
+      $("ovRemoteTrust").disabled = false;
+      $("ovRemoteTrust").dataset.fingerprint = r.fingerprint;
+    }
+  });
+  $("ovRemoteTrust")?.addEventListener("click", async () => {
+    if (!remoteCandidate || !confirm("Have you independently verified this fingerprint on the remote host? Only trust it if the values match exactly.")) return;
+    const r = await api("/api/openvas/remote/trust", "POST", {remote:remoteFields(),candidate:remoteCandidate,fingerprint:$("ovRemoteTrust").dataset.fingerprint});
+    if (r) { $("ovRemoteTrust").disabled = true; $("ovRemoteFeedback").textContent = "SSH host key trusted."; toast("Remote SSH host key saved"); }
+  });
+  $("ovRemoteTest")?.addEventListener("click", async () => {
+    if (!await remoteSave()) return;
+    const r = await api("/api/openvas/remote/test", "POST", {});
+    if (r) $("ovRemoteFeedback").textContent = r.ok ? "Connection successful. Greenbone is ready." : "Connection failed: " + (r.message || "Not ready");
+  });
   $("ovToLogin")?.addEventListener("click", () => { setTab = "account"; renderSettings(); });
   $("ovInstall")?.addEventListener("click", async () => {
     if (!confirm("Install OpenVAS? This downloads several GB, installs Docker if needed, and runs the official Greenbone containers on this server.")) return;
