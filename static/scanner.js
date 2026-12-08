@@ -94,12 +94,26 @@ function setVulnSubtab(which) {
   if (open) renderOpenvasWorkspace();
   else { clearInterval(ovWorkspacePoll); if (typeof loadVulns === "function") loadVulns(); }
 }
-async function renderOpenvasWorkspace() {
+function ovCaptureScroll(el) {
+  const nodes = [];
+  for (let n = el; n; n = n.parentElement) {
+    if (n.scrollHeight > n.clientHeight + 1) nodes.push([n, n.scrollTop]);
+  }
+  return {nodes, windowY: window.scrollY};
+}
+function ovRestoreScroll(snapshot) {
+  requestAnimationFrame(() => {
+    snapshot.nodes.forEach(([node, top]) => { if (node.isConnected) node.scrollTop = top; });
+    window.scrollTo(0, snapshot.windowY);
+  });
+}
+async function renderOpenvasWorkspace(silent = false) {
   const body = $("openvasWorkspace");
   if (!body) return;
   if (!vulnSubtabOpen()) { clearInterval(ovWorkspacePoll); return; }
   clearInterval(ovWorkspacePoll);
-  body.innerHTML = '<div class="loading-line"><i class="fa-solid fa-spinner fa-spin"></i>Loading scanner and targets…</div>';
+  const scrollSnapshot = ovCaptureScroll(body);
+  if (!silent) body.innerHTML = '<div class="loading-line"><i class="fa-solid fa-spinner fa-spin"></i>Loading scanner and targets…</div>';
   const s = await api("/api/openvas", "GET");
   if (!vulnSubtabOpen()) return;
   if (!s) { body.innerHTML = '<p class="hint">OpenVAS status is unavailable. Check the LanPulse service and try again.</p>'; return; }
@@ -131,6 +145,7 @@ async function renderOpenvasWorkspace() {
       x.finished ? " · " + ago(x.finished) : "") + (x.error ? " · " + esc(x.error) : "") + '</span><span class="muted">' +
       (x.finished ? Number(x.count || 0) + " findings" : "") + '</span></div>').join("") || '<p class="hint">No OpenVAS scans have been run yet.</p>') +
     '</div><p class="hint">Only scan devices you own or are authorized to assess. OpenVAS can generate substantial network and scanner load.</p>';
+  if (silent) ovRestoreScroll(scrollSnapshot);
   $("ovWorkspaceSettings")?.addEventListener("click", () => { setTab = "scanner"; renderSettings(); });
   $("ovWorkspaceRefresh")?.addEventListener("click", renderOpenvasWorkspace);
   $("ovWorkspaceAuto")?.addEventListener("change", async (e) => {
@@ -150,7 +165,7 @@ async function renderOpenvasWorkspace() {
     if (r) toast("Scan queued");
     await renderOpenvasWorkspace();
   }));
-  if ((s.scans || []).some((x) => running(x))) ovWorkspacePoll = setInterval(renderOpenvasWorkspace, 8000);
+  if ((s.scans || []).some((x) => running(x))) ovWorkspacePoll = setInterval(() => renderOpenvasWorkspace(true), 8000);
 }
 document.addEventListener("click", (e) => {
   const b = e.target.closest("[data-vuln-subtab]");
