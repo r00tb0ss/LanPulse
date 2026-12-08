@@ -65,7 +65,14 @@ function drawScanner(body, s) {
       </div>
       <div id="ovRemoteFeedback" class="hint" style="margin-top:8px">${s.remote?.host_key_trusted ? "SSH host key saved. Verify it again if the remote server is rebuilt." : "Verify the SSH host fingerprint before trusting it."}</div>
       <textarea id="ovRemotePublicKey" rows="2" readonly placeholder="Generated public SSH key will appear here for you to add to the remote account's authorized_keys"></textarea>
-      <p class="hint">Security: LanPulse uses key-only SSH with strict host-key checking and forwards GMP through an encrypted tunnel. The remote Greenbone GMP service must listen on remote loopback only. Do not expose GMP to your LAN or the internet. Remote installation and managed upgrades are not enabled yet; install Greenbone on the remote host first.</p>
+      <div class="btns" style="margin-top:10px">
+        <button class="btn primary" id="ovRemoteInstall">Install Greenbone on remote host</button>
+        <button class="btn" id="ovRemoteStatus">Check remote install status</button>
+        <button class="btn" id="ovRemotePassword">Retrieve generated Greenbone password</button>
+        <button class="btn danger sm" id="ovRemoteRemove">Remove remote Greenbone</button>
+      </div>
+      <div id="ovRemoteInstallStatus" class="hint" style="margin-top:8px">Remote provisioning requires a verified SSH host key, the LanPulse public key in the remote account's authorized_keys, and passwordless sudo for that account.</div>
+      <p class="hint">Security: LanPulse uses key-only SSH with strict host-key checking and forwards GMP through an encrypted tunnel. GMP listens on remote loopback only. Do not expose it to your LAN or the internet. Install requires Docker, internet access, about 4 GB RAM and 15 GB free disk on the remote host.</p>
     </div>
     ${(!s.installed || /login doesn't match/.test(s.message || "")) && !installing ? `<div class="upd-staged"><div><b>Install OpenVAS on this server</b>
         <span class="muted">Needs about 4 GB of RAM, 15 GB of disk and internet access. It installs Docker (if missing) and the
@@ -110,6 +117,35 @@ function drawScanner(body, s) {
     if (!remoteCandidate || !confirm("Have you independently verified this fingerprint on the remote host? Only trust it if the values match exactly.")) return;
     const r = await api("/api/openvas/remote/trust", "POST", {remote:remoteFields(),candidate:remoteCandidate,fingerprint:$("ovRemoteTrust").dataset.fingerprint});
     if (r) { $("ovRemoteTrust").disabled = true; $("ovRemoteFeedback").textContent = "SSH host key trusted."; toast("Remote SSH host key saved"); }
+  });
+  const remoteProvision = async (action) => {
+    const status = $("ovRemoteInstallStatus");
+    if (!await remoteSave()) return;
+    status.textContent = action === "install" ? "Uploading installer and starting remote Greenbone setup…" : "Contacting remote scanner…";
+    const r = await api("/api/openvas/remote/provision", "POST", {action});
+    if (!r) return;
+    if (action === "status") {
+      try {
+        const state = JSON.parse(r.output || "{}");
+        status.textContent = (state.state || "unknown") + ": " + (state.message || r.output || "No status available.");
+      } catch { status.textContent = r.output || "Remote status returned no output."; }
+    } else {
+      status.textContent = action === "install" ? "Remote installation started. Use Check remote install status to follow progress; Greenbone feed synchronization can take 30–90 minutes." : "Remote Greenbone removal requested.";
+    }
+  };
+  $("ovRemoteInstall")?.addEventListener("click", () => {
+    if (confirm("Install Greenbone Community Edition on the remote host? This downloads several GB, installs Docker if needed, and uses remote disk space. It does not change the local scanner.")) remoteProvision("install");
+  });
+  $("ovRemoteStatus")?.addEventListener("click", () => remoteProvision("status"));
+  $("ovRemoteRemove")?.addEventListener("click", () => {
+    if (confirm("Permanently remove remote Greenbone and ALL its scan/feed data from the remote host?")) remoteProvision("remove");
+  });
+  $("ovRemotePassword")?.addEventListener("click", async () => {
+    const r = await api("/api/openvas/remote/provision", "POST", {action:"credentials"});
+    if (r?.output) {
+      $("ovRemoteGmpPassword").value = r.output.trim();
+      if (await remoteSave()) $("ovRemoteInstallStatus").textContent = "Generated Greenbone admin password retrieved and saved in LanPulse's protected settings.";
+    }
   });
   $("ovRemoteTest")?.addEventListener("click", async () => {
     if (!await remoteSave()) return;
