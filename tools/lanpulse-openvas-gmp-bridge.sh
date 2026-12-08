@@ -20,7 +20,7 @@ case "$ACTION" in
   install)
     [[ $# -ge 2 && $# -le 3 ]] || usage
     [[ "$PORT" =~ ^[0-9]+$ ]] && (( PORT >= 1 && PORT <= 65535 )) || usage
-    [[ "$SOCKET" = /* && "$SOCKET" != *$'\n'* ]] || { echo "Socket path must be an absolute path." >&2; exit 1; }
+    [[ "$SOCKET" =~ ^/[A-Za-z0-9_./-]+$ ]] || { echo "Socket path must be an absolute path using only letters, numbers, slash, dot, underscore or dash." >&2; exit 1; }
     [[ -S "$SOCKET" ]] || { echo "Greenbone GMP socket not found: $SOCKET" >&2; exit 1; }
     command -v socat >/dev/null 2>&1 || {
       export DEBIAN_FRONTEND=noninteractive
