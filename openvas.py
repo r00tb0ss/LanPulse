@@ -45,17 +45,17 @@ class GmpError(Exception):
 class Gmp:
     """Minimal GMP client: one XML command in, one XML response out."""
 
-    def __init__(self, path: str, timeout: float = 30):
-        self.path, self.timeout = path, timeout
+    def __init__(self, path: str = "", timeout: float = 30, host: str = "", port: int = 0):
+        self.path, self.timeout, self.host, self.port = path, timeout, host, int(port or 0)
         self.s: socket.socket | None = None
 
     def __enter__(self):
         if self.s is not None:                # already connected (and possibly logged in): keep that connection
             return self
-        self.s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.s = socket.socket(socket.AF_INET if self.host else socket.AF_UNIX, socket.SOCK_STREAM)
         self.s.settimeout(self.timeout)
         try:
-            self.s.connect(self.path)
+            self.s.connect((self.host, self.port) if self.host else self.path)
         except OSError as e:
             self.s.close()
             raise GmpError(f"can't reach the OpenVAS service ({e.strerror or e})") from None
@@ -187,6 +187,8 @@ class OpenVAS:
 
     def __init__(self, nm):
         self.nm = nm
+        from openvas_remote import SshTunnel
+        self.remote_tunnel = SshTunnel(nm.data_dir)
         self.dir = Path(nm.data_dir) / "openvas"
         self.state_file = self.dir / "scans.json"
         self.scans: dict[str, dict] = {}     # ip -> {task, status, progress, started, finished, error}
@@ -215,8 +217,13 @@ class OpenVAS:
 
     # ------------------------------------------------------------------ config
     def cfg(self) -> dict:
-        c = {"enabled": False, "auto": False, "username": "admin", "password": ""}
-        c.update({k: v for k, v in (self.nm.settings.get("openvas") or {}).items() if k in c})
+        c = {"enabled": False, "auto": False, "username": "admin", "password": "",
+             "remote": {"enabled": False, "host": "", "ssh_user": "", "ssh_port": 22,
+                        "gmp_port": 9390, "username": "admin", "password": ""}}
+        saved = self.nm.settings.get("openvas") or {}
+        c.update({k: v for k, v in saved.items() if k in ("enabled", "auto", "username", "password")})
+        if isinstance(saved.get("remote"), dict):
+            c["remote"].update(saved["remote"])
         if not c["password"]:               # the installer stores the admin password it generated
             try:
                 c["password"] = (self.dir / "admin.pw").read_text().strip()
@@ -228,13 +235,22 @@ class OpenVAS:
         return str(self.dir / SOCKET_NAME)
 
     def installed(self) -> bool:
-        return Path(self.sock_path()).exists()
+        c = self.cfg()
+        return bool(c["remote"].get("enabled")) or Path(self.sock_path()).exists()
 
     def _open(self) -> Gmp:
         c = self.cfg()
-        g = Gmp(self.sock_path()).__enter__()
+        remote = c["remote"]
+        if remote.get("enabled"):
+            port = self.remote_tunnel.start(str(remote.get("host") or ""), str(remote.get("ssh_user") or ""),
+                                            int(remote.get("ssh_port") or 22), int(remote.get("gmp_port") or 9390))
+            g = Gmp(timeout=30, host="127.0.0.1", port=port).__enter__()
+            user, password = str(remote.get("username") or "admin"), str(remote.get("password") or "")
+        else:
+            g = Gmp(self.sock_path()).__enter__()
+            user, password = c["username"], c["password"]
         try:
-            g.auth(c["username"], c["password"])
+            g.auth(user, password)
         except Exception:
             g.__exit__()
             raise
@@ -281,8 +297,12 @@ class OpenVAS:
             log_tail = "\n".join((self.dir / "log.txt").read_text(errors="replace").splitlines()[-30:])
         except OSError:
             log_tail = ""
+        remote = c["remote"]
         return {"installed": self.installed(), "ready": ready, "message": msg, "enabled": c["enabled"],
-                "auto": c["auto"], "helper": helper, "scans": scans, "log": log_tail}
+                "auto": c["auto"], "remote": {**self.remote_tunnel.state(), "enabled": bool(remote.get("enabled")),
+                "host": remote.get("host", ""), "ssh_user": remote.get("ssh_user", ""),
+                "ssh_port": remote.get("ssh_port", 22), "gmp_port": remote.get("gmp_port", 9390)},
+                "helper": helper, "scans": scans, "log": log_tail}
 
     def cached_check(self) -> tuple[bool, str]:
         t, res = self.ready_cache
