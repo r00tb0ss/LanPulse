@@ -570,8 +570,10 @@ def apply_update(current: dict, incoming: dict) -> dict:
         remote = ov.get("remote")
         if isinstance(remote, dict):
             target = cur.setdefault("remote", copy.deepcopy(DEFAULT_SETTINGS["openvas"]["remote"]))
-            host = str(remote.get("host", target.get("host", ""))).strip()
-            user = str(remote.get("ssh_user", target.get("ssh_user", ""))).strip()
+            old_host = str(target.get("host") or "")
+            old_user = str(target.get("ssh_user") or "")
+            host = str(remote.get("host", old_host)).strip()
+            user = str(remote.get("ssh_user", old_user)).strip()
             if len(host) <= 253 and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9.:-]*", host or "x"):
                 target["host"] = host
             if len(user) <= 64 and re.fullmatch(r"[A-Za-z0-9_.-]+", user or "x"):
@@ -584,8 +586,7 @@ def apply_update(current: dict, incoming: dict) -> dict:
                         pass
             if "username" in remote:
                 target["username"] = re.sub(r"[^\w.@\-]", "", str(remote["username"]))[:64] or "admin"
-            if (host != str(cur.get("remote", {}).get("host") or "") or
-                    user != str(cur.get("remote", {}).get("ssh_user") or "")):
+            if host != old_host or user != old_user:
                 if remote.get("password") in (None, "", MASK):
                     target["password"] = ""
             if "password" in remote and remote["password"] != MASK:
