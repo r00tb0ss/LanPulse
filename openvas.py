@@ -247,6 +247,7 @@ class OpenVAS:
             g = Gmp(timeout=30, host="127.0.0.1", port=port).__enter__()
             user, password = str(remote.get("username") or "admin"), str(remote.get("password") or "")
         else:
+            self.remote_tunnel.stop()
             g = Gmp(self.sock_path()).__enter__()
             user, password = c["username"], c["password"]
         try:
@@ -255,6 +256,10 @@ class OpenVAS:
             g.__exit__()
             raise
         return g
+
+    def close(self):
+        """Close any persistent SSH forwarding process during shutdown."""
+        self.remote_tunnel.stop()
 
     def _save(self):
         try:
