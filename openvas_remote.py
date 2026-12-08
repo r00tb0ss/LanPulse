@@ -116,7 +116,7 @@ class SshTunnel:
     def provision(self, host: str, user: str, ssh_port: int, gmp_port: int,
                   script_path: str | Path, action: str = "install") -> dict:
         """Upload the fixed, shipped installer and start/inspect/remove it over verified SSH."""
-        if action not in ("install", "remove", "status") or not 1 <= int(gmp_port) <= 65535:
+        if action not in ("install", "remove", "status", "credentials") or not 1 <= int(gmp_port) <= 65535:
             raise RemoteTunnelError("Invalid remote provisioning action or GMP port.")
         ssh = self._ssh_base(host, user, ssh_port)
         key, known = self._paths()
@@ -138,8 +138,10 @@ class SshTunnel:
             remote_cmd = f"sudo -n /bin/bash -c 'nohup /bin/bash /tmp/lanpulse-openvas-remote.sh install {int(gmp_port)} >/dev/null 2>&1 </dev/null &'"
         elif action == "remove":
             remote_cmd = "sudo -n /bin/bash /tmp/lanpulse-openvas-remote.sh remove 9390"
-        else:
+        elif action == "status":
             remote_cmd = "sudo -n /bin/bash /tmp/lanpulse-openvas-remote.sh status 9390"
+        else:
+            remote_cmd = "sudo -n /bin/cat /var/lib/lanpulse-openvas/admin.pw"
         try:
             result = subprocess.run(ssh + [remote_cmd], check=True, capture_output=True, text=True, timeout=20)
         except (OSError, subprocess.SubprocessError) as exc:
