@@ -60,6 +60,10 @@ if [[ "$SRC" != "$DEST" ]]; then
     mkdir -p "$DEST/tools"
     cp "$SRC/tools/lanpulse_backup.py" "$DEST/tools/"
   fi
+  if [[ -f "$SRC/tools/lanpulse-openvas-remote.sh" ]]; then
+    mkdir -p "$DEST/tools"
+    install -m 755 "$SRC/tools/lanpulse-openvas-remote.sh" "$DEST/tools/"
+  fi
   if [[ -d "$SRC/tools/pi-honeypot" ]]; then        # the honeypot sensor installers that Honeypot > Add sensor hands out
     mkdir -p "$DEST/tools"
     rm -rf "$DEST/tools/pi-honeypot"
