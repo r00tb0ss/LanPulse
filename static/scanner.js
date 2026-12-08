@@ -28,7 +28,7 @@ function drawScanner(body, s) {
   const blocked = !s.helper_installed ? "helper" : !s.login ? "login" : "";
   body.innerHTML = `
     <div class="upd-head"><i class="fa-solid fa-shield-halved"></i><div><b>OpenVAS vulnerability scanner</b>
-      <span>${s.ready ? "ready" : s.installed ? "installed, loading its feed" : "not installed"}</span></div></div>
+      <span>${s.remote?.enabled ? (s.ready ? "remote scanner ready" : "remote scanner configured · not ready") : (s.ready ? "ready" : s.installed ? "installed, loading its feed" : "not installed")}</span></div></div>
     <p class="hint">nmap can only guess from banners. <b>OpenVAS</b> (Greenbone Community Edition) runs tens of thousands of
       real vulnerability tests, so it finds exploitable services that LanPulse's built-in checks miss. LanPulse runs its
       normal non-destructive scan and shows results in the Vulnerabilities tab; confirmed ones rank first.</p>
@@ -42,7 +42,7 @@ function drawScanner(body, s) {
       <span>This runs in the background and can take 10 to 30 minutes. You can close this window.</span></div></div>` : ""}
     ${h.state === "failed" ? `<div class="upd-note bad"><i class="fa-solid fa-triangle-exclamation"></i><div><b>${esc(h.message)}</b></div></div>` : ""}
     ${h.state === "done" && !installing && !s.ready ? `<div class="upd-note ok"><i class="fa-solid fa-circle-check"></i><div><b>${esc(h.message)}</b></div></div>` : ""}
-    ${s.installed && !s.ready ? `<div class="upd-note busy"><i class="fa-solid fa-spinner fa-spin"></i><div><b>Waiting for OpenVAS to finish loading</b>
+    ${s.installed && !s.ready && !s.remote?.enabled ? `<div class="upd-note busy"><i class="fa-solid fa-spinner fa-spin"></i><div><b>Waiting for OpenVAS to finish loading</b>
       <span>${esc(s.message || "")} The first load of the vulnerability feed takes 30 to 90 minutes.</span></div></div>` : ""}
     ${s.ready ? `<div class="upd-note ok"><i class="fa-solid fa-circle-check"></i><div><b>OpenVAS is ready.</b></div></div>` : ""}
     <div class="chan" style="margin-top:12px"><div class="chan-head"><i class="fa-solid fa-network-wired ci"></i><div class="txt"><b>Remote Greenbone scanner</b>
