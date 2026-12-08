@@ -124,9 +124,11 @@ async function renderOpenvasWorkspace(silent = false) {
     const x = scanOf[d.ip], busy = running(x);
     const state = !x ? "Not scanned yet" : busy ? x.status + " · " + Number(x.progress || 0) + "%" :
       x.error ? x.error : x.finished ? Number(x.count || 0) + " findings · " + ago(x.finished) : x.status || "Not scanned";
-    return '<div class="ov-row"><span><b>' + esc(d.name || d.hostname || d.ip) + '</b> <span class="muted">' + esc(d.ip) +
-      '</span></span><span class="muted">' + esc(state) + '</span><button class="btn sm" data-ov-workscan="' + esc(d.ip) +
-      '" ' + (!s.ready || !s.enabled || busy ? "disabled" : "") + '>Scan</button></div>';
+    return '<div class="ov-row"><span class="ov-target"><b>' + esc(d.name || d.hostname || d.ip) + '</b> <span class="muted">' + esc(d.ip) +
+      '</span></span><span class="muted ov-state">' + esc(state) + '</span><span class="ov-actions">' +
+      (busy ? '<button class="btn sm danger" data-ov-stop="' + esc(d.ip) + '" title="Stop this scan and release the target">Stop / reset</button>' : '') +
+      '<button class="btn sm" data-ov-workscan="' + esc(d.ip) +
+      '" ' + (!s.ready || !s.enabled || busy ? "disabled" : "") + '>Scan</button></span></div>';
   }).join("");
   const history = (s.scans || []).slice().sort((a,b) => Number(b.started || 0)-Number(a.started || 0)).slice(0,100);
   body.innerHTML = '<div class="upd-head"><i class="fa-solid fa-shield-halved"></i><div><b>OpenVAS scan workspace</b><span>' +
@@ -159,6 +161,14 @@ async function renderOpenvasWorkspace(silent = false) {
     if (r) toast("Queued " + r.queued + " scan(s)" + (r.skipped ? " · " + r.skipped + " skipped" : ""));
     await renderOpenvasWorkspace();
   });
+  body.querySelectorAll("[data-ov-stop]").forEach((b) => b.addEventListener("click", async () => {
+    const ip = b.dataset.ovStop;
+    if (!confirm("Stop/reset the OpenVAS scan for " + ip + "? This will stop an active Greenbone task or remove it from the queue so it can be retried.")) return;
+    b.disabled = true;
+    const r = await api("/api/openvas/stop", "POST", {ip});
+    if (r) toast("Scan stopped; target is ready to retry");
+    await renderOpenvasWorkspace();
+  }));
   body.querySelectorAll("[data-ov-workscan]").forEach((b) => b.addEventListener("click", async () => {
     b.disabled = true;
     const r = await api("/api/openvas/scan", "POST", {ip:b.dataset.ovWorkscan});
