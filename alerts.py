@@ -573,7 +573,7 @@ def apply_update(current: dict, incoming: dict) -> dict:
             old_host = str(target.get("host") or "")
             old_user = str(target.get("ssh_user") or "")
             old_gmp_user = str(target.get("username") or "admin")
-            old_gmp_port = int(target.get("gmp_port") or 9390)
+            old_gmp_port = str(target.get("gmp_port") or 9390)
             host = str(remote.get("host", old_host)).strip()
             user = str(remote.get("ssh_user", old_user)).strip()
             if len(host) <= 253 and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9.:-]*", host or "x"):
@@ -589,7 +589,7 @@ def apply_update(current: dict, incoming: dict) -> dict:
             if "username" in remote:
                 target["username"] = re.sub(r"[^\w.@\-]", "", str(remote["username"]))[:64] or "admin"
             new_gmp_user = str(remote.get("username", old_gmp_user)).strip() or "admin"
-            new_gmp_port = int(remote.get("gmp_port", old_gmp_port) or 9390)
+            new_gmp_port = str(remote.get("gmp_port", old_gmp_port) or 9390).strip()
             if host != old_host or user != old_user or new_gmp_user != old_gmp_user or new_gmp_port != old_gmp_port:
                 if remote.get("password") in (None, "", MASK):
                     target["password"] = ""
