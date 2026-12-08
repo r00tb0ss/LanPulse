@@ -98,6 +98,55 @@ class SshTunnel:
             stream.write(entry)
         os.chmod(known, 0o600)
 
+    def _ssh_base(self, host: str, user: str, ssh_port: int) -> list[str]:
+        key, known = self._paths()
+        if not key.is_file() or not known.is_file() or not known.stat().st_size:
+            raise RemoteTunnelError("Generate an SSH key and verify the remote host key first.")
+        if not host or any(c in host for c in " \\t\\r\\n/") or host.startswith("-"):
+            raise RemoteTunnelError("Invalid remote host.")
+        if not user or any(c in user for c in " \\t\\r\\n@/") or user.startswith("-"):
+            raise RemoteTunnelError("Invalid SSH username.")
+        if not 1 <= int(ssh_port) <= 65535:
+            raise RemoteTunnelError("Invalid SSH port.")
+        return ["ssh", "-p", str(int(ssh_port)), "-i", str(key), "-o", "BatchMode=yes",
+                "-o", "IdentitiesOnly=yes", "-o", "StrictHostKeyChecking=yes",
+                "-o", f"UserKnownHostsFile={known}", "-o", "ConnectTimeout=10",
+                f"{user}@{host}"]
+
+    def provision(self, host: str, user: str, ssh_port: int, gmp_port: int,
+                  script_path: str | Path, action: str = "install") -> dict:
+        """Upload the fixed, shipped installer and start/inspect/remove it over verified SSH."""
+        if action not in ("install", "remove", "status") or not 1 <= int(gmp_port) <= 65535:
+            raise RemoteTunnelError("Invalid remote provisioning action or GMP port.")
+        ssh = self._ssh_base(host, user, ssh_port)
+        key, known = self._paths()
+        script_path = Path(script_path)
+        if action == "install":
+            if not script_path.is_file():
+                raise RemoteTunnelError("The bundled remote Greenbone installer is missing; update LanPulse first.")
+            scp = ["scp", "-P", str(int(ssh_port)), "-i", str(key), "-o", "BatchMode=yes",
+                   "-o", "IdentitiesOnly=yes", "-o", "StrictHostKeyChecking=yes",
+                   "-o", f"UserKnownHostsFile={known}", str(script_path),
+                   f"{user}@{host}:/tmp/lanpulse-openvas-remote.sh"]
+            try:
+                subprocess.run(scp, check=True, capture_output=True, text=True, timeout=60)
+            except (OSError, subprocess.SubprocessError) as exc:
+                detail = getattr(exc, "stderr", "") or str(exc)
+                raise RemoteTunnelError(f"Could not upload remote installer: {detail[:300]}") from None
+        # All remote commands are fixed; only a validated numeric port is interpolated.
+        if action == "install":
+            remote_cmd = f"sudo -n /bin/bash -c 'nohup /bin/bash /tmp/lanpulse-openvas-remote.sh install {int(gmp_port)} >/dev/null 2>&1 </dev/null &'"
+        elif action == "remove":
+            remote_cmd = "sudo -n /bin/bash /tmp/lanpulse-openvas-remote.sh remove 9390"
+        else:
+            remote_cmd = "sudo -n /bin/bash /tmp/lanpulse-openvas-remote.sh status 9390"
+        try:
+            result = subprocess.run(ssh + [remote_cmd], check=True, capture_output=True, text=True, timeout=20)
+        except (OSError, subprocess.SubprocessError) as exc:
+            detail = getattr(exc, "stderr", "") or str(exc)
+            raise RemoteTunnelError(f"Remote {action} request failed: {detail[:300]}") from None
+        return {"output": (result.stdout or "").strip()[:2000]}
+
     def start(self, host: str, user: str, ssh_port: int, remote_gmp_port: int) -> int:
         with self._lock:
             self.stop()
