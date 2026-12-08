@@ -215,6 +215,8 @@ def masked(s: dict) -> dict:
         out["honeypot"]["ingest_key"] = MASK
     if out.get("openvas", {}).get("password"):
         out["openvas"]["password"] = MASK
+    if out.get("openvas", {}).get("remote", {}).get("password"):
+        out["openvas"]["remote"]["password"] = MASK
     if out.get("ai", {}).get("api_key"):
         out["ai"]["api_key"] = MASK
     for f in ("api_key", "password"):
@@ -582,6 +584,10 @@ def apply_update(current: dict, incoming: dict) -> dict:
                         pass
             if "username" in remote:
                 target["username"] = re.sub(r"[^\w.@\-]", "", str(remote["username"]))[:64] or "admin"
+            if (host != str(cur.get("remote", {}).get("host") or "") or
+                    user != str(cur.get("remote", {}).get("ssh_user") or "")):
+                if remote.get("password") in (None, "", MASK):
+                    target["password"] = ""
             if "password" in remote and remote["password"] != MASK:
                 target["password"] = re.sub(r"[^\x21-\x7e]", "", str(remote["password"]))[:128]
             if "enabled" in remote:
