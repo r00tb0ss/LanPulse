@@ -1398,6 +1398,7 @@ def build_app(nm: LanPulse) -> FastAPI:
         yield
         for t in tasks:
             t.cancel()
+        nm.openvas.close()
         nm.history.flush(time.time() + 60)
         nm.flows.flush(force=True)
         nm.threats.flush()
@@ -1745,6 +1746,7 @@ def build_app(nm: LanPulse) -> FastAPI:
             return JSONResponse({"error": "Finish or stop queued/running OpenVAS scans before changing scanner connection settings."}, 409)
         nm.settings = {**alerts.apply_update(nm.settings, body),
                        "layout": nm.settings.get("layout", {})}
+        nm.openvas.ready_cache = (0.0, None)
         if "hypervisors" in body:
             nm.topology.hypervisor_status["t"] = 0
         nm.save_settings()
