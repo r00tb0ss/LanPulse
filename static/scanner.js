@@ -53,7 +53,7 @@ function drawScanner(body, s) {
         <label>SSH username<input id="ovRemoteSshUser" value="${esc(s.remote?.ssh_user || "")}" placeholder="lanpulse"></label>
         <label>SSH port<input id="ovRemoteSshPort" type="number" min="1" max="65535" value="${Number(s.remote?.ssh_port || 22)}"></label>
         <label>Remote GMP loopback port<input id="ovRemoteGmpPort" type="number" min="1" max="65535" value="${Number(s.remote?.gmp_port || 9390)}"></label>
-        <label>Greenbone username<input id="ovRemoteGmpUser" value="\${esc(s.remote?.username || "admin")}" autocomplete="username"></label>
+        <label>Greenbone username<input id="ovRemoteGmpUser" value="${esc(s.remote?.username || "admin")}" autocomplete="username"></label>
         <label>Greenbone password<input id="ovRemoteGmpPassword" type="password" autocomplete="new-password" placeholder="Leave blank to keep saved password"></label>
       </div>
       <div class="btns" style="margin-top:10px">
