@@ -156,10 +156,10 @@ function topoDirs(n) {
 function startTopoTimer() {
   clearInterval(TOPO.timer);
   TOPO.timer = setInterval(() => { if (netLayout === "topo" && view === "net") loadTopology(); }, 30000);
-  // While the topology is open and visible, ask every 5 s so SNMP interface counters update even when the Traffic overlay is off.
-  // The server uses these live requests to keep its lightweight SNMP polling active.
+  // Only request 5 s live updates when the Traffic overlay is enabled. Otherwise the normal 30 s refresh is enough;
+  // polling continuously here also forces repeated UniFi logins and can trigger gateway HTTP 429 rate limits.
   clearInterval(TOPO.liveTimer);
-  TOPO.liveTimer = setInterval(() => { if (netLayout === "topo" && view === "net" && !document.hidden) loadTopology(false, true); }, 5000);
+  TOPO.liveTimer = setInterval(() => { if (TOPO.traffic && netLayout === "topo" && view === "net" && !document.hidden) loadTopology(false, true); }, 5000);
 }
 
 /* ------------------------------------------------------------ colours */
