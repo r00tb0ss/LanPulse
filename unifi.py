@@ -114,6 +114,9 @@ class UniFi:
                 raise UniFiError("This account asks for an email or app code (two-step login), which LanPulse can't answer. "
                                  "Create a local-only admin on the UDM (UniFi OS > Admins & Users > Restrict to local access only) "
                                  "or use an API key instead.")
+            if e.code == 429:
+                raise UniFiError("UniFi gateway is rate limiting login requests (HTTP 429). Your credentials were not changed; "
+                                 "LanPulse will wait for the next scheduled refresh before retrying.")
             if e.code in (400, 401, 403):
                 raise UniFiError("UniFi rejected the username or password (HTTP %d). Use a local-only admin account, "
                                  "not your UI.com cloud login." % e.code)
