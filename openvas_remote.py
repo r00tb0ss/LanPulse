@@ -102,9 +102,9 @@ class SshTunnel:
         key, known = self._paths()
         if not key.is_file() or not known.is_file() or not known.stat().st_size:
             raise RemoteTunnelError("Generate an SSH key and verify the remote host key first.")
-        if not host or any(c in host for c in " \\t\\r\\n/") or host.startswith("-"):
+        if not host or any(c in host for c in " \t\r\n/") or host.startswith("-"):
             raise RemoteTunnelError("Invalid remote host.")
-        if not user or any(c in user for c in " \\t\\r\\n@/") or user.startswith("-"):
+        if not user or any(c in user for c in " \t\r\n@/") or user.startswith("-"):
             raise RemoteTunnelError("Invalid SSH username.")
         if not 1 <= int(ssh_port) <= 65535:
             raise RemoteTunnelError("Invalid SSH port.")

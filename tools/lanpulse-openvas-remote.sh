@@ -24,7 +24,8 @@ mkdir -p "$STATE_DIR"
 chmod 700 "$STATE_DIR"
 touch "$LOG"
 chmod 600 "$LOG"
-exec 3>&1\nexec >>"$LOG" 2>&1
+exec 3>&1
+exec >>"$LOG" 2>&1
 
 state() {
   local status=$1 message=$2
@@ -34,7 +35,7 @@ path, state, message = sys.argv[1:]
 fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path), prefix=".status-")
 with os.fdopen(fd, "w") as f:
     json.dump({"state": state, "message": message, "updated": int(time.time())}, f)
-    f.write("\\n")
+    f.write("\n")
 os.chmod(tmp, 0o600)
 os.replace(tmp, path)
 PY
