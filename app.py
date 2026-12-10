@@ -2695,7 +2695,7 @@ def build_app(nm: LanPulse) -> FastAPI:
                                      "kind": "direct", "scan_method": "arp", "source": "demo"}], "conflicts": []}
                      if nm.args.demo else discover_host_networks())
         managed = reconcile_networks(inventory, sysset.get("networks", []),
-                                      sysset.get("iface", ""), sysset.get("subnet", ""))
+                                      nm.net.get("iface", ""), nm.net.get("subnet", ""))
         from network_policy import scan_eligibility
         gate = scan_eligibility(managed, inventory)
         status_by_id = {row["id"]: row for row in [*gate["eligible"], *gate["unavailable"]]}

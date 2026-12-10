@@ -91,6 +91,48 @@ def clean_managed_networks(incoming, current=(), inventory=None):
     return cleaned, errors
 
 
+def _legacy_subnet_entry(inventory, configured, result, legacy_iface="", legacy_subnet=""):
+    """Keep scanning the Settings > System subnet when it is narrower than the interface's own network.
+
+    Before multi-network support LanPulse swept that subnet on that interface. When the interface carries a
+    larger prefix (a /16 narrowed to /24, or a subnet typed in Settings) no discovered network equals it, and
+    without this entry the sweep found nothing at all and every device went offline.
+    """
+    try:
+        target = ipaddress.ip_network(str(legacy_subnet), strict=False) if legacy_subnet else None
+    except ValueError:
+        target = None
+    if target is None or target.version != 4:
+        return None
+    for x in result:
+        try:
+            covered = x.get("approved") and x.get("enabled") and target.subnet_of(
+                ipaddress.ip_network(str(x.get("cidr")), strict=False))
+        except (TypeError, ValueError):
+            covered = False
+        if covered:
+            return None
+    if any(str(x.get("cidr")) == str(target) for x in configured if isinstance(x, dict)):
+        return None
+    for item in (inventory or {}).get("networks", []):
+        if not isinstance(item, dict) or item.get("kind") != "direct":
+            continue
+        if legacy_iface and str(item.get("iface") or "") != str(legacy_iface):
+            continue
+        try:
+            net = ipaddress.ip_network(str(item.get("cidr")), strict=False)
+        except ValueError:
+            continue
+        if net.version == 4 and target != net and target.subnet_of(net):
+            iface = str(item.get("iface") or "")
+            return {"id": "legacy-" + hashlib.sha256(f"{iface}|{target}".encode()).hexdigest()[:12],
+                    "name": f"{iface} · {target}", "cidr": str(target), "iface": iface,
+                    "gateway": item.get("gateway", ""), "local_ip": item.get("local_ip", ""),
+                    "source": "manual", "kind": "manual", "scan_method": "arp", "legacy": True,
+                    "approved": True, "enabled": True, "overlap_confirmed": False, "status": "ready"}
+    return None
+
+
 def reconcile_networks(inventory, configured=(), legacy_iface="", legacy_subnet=""):
     """Merge current discovery with saved policy; only legacy primary subnet stays enabled by default."""
     configured = {str(x.get("id")): x for x in configured if isinstance(x, dict) and x.get("id")}
@@ -106,6 +148,9 @@ def reconcile_networks(inventory, configured=(), legacy_iface="", legacy_subnet=
                        "enabled": bool(saved.get("enabled")) if saved else legacy,
                        "overlap_confirmed": bool(saved.get("overlap_confirmed")) if saved else False,
                        "status": "ready" if saved or legacy else "approval-required"})
+    legacy = _legacy_subnet_entry(inventory, configured.values(), result, legacy_iface, legacy_subnet)
+    if legacy:
+        result.append(legacy)
     for item in configured.values():
         if any(x.get("id") == item.get("id") for x in result):
             continue
