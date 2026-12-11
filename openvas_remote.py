@@ -18,6 +18,10 @@ class RemoteTunnelError(RuntimeError):
     pass
 
 
+_HOST_KEY_ORDER = {"ssh-ed25519": 0, "ecdsa-sha2-nistp256": 1, "ecdsa-sha2-nistp384": 2,
+                   "ecdsa-sha2-nistp521": 3, "rsa-sha2-512": 4, "rsa-sha2-256": 5, "ssh-rsa": 6}
+
+
 class SshTunnel:
     def __init__(self, data_dir: str | Path):
         self.root = Path(data_dir) / "openvas" / "remote"
@@ -62,6 +66,10 @@ class SshTunnel:
         lines = [line for line in result.stdout.splitlines() if line and not line.startswith("#")]
         if not lines:
             raise RemoteTunnelError("No SSH host key was returned. Check the address, port and SSH service.")
+        # ssh-keyscan prints a server's keys (RSA, ECDSA, Ed25519) in whatever order they arrive, so taking the
+        # first line picked a different key from one call to the next and the confirm step saw a "changed" key.
+        # Always offer the same key: the strongest type, then the key text itself.
+        lines.sort(key=lambda line: (_HOST_KEY_ORDER.get((line.split() + ["", ""])[1], len(_HOST_KEY_ORDER)), line))
         # Fingerprint exactly the candidate key that will be displayed and trusted.
         candidate = lines[0]
         tmp = self.root / "hostkey.candidate"
