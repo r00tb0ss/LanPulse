@@ -5,7 +5,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>LanPulse — real-time LAN security dashboard</title>
-<meta name="description" content="LanPulse is a self-hosted, real-time map of your home or lab network: live device and traffic map, attack map, built-in honeypot with behavioral attack intelligence and automated YARA malware matching, dropper-script decoding, safe archive unpacking, optional Ghidra deep analysis of captured malware, vulnerability scanning with OpenVAS, DNS and service monitoring, verified data backup and restore, red-team tooling, attacker OSINT, compromised-device detection and a network security score.">
+<meta name="description" content="LanPulse is a self-hosted, real-time map of your home or lab network: live device and traffic map, attack map, built-in honeypot with behavioral attack intelligence and automated YARA malware matching, dropper-script decoding, safe archive unpacking, optional Ghidra deep analysis of captured malware with evidence-checked AI reports, vulnerability scanning with OpenVAS, DNS and service monitoring, verified data backup and restore, red-team tooling, attacker OSINT, compromised-device detection, smart per-device detection with incidents and a network security score.">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet">
 <style>
@@ -178,7 +178,10 @@
       <p>The Network tab draws your topology: Internet, gateway, switches, access points, then every device on its own cable. UniFi supplies live client and infrastructure relationships. Compatible routers and switches can also be queried read-only through SNMP v2c and LLDP for neighbour and switch-port relationships; where that data is unavailable, assign connections manually and add VLANs or subnets as zones.</p>
       <ul>
         <li><b>Live traffic on every cable</b> — with a UniFi gateway, dots flow along each link (blue for download, purple for upload) with the speed shown beside each device, refreshed every few seconds while you watch. Other routers show connection counts instead.</li>
-        <li><b>Drag devices</b> to arrange the map your way, zoom and pinch on a phone, and use the minimap on big networks.</li>
+        <li><b>Drag devices</b> to arrange the map your way (switches, access points and the router too, taking everything beneath them along), zoom and pinch on a phone, and use the minimap on big networks. The toolbar bars can be reordered.</li>
+        <li><b>Virtual machines under their host</b> — VM network cards are recognised by their hypervisor's address prefix, and optional read-only Proxmox VE and VMware ESXi / vCenter inventory confirms which host each guest runs on.</li>
+        <li><b>Non-UniFi access points and switches</b> — devices behind a TP-Link access point or Dell switch that UniFi can't see past are drawn under it instead of beside it.</li>
+        <li><b>Multiple networks</b> — directly attached and routed private IPv4 ranges are detected; you approve and enable each one, and routed ranges are swept with Nmap over the validated route.</li>
         <li><b>Phone-friendly topology</b> — controls wrap cleanly, selected-device details stay in a compact scrollable panel, and touch pan/pinch zoom remain available.</li>
         <li><b>Focus a device</b> to light up its path to the internet, switch the coloring to risk, status, zone or Wi-Fi signal, and see what changed in the last 24 hours.</li>
         <li><b>Export</b> to SVG, PNG, draw.io or CSV.</li>
@@ -229,6 +232,7 @@
         <li><b>Confirmed</b> findings from active checks (for example EternalBlue / MS17-010), ranked above version guesses.</li>
         <li>CISA <b>Known Exploited Vulnerabilities</b> and <b>Metasploit &amp; Exploit-DB</b> cross-referenced per CVE.</li>
         <li>Metasploit coverage includes exploit and auxiliary modules, recovers CVEs from OpenVAS finding text when references are missing, and maps selected confirmed findings without CVEs. Counts show distinct module names, not just CVEs; auxiliary scanners are not presented as exploits.</li>
+        <li><b>Every source shown</b> — duplicate CVE/port findings are merged and labelled with each source that reported them: NVD matching, nmap NSE, OpenVAS, Vulners and LanPulse signatures.</li>
         <li>Non-intrusive: nothing is exploited, and confirmed flaws raise the Risk Profile score.</li>
       </ul>
     </div>
@@ -244,7 +248,8 @@
         stop slipping through.</p>
       <ul>
         <li><b>One-click install</b> from Settings &rarr; Scanner, with live progress. Needs about 4&nbsp;GB RAM and 15&nbsp;GB free disk (8&nbsp;GB / 40&nbsp;GB recommended); the first feed load takes 30&ndash;90 minutes.</li>
-        <li>Scan one device or all online devices, or rescan weekly. Results land in the Vulnerabilities tab; high-quality detections are marked <b>Confirmed</b>.</li>
+        <li>Scan one device or all online devices, or rescan weekly. Results land in <b>Vulnerabilities &rarr; Findings</b>; high-quality detections are marked <b>Confirmed</b>, and lower-confidence results are kept and labelled rather than dropped. The complete result set is imported.</li>
+        <li><b>Remote Greenbone (experimental)</b> — run the scanner on a separate Linux host. LanPulse connects over SSH with a key it makes and a host fingerprint you trust explicitly, and reaches the scanner through a tunnel, never exposed.</li>
         <li>Curated signatures for classic lab flaws (vsftpd 2.3.4 backdoor, UnrealIRCd, distccd, Samba usermap, Java RMI and more) plus nmap <b>vulners</b> CVE lookups.</li>
       </ul>
     </div>
@@ -290,8 +295,10 @@
         <li><b>Go and Rust made readable</b>: function names are recovered from stripped Go binaries, even when a bot hides the table. Library code is filtered out, and UPX-packed files are unpacked first.</li>
         <li><b>Investigate step by step</b>: your own AI model works through the Ghidra results with read-only tools and shows every step. It never runs the sample or code it writes.</li>
         <li><b>Dropper scripts decoded</b>: joined variables, base64, hex, escapes, reversed or ROT13 text and per-processor loops are undone by reading the text. You see what each script downloads and the bot builds it fetches for each processor.</li>
-        <li><b>Archives unpacked safely</b>: zip, tar, gzip, bzip2 and xz are opened in memory with hard limits and bomb detection. Every file inside becomes its own sample.</li>
-        <li><b>A printable report per file</b>: it covers triage, indicators, YARA, Ghidra and the AI findings, and downloads as a PDF.</li>
+        <li><b>Archives unpacked safely</b>: zip, tar, gzip, bzip2 and xz are opened in memory with hard limits and bomb detection. Every file inside becomes its own sample, and cut-off captures are analysed as far as they unpack and marked <b>Partial</b>.</li>
+        <li><b>Checked AI claims</b>: every claim in an AI report cites its evidence and is labelled confirmed, likely or speculative. Claims the evidence doesn't support are dropped or downgraded before you see them, on Linux, Windows and Go programs alike.</li>
+        <li><b>Honest about limits</b>: programs for processors Ghidra can't load are marked <b>CPU not supported</b> instead of failing silently, and well-known installer scripts are no longer scored like malware.</li>
+        <li><b>A printable report per file</b>: it opens with what to do, written from the evidence with no AI involved, then covers triage, indicators, YARA, Ghidra and the clearly marked AI findings, and downloads as a PDF.</li>
       </ul>
     </div>
     <figure class="shot"><img src="images/ghidra_report.png" alt="Ghidra tab for a Mirai-style ARM bot: flagged functions with decompiled C, indicators and the decrypted string table"></figure>
@@ -308,6 +315,7 @@
         <li>It can explain and prioritise, never scan, block or change anything.</li>
         <li>Knows what LanPulse is and where everything lives, and sees live honeypot, DNS, services, traffic and vulnerability data for the area you ask about.</li>
         <li>Clearly shows whether answers stay on your network or go to a cloud provider.</li>
+        <li><b>Checked malware reports</b> — each claim cites the evidence it rests on and is labelled confirmed, likely or speculative; LanPulse drops or downgrades claims the evidence doesn't support, and confidence can only go down.</li>
         <li><b>Investigate step by step</b> — for a sample Ghidra has analyzed, the AI works through the program itself with read-only tools (functions, strings, raw bytes and fixed decryptors), showing every step, then writes a report. It labels each function by what it does and keeps high confidence for what it read directly. It never runs the sample or code it writes, stops after 14 steps or 15 minutes, and uses your own provider and API key.</li>
       </ul>
     </div>
@@ -349,8 +357,9 @@
     normal for each one.</p>
   <div class="grid" style="margin-top:28px">
     <div class="card"><div class="ic">⚠</div><h4>Compromised-device detection</h4><p>Flags any device that connects out to a known botnet command-and-control server (abuse.ch Feodo Tracker) — the strongest sign a device is infected.</p></div>
-    <div class="card"><div class="ic">📈</div><h4>Behavior anomalies</h4><p>Learns each device's normal outbound regions and traffic volume, then alerts when a device talks somewhere new or spikes unexpectedly.</p></div>
-    <div class="card"><div class="ic">🛡</div><h4>Inside-network threats</h4><p>Detects ARP spoofing, rogue DHCP servers, network sweeps and port scans — and catches a replaced or impersonated router.</p></div>
+    <div class="card"><div class="ic">📈</div><h4>Smart detection</h4><p>Fingerprints each device (what it is, how sure, and every clue), learns its normal destinations, ports, DNS names, hours and volume, and flags big departures. Rule- and statistics-based, so every flag says why.</p></div>
+    <div class="card"><div class="ic">🧩</div><h4>Incidents</h4><p>Related warnings about one device are grouped into one scored incident with its evidence, and one alert. Explain with AI summarises it; LanPulse never blocks anything by itself.</p></div>
+    <div class="card"><div class="ic">🛡</div><h4>Inside-network threats</h4><p>Detects ARP spoofing, rogue DHCP servers, network sweeps and port scans against other LAN hosts — and catches a replaced or impersonated router.</p></div>
     <div class="card"><div class="ic">🌐</div><h4>DNS visibility (Pi-hole)</h4><p>Reads your Pi-hole query log and flags lookups of known-malware domains, per device.</p></div>
     <div class="card"><div class="ic">❤</div><h4>Service uptime</h4><p>HTTP, TCP and ping checks for the things you care about, with history and down/up alerts.</p></div>
     <div class="card"><div class="ic">💾</div><h4>Verified data backups</h4><p>Create a verified backup from Settings, then list and download completed archives. SQLite snapshots are consistent; restore is a deliberate maintenance operation that verifies the archive and preserves the previous data directory. Creating a backup needs a dashboard login. No automatic schedule is enabled.</p></div>
@@ -369,11 +378,12 @@
     <div class="card"><div class="ic">🧭</div><h4>Guided setup</h4><p>A first-run wizard walks through the router, alerts, scanning, honeypot and AI analyst.</p></div>
     <div class="card"><div class="ic">🕑</div><h4>Per-device timeline</h4><p>Every change on a device — ports opened, software updated, vulnerabilities found, threats seen — in one history.</p></div>
     <div class="card"><div class="ic">🔔</div><h4>Alerts anywhere</h4><p>ntfy, Telegram, email, Discord/webhook and IRC — with a daily summary.</p></div>
-    <div class="card"><div class="ic">🔄</div><h4>Verified one-click updates</h4><p>Update from the dashboard. Each download is checked against the release's SHA-256 checksum before it is installed, and the previous version is backed up and restored automatically if anything fails.</p></div>
+    <div class="card"><div class="ic">🔄</div><h4>Verified one-click updates</h4><p>Update from the dashboard, or opt in to release alerts or overnight automatic installs. Each download is checked against the release's SHA-256 checksum before it is installed, and the previous version is backed up and restored automatically if anything fails.</p></div>
     <div class="card"><div class="ic">🩺</div><h4>Health board</h4><p>See at a glance whether router logs, UniFi, SNMP, Pi-hole, vulnerability data and honeypot sensors are all still reporting, and what to check when one stops.</p></div>
-    <div class="card"><div class="ic">🔕</div><h4>Quiet mode</h4><p>Mute alert messages for 1 hour, 4 hours or until 8 AM from the bell in the top bar. Detection keeps running and the daily summary still arrives.</p></div>
+    <div class="card"><div class="ic">🔕</div><h4>Quiet mode and per-device mute</h4><p>Mute alert messages for 1 hour, 4 hours or until 8 AM from the bell in the top bar, or mute one noisy device for good. Detection and recording keep running.</p></div>
     <div class="card"><div class="ic">💾</div><h4>Manual data backup &amp; restore</h4><p>Create a verified, private backup of network history, settings and databases. Restore checks archive integrity, requires LanPulse to be stopped, and keeps the previous data directory instead of deleting it. Optional and manually run; no scheduled backups.</p></div>
     <div class="card"><div class="ic">🔒</div><h4>Hardened by design</h4><p>Login-protected, DNS-rebinding and CSRF guards, a systemd sandbox, and no exposed shell. Changing the password signs out every other session.</p></div>
+    <div class="card"><div class="ic">🔐</div><h4>HTTPS without the warning</h4><p>LanPulse makes its own name-constrained certificate authority. Download it from Settings &rarr; System, install it once, and the browser warning goes away.</p></div>
   </div>
 </div></section>
 

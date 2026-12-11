@@ -33,9 +33,11 @@ Licensed under **GPL-2.0-or-later**. Runs on Ubuntu, Debian or a 64-bit Raspberr
 - **Trusted devices**: anything new shows a red dashed ring until you trust it
 - **Watched devices**: get an alert when an important device goes offline or comes back
 - **Threats view**: live world attack map of who is hitting your public IP, which LAN device they target, and an investigation panel for each attacker (location, ISP/ASN, abuse score, Shodan data, what they tried, block rules), with on-demand AI investigation, user-approved Nmap/OpenVAS scans of affected LAN devices, and a separate authorized-public-IPv4 scan workflow (manual target entry, ownership/permission attestation, bounded Nmap or OpenVAS profile, and saved results)
-- **Four map views**, opening on **Topology** (internet, gateway, switches, access points, then the devices on each, with Wi-Fi signal, SSIDs, ports and VLAN zones; UniFi is read automatically, compatible routers and switches can provide read-only SNMP v2c / LLDP neighbour and port data, and manual connections remain available as a fallback; exports to SVG, PNG, draw.io and CSV) plus rings, tiles and a sortable table
+- **Four map views**, opening on **Topology** (internet, gateway, switches, access points, then the devices on each, with Wi-Fi signal, SSIDs, ports and VLAN zones; UniFi is read automatically, compatible routers and switches can provide read-only SNMP v2c / LLDP neighbour and port data, and manual connections remain available as a fallback; exports to SVG, PNG, draw.io and CSV) plus rings, tiles and a sortable table. Virtual machines are drawn under their host, devices behind a non-UniFi access point or switch hang under it, switches and access points can be dragged, and the toolbar bars can be reordered
 - **Hypervisor-aware topology**: optional read-only Proxmox VE and VMware ESXi / vCenter inventory, matching guest virtual NIC MACs to discovered devices; VM power state and guest OS are shown where VMware reports them. VMware supports standalone ESXi without requiring vCenter; its optional pyVmomi SDK is installed on Python 3.10+ and never blocks the core install. API-confirmed guest links are marked high confidence; ambiguous host mappings are left unresolved.
-- **Inside-the-LAN detection**: network sweeps (nmap/Fing), router impersonation (ARP spoofing), IP conflicts, port scans against the LanPulse server, and any LAN device touching a honeypot
+- **Inside-the-LAN detection**: network sweeps (nmap/Fing), TCP port scans and host-discovery sweeps against other LAN hosts, router impersonation (ARP spoofing), IP conflicts, port scans against the LanPulse server, and any LAN device touching a honeypot, listed under **Network > Activity > Security**
+- **Smart detection**: each device is fingerprinted (what it is and what it does, with a confidence level and every clue behind it), LanPulse learns each device's normal destinations, ports, DNS names, hours and volume, and flags big departures after a learning period. Related warnings about one device are grouped into a scored **incident** with its evidence; **Explain with AI** can summarise it. Detection is rule- and statistics-based, and LanPulse never blocks anything by itself
+- **Per-device alert mute**: silence a device that is noisy on purpose (a honeypot, say) while LanPulse keeps scanning it and recording everything
 - **One-click blocking** of attackers on your UniFi gateway (UDM, UDM Pro, UCG) through an IP group
 - **Research-scanner tagging**: Shodan, Censys, Shadowserver and others are verified by forward-confirmed reverse DNS (plus GreyNoise) and shown in grey
 - **IPS view**: what your UDM's intrusion prevention recognized (Mirai, router exploits, SSH scans...)
@@ -44,16 +46,17 @@ Licensed under **GPL-2.0-or-later**. Runs on Ubuntu, Debian or a 64-bit Raspberr
 - **Honeypot investigation intelligence**: grouped credential analytics, captured-file hash intelligence (SHA-256, SHA-1 and MD5), static malware analysis, SSH HASSH client-fingerprint summaries, related-session navigation, score-band filters and sorting for captured sessions and samples, and compact recent-results lists with in-panel View all expansion. HASSH groups SSH client handshakes; it is not proof of a unique identity.
 - **Dedicated YARA scanner and persistent results**: the Honeypot > YARA view reports engine health, loaded rule files, detection-rule count and captured-file scan results. Each sample exposes scan status, rules scanned, match count and scan time; expandable details show matching rule names and descriptions when present. Scan status, match count, timestamp and active ruleset fingerprint are persisted. Results are reused while the ruleset is unchanged and refreshed when it changes.
 - **Automated YARA malware matching**: installs YARA with LanPulse, provisions the curated YARA Forge Core rules, verifies and validates each package before activation, checks for updates weekly, preserves your custom rules separately and keeps the last working package if an update fails. Captured files are scanned as bytes and never executed; a match is an investigation lead, not proof of malware. No YARA match does not prove a sample is safe.
-- **Optional Ghidra deep analysis** (off by default): install Ghidra from **Settings > Ghidra** and LanPulse can run its headless analyzer on captured Linux and Windows programs, one at a time or automatically for each new capture. Results live in **Honeypot > Artifacts > Deep analysis**, with Ghidra and AI analyst tabs and a printable per-file report: the processor, function count, functions worth a look (scored on the network and process calls, direct kernel calls, telling strings and XOR decoding they contain), decompiled C for the most suspicious ones, the text the code uses, and indicators found in it. Direct kernel calls in static binaries are named (full tables for ARM, AArch64, MIPS, x86, x86-64, PowerPC, SPARC and RISC-V). UPX-packed files are unpacked first, stripped Go programs get their function names back from the Go runtime's own table (even when a bot has altered its header to hide it), and standard-library code (Go, Rust, C++ runtime) is left out of the flagged list so the author's code stands out. Windows API calls typical of droppers and injectors are flagged too. A Mirai-style encrypted string table is found and decrypted when it uses a known scheme (classic Mirai XOR, or the seeded generator of the 2026 arm5 variant), so C2 domains hidden there show up as indicators. The AI malware analyst sees the same report, and its **Investigate step by step** mode lets the model browse Ghidra's results itself with read-only tools (functions, callers, strings, raw bytes, and LanPulse's fixed XOR, RC4, base64 and Mirai decryptors), with every step shown. Its reports are made of claims that cite their evidence, and LanPulse drops or downgrades any claim the evidence doesn't support. It never runs the sample or code the model writes, and it stops after 14 steps or 15 minutes. Ghidra only reads the file; each run is a sandboxed systemd service with no network, no root powers, a 3 GB memory cap and a 20-minute limit, and the download is checked against a pinned SHA-256. Needs about 4 GB of memory, so it is not offered on small boards.
+- **Optional Ghidra deep analysis** (off by default): install Ghidra from **Settings > Ghidra** and LanPulse can run its headless analyzer on captured Linux and Windows programs, one at a time or automatically for each new capture. Results live in **Honeypot > Artifacts > Deep analysis**, with Ghidra and AI analyst tabs and a printable per-file report: the processor, function count, functions worth a look (scored on the network and process calls, direct kernel calls, telling strings and XOR decoding they contain), decompiled C for the most suspicious ones, the text the code uses, and indicators found in it. Direct kernel calls in static binaries are named (full tables for ARM, AArch64, MIPS, x86, x86-64, PowerPC, SPARC and RISC-V). UPX-packed files are unpacked first, stripped Go programs get their function names back from the Go runtime's own table (even when a bot has altered its header to hide it), and standard-library code (Go, Rust, C++ runtime) is left out of the flagged list so the author's code stands out. Windows API calls typical of droppers and injectors are flagged too. A Mirai-style encrypted string table is found and decrypted when it uses a known scheme (classic Mirai XOR, or the seeded generator of the 2026 arm5 variant), so C2 domains hidden there show up as indicators. The AI malware analyst sees the same report, and its **Investigate step by step** mode lets the model browse Ghidra's results itself with read-only tools (functions, callers, strings, raw bytes, and LanPulse's fixed XOR, RC4, base64 and Mirai decryptors), with every step shown. Its reports are made of claims that cite their evidence, and LanPulse drops or downgrades any claim the evidence doesn't support. It never runs the sample or code the model writes, and it stops after 14 steps or 15 minutes. Programs built for a processor Ghidra can't load (such as ARCompact) are recognised up front and marked **CPU not supported**, and other Ghidra failures name their cause. Ghidra only reads the file; each run is a sandboxed systemd service with no network, no root powers, a 3 GB memory cap and a 20-minute limit, and the download is checked against a pinned SHA-256. Needs about 4 GB of memory, so it is not offered on small boards.
 - **AI Attack Intelligence**: adds a separate behavioral assessment to detailed honeypot sessions, distinguishing automation signals from AI-related text indicators, with a score, confidence and evidence. AI-related text is not treated as proof that an attacker used AI; it does not change the existing danger score or automatically block anyone. Requires command/session telemetry such as Cowrie.
-- **Shell-script and archive analysis**: obfuscated shell scripts (and typed honeypot commands) are rewritten by reading alone, undoing joined variables, per-processor loops, base64, hex, escapes, reversed or ROT13 text, `${IFS}` and quoted command names, and LanPulse lists what each script downloads and the program names it fetches for each processor. Captured zip, tar, gzip, bzip2 and xz archives are unpacked in memory (zip-bomb safe: 200 files, 64 MB, three levels and 15 seconds at most) and every file inside is analysed and kept as its own sample, so it gets YARA and Ghidra too. Nothing is ever run or written to disk.
+- **Shell-script and archive analysis**: obfuscated shell scripts (and typed honeypot commands) are rewritten by reading alone, undoing joined variables, per-processor loops, base64, hex, escapes, reversed or ROT13 text, `${IFS}` and quoted command names, and LanPulse lists what each script downloads and the program names it fetches for each processor. Captured zip, tar, gzip, bzip2 and xz archives are unpacked in memory (zip-bomb safe: 200 files, 64 MB, three levels and 15 seconds at most) and every file inside is analysed and kept as its own sample, so it gets YARA and Ghidra too. Cut-off or damaged gzip, bzip2 and xz captures are still analysed as far as they unpack and are marked **Partial**. Well-known installer scripts are recognised so they don't score like malware. Nothing is ever run or written to disk.
 - **Honeypot intelligence workspace**: the Honeypot tab is organized into Overview, Activity, Sessions, Attackers, Campaigns, Artifacts and Sensors. Attacker profiles summarize each source IP with its full session history, campaign correlation links sources that share observable evidence (a captured file, an SSH client fingerprint, an SSH key or a file-transfer host), session timelines are reconstructed from the recorded evidence, and captured shell scripts get static behavior findings with the source lines behind them. All of it describes observed evidence, not who is behind an address.
 - **Confirmed vulnerabilities**: safe active checks (nmap NSE) prove flaws version matching misses, such as EternalBlue on unpatched Windows, ranked above version guesses
-- **OpenVAS integration**: install and drive Greenbone's vulnerability scanner from Settings > Scanner for real, accurate vulnerability tests
+- **OpenVAS integration**: install and drive Greenbone's vulnerability scanner from Settings > Scanner for real, accurate vulnerability tests. The full result set is imported, each finding shows which sources reported it (NVD matching, nmap NSE, OpenVAS, Vulners, LanPulse signatures) and low-confidence OpenVAS results are labelled rather than hidden. Greenbone can also run on a separate Linux host over a verified SSH tunnel (experimental)
 - **Guided setup** wizard on first run, and lateral-movement detection
 - **AI Security Analyst**: ask questions in plain language using Ollama, any OpenAI-compatible server or Anthropic. For honeypot and threat investigations, AI can inspect all retained raw attack records, attempted usernames/passwords, Cowrie sessions and commands, captured malware analysis, YARA results, and available runtime telemetry. A dedicated malware analyst investigates individual captured samples, while Threat Map investigations correlate attacker activity with affected LAN devices and vulnerability findings. Hosted OpenAI-compatible and Anthropic providers require explicit one-time approval before any retained raw evidence is sent; the confirmation names the sensitive categories involved, and permission can be revoked in the analyst settings. Local Ollama needs no cloud consent and keeps prompts on your network. When evidence exceeds the configured model context, LanPulse reports that explicitly rather than silently dropping records
 - **AI-assisted active scanning**: from a Threat Map investigation, explicitly launch Nmap or OpenVAS against a private LAN device that the selected threat actually reached. Requires dashboard authentication and a separate confirmation. Public attacker IPs and arbitrary third-party systems are never scanned
 - **Daily summary** to any alert channel, and **quiet mode** (the bell in the top bar) to mute alerts for 1 hour, 4 hours or until 8 AM
+- **Needs attention** on the Network view: failed service checks and unhealthy LanPulse data sources are listed in one place, with a shortcut to Services
 - **Health board** on the Services tab: shows whether each data source LanPulse depends on (router logs, UniFi, SNMP, Pi-hole, vulnerability data, honeypot sensors) is working, when it last reported, and what to check when it isn't, plus a low disk space warning for the data folder that is also written to the log
 - **Device traffic on the attack map**: live arcs showing where each device connects (Google, Netflix, Amazon...), top destinations and busiest devices, and an alert when a device contacts an IP that attacked you
 - **Security warnings** for risky services: Telnet, VNC, FTP, exposed databases, Docker API, old SSH, HTTP-only admin pages
@@ -129,7 +132,18 @@ cable.
   point uplink, and holds each link's recent peak so it doesn't blink. Without it, it counts the connections each device
   opened in the last hour from your router's firewall logs (see Supported routers).
 - **Drag** devices to arrange them (saved in your browser, **Reset** puts them back), pinch or use +/- to zoom, and use
-  the minimap. **Spread** off groups devices into boxes instead.
+  the minimap. In the Spread view switches, access points and the router can be dragged too, taking everything beneath
+  them along. **Spread** off groups devices into boxes instead. The map says how many devices it is drawing ("41 of 73").
+- **Virtual machines** are drawn under their host. LanPulse recognises VM network cards by their hypervisor's address
+  prefix (Proxmox, VMware, KVM, Hyper-V and others), and the Proxmox and VMware inventory below confirms the links. You
+  can also give a device the **VM host** role under **Set connection**.
+- **Non-UniFi access points and switches** (a TP-Link Archer in access point mode, a Dell switch): when one UniFi port is
+  shared by exactly one such device plus ordinary devices, those devices are drawn under it. If two share a port,
+  nothing is moved; use **Connected to**.
+- **Toolbar layout:** the topology toolbar bars can be dragged into the order you like (saved in your browser, with a
+  reset).
+- **UniFi rate limits:** fast 5-second refreshes run only while Traffic is on, and a gateway that answers "too many
+  requests" is reported as rate limiting, not as a wrong password.
 - **Focus** a device to light up its path to the internet. Color by device type, status, risk, zone, Wi-Fi signal or new
   devices. **Changes** lists what joined, left, moved or roamed.
 - **Export** to SVG, PNG (icons are left out), draw.io or CSV.
@@ -230,6 +244,10 @@ LanPulse does not automatically change firewall rules on other brands.
 ## Threats inside your network
 
 LanPulse watches ARP traffic (which every device broadcasts) and connections to its own server. It flags a device that looks up many addresses quickly (a network scan), claims to be your router (ARP spoofing), shares an IP with another device, or port-scans the LanPulse server. Honeypot hits and UDM IPS events from LAN addresses also appear here. Devices that legitimately scan, such as a phone running Fing, can be allowed from their device panel. Thresholds are in Settings > Threats.
+
+LanPulse also watches the TCP SYN traffic it can see for port scans against other LAN hosts and TCP host-discovery
+sweeps. These are listed under **Network > Activity > Security** with severity, source, target and time. Reserved and
+documentation address ranges are never counted as LAN targets.
 
 **Router impersonation.** LanPulse learns your router's hardware address from its own scans (never from traffic it
 overhears, which an attacker could send first) and then checks it on every sweep, in ARP traffic it sees, and in this
@@ -393,6 +411,17 @@ in the Vulnerabilities tab; detections with quality of detection 80 or higher ar
 you own: scans send many probes and can slow fragile or old devices. Existing installs need `sudo ./install.sh --upgrade`
 once so the install helper is set up.
 
+The Vulnerabilities tab has separate **Findings** and **OpenVAS scanner** views. LanPulse imports the complete OpenVAS
+result set across report pages. Results below the Confirmed threshold are kept and labelled with their confidence instead
+of being dropped, and duplicate CVE/port findings are merged while every source that reported them (NVD matching, nmap
+NSE, OpenVAS, Vulners, LanPulse signatures) is shown.
+
+**Remote Greenbone (experimental).** If the LanPulse box is too small for OpenVAS, Greenbone Community Edition can run on
+a separate Linux host. In **Settings > Scanner**, LanPulse makes its own SSH key, shows the remote host's fingerprint for
+you to trust explicitly, then installs, checks and removes Greenbone there over SSH with strict host-key checking. GMP is
+reached through an SSH tunnel to the remote host's loopback interface and is never exposed. The local scanner stays the
+default, and remote findings land in the same **Findings** view.
+
 LanPulse also ships curated signatures for classic lab flaws (vsftpd 2.3.4 backdoor, UnrealIRCd 3.2.8.1 backdoor, distccd,
 Samba usermap script, ProFTPD 1.3.3c, Java RMI, bindshell, DRb and r-services).
 
@@ -405,6 +434,10 @@ under Settings on that tab. Telnet, FTP, SMB, RDP and MySQL are on by default; S
 their ports free). Every connection is logged with the credentials tried. Hits are split into **internal** (a device
 on your LAN touched a decoy: likely compromised, alerts immediately) and **external**. External sensors, such as an
 ESP32 honeypot, can post events to `/api/honeypot/ingest` using the ingest key shown in settings.
+
+The red number on the Honeypot tab counts new internal hits since you last opened the view, and clears when you open it.
+LanPulse's own nmap scans of a sensor are tagged **LanPulse's own scan** and are not counted as hits. If an internal
+address touches a decoy on purpose (a monitoring box, say), open it and choose **Expected, don't flag it**.
 
 The honeypot is low-interaction: it speaks just enough of each protocol to collect logins, never gives a shell or real
 access, caps its logging under floods and escapes everything it records.
@@ -494,7 +527,14 @@ and the AI malware analyst sees the rewritten script, its downloads and the arch
 Command output that can only be known by running something (`$(...)`, backticks) is left as written. Archives never touch
 the disk, so member names such as `../../etc/cron.d/x` can't land anywhere. Archive size fields are not trusted: unpacking
 stops at 200 files, 20 MB per file, 64 MB in total, three levels and 15 seconds, and decompression bombs are flagged.
-Password-protected members are listed, not opened.
+Password-protected members are listed, not opened. A gzip, bzip2 or xz capture that was cut off, damaged partway or
+padded with extra bytes is analysed as far as it unpacks and marked **Partial** in **Captured files**, with a note saying
+why, since the start of a payload is still evidence.
+
+Scoring tells real installers from droppers: printed advice (`echo "Run: curl ... | bash"`), ordinary shell such as
+colour codes and loops, and routine install steps don't count as malicious. A script with several installer traits and
+none of the warning signs (reverse shell, miner, planted SSH key, log wiping and others) has its routine steps capped,
+and **Why this score?** says so.
 
 ![A captured dropper script rewritten, with each hiding trick undone and the builds it downloads for each processor](docs/images/dropper_script.png)
 
@@ -514,7 +554,11 @@ queued, with a search box and filters (score 60+, YARA match, AI report, decrypt
 one to see its **Ghidra** and **AI analyst** tabs. A file's own report under **Captured files** is split into **Summary**,
 **Indicators** and **File** tabs and links to its deep analysis at the bottom. Every file has a **Report** button that opens
 a printable analysis report (PDF too, when the server can make one) with the static triage, indicators, Ghidra results,
-the AI investigation and the decompiled code; it is also in the Reports menu while the file is open.
+the AI investigation and the decompiled code; it is also in the Reports menu while the file is open. The report starts
+with **what to do**, written by LanPulse from the evidence alone with no AI involved (addresses and domains to block,
+device logins to change, how Mirai-style bots are cleared, what to search a real device for). The AI analyst's own
+suggestions are listed separately, marked as AI-generated, and any port, path or host in them that isn't in the evidence is
+flagged. Indicators include the file's SHA-256, SHA-1 and MD5.
 
 ![Honeypot > Artifacts > Deep analysis: the list of analyzed programs and a Mirai bot's Ghidra tab](docs/images/deep_analysis.png)
 
@@ -548,7 +592,9 @@ and defensive actions. The investigator reads a decrypted Mirai string table fir
 by what it does (`FUN_00008218 (C2 connect loop)`), keeps high confidence for what it read directly, and gives a
 port only when it sees one used as a port. The report is shown formatted, with the steps folded underneath, and finished
 investigations are saved with the Ghidra report, so they survive restarts and updates. The tools are read-only and fixed: the model only chooses which one to run and with what checked
-arguments, and **it never runs the sample or any code the model writes**. A run stops after 14 steps, 15 minutes or about
+arguments, and **it never runs the sample or any code the model writes**. While it runs, the view shows what the model is
+doing (waiting for its first answer, thinking, writing its next move, running a tool, checking claims) and how long it has
+taken, and **Stop investigating** stops the model at once. A run stops after 14 steps, 15 minutes or about
 120,000 tokens, and you can stop it any time. It uses the AI provider and API key you set up for the analyst; hosted
 providers need the same cloud-evidence consent as the other AI features, and honeypot sessions and captured credentials
 are not sent in this mode.
@@ -566,6 +612,11 @@ match. The same rules cover Windows, Go and Linux programs and behaviours such a
 credential theft, mining and spreading. The model then re-checks each claim against only its cited evidence. Confidence
 can only go down, never up, and analysis runs at temperature 0. Details are in
 [docs/ai-security-agent.md](docs/ai-security-agent.md).
+
+**Processors Ghidra can't read.** LanPulse checks which ELF processors the installed Ghidra can load before it starts.
+For anything else, such as a Mirai build for ARCompact, it says so plainly and marks the file **CPU not supported**;
+static analysis and the AI analyst still work. When Ghidra stops without a report, LanPulse reads its log and names the
+cause.
 
 **Safety.** Ghidra only reads the file; nothing is executed or emulated. The web process never runs Ghidra itself. Each
 analysis is a sandboxed systemd service with no network, no root powers, a read-only system, only its own job folder
@@ -619,6 +670,30 @@ LanPulse cross-references your devices' **outbound** connections (from the firew
 list of known botnet command-and-control servers (free, no key). If one of your own devices connects out to a known C2, it's
 flagged as **possibly compromised** — the strongest signal here that a device is infected. Most tools only watch inbound
 attacks; this catches an already-infected device phoning home.
+
+## Smart detection
+
+Detection stays rule- and statistics-based, so every flag says why it was raised. AI only writes the summary you read.
+
+- **Device fingerprinting.** Each device shows what it is and what it does (a VM host, a virtual machine, a DNS filter, a
+  smart-home hub, a camera, a personal device…), how sure LanPulse is (confirmed, likely, weak) and every clue behind it:
+  MAC vendor and virtual network cards, open ports and OS from nmap, DHCP and mDNS names, and its traffic. A **Device
+  roles** list in the sidebar filters the map to one kind of device.
+- **Normal behaviour per device.** LanPulse learns each device's usual internet destinations, ports, DNS names, active
+  hours and connection volume from the router log and DNS. After a learning period (10 days by default, 7 or 14 in
+  Settings > Alerts) it flags big departures: a new suspicious port, a quiet device reaching a new network, activity at
+  an unusual hour, a volume spike or scan-like behaviour. **Mark as normal** adds it to the device's pattern. Laptops and
+  phones that visit new places every day are only flagged for bursts.
+- **Incidents.** Related warnings about one device (unusual behaviour, inside-network detections, honeypot hits, malware
+  DNS lookups, connections to botnet servers or attackers, captured files) are grouped into one incident with a 0-100
+  score and its evidence. **Explain with AI** writes a plain-English "what happened and what to do". Suggested steps are
+  suggestions only: LanPulse never blocks or changes anything by itself. One alert is sent per incident, at the score you
+  choose; unusual behaviour never alerts on its own.
+- **Muting a device.** The device panel's **Mute alerts** button keeps a device that is noisy on purpose (such as a
+  honeypot) out of Needs attention, Incidents, the counters and alert messages. It is still scanned and everything is
+  still recorded.
+
+LanPulse's own traffic is never profiled. Everything is kept in one small file (`smart.db`) with fixed size and age caps.
 
 ## Behavior anomalies
 
