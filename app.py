@@ -77,7 +77,7 @@ from networks import discover_host_networks, routed_ip_sweep
 from network_policy import reconcile_networks
 from network_diagnostics import successful_scan, failed_scan, paused_scan
 
-VERSION = "1.39.83"
+VERSION = "1.39.84"
 
 from concurrent.futures import ThreadPoolExecutor as _Pool
 ALERT_POOL = _Pool(max_workers=4, thread_name_prefix="lanpulse-alert")   # alerts can be raised from any thread, so they don't depend on the event loop
@@ -2695,7 +2695,7 @@ def build_app(nm: LanPulse) -> FastAPI:
                                      "kind": "direct", "scan_method": "arp", "source": "demo"}], "conflicts": []}
                      if nm.args.demo else discover_host_networks())
         managed = reconcile_networks(inventory, sysset.get("networks", []),
-                                      sysset.get("iface", ""), sysset.get("subnet", ""))
+                                      nm.net.get("iface", ""), nm.net.get("subnet", ""))
         from network_policy import scan_eligibility
         gate = scan_eligibility(managed, inventory)
         status_by_id = {row["id"]: row for row in [*gate["eligible"], *gate["unavailable"]]}

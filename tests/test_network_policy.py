@@ -18,6 +18,23 @@ class ManagedNetworkPolicyTests(unittest.TestCase):
         self.assertFalse(route["enabled"])
         self.assertEqual(route["status"], "approval-required")
 
+    def test_narrower_settings_subnet_keeps_being_scanned(self):
+        # Before multi-network support a /16 interface was swept as the /24 from Settings > System (or the
+        # automatic /24). That sweep must continue instead of finding no eligible network at all.
+        wide = {"networks": [{"id": "net-wide", "cidr": "192.168.0.0/16", "iface": "eth0", "kind": "direct",
+                              "scan_method": "arp", "source": "interface", "gateway": "192.168.0.1"}]}
+        gate = scan_eligibility(reconcile_networks(wide, [], "eth0", "192.168.0.0/24"), wide)
+        self.assertEqual([(x["cidr"], x["scan_method"], x["iface"]) for x in gate["eligible"]],
+                         [("192.168.0.0/24", "arp", "eth0")])
+        # A subnet on another interface, or one outside the interface's network, is not invented.
+        self.assertEqual(scan_eligibility(reconcile_networks(wide, [], "eth1", "192.168.0.0/24"), wide)["eligible"], [])
+        self.assertEqual(scan_eligibility(reconcile_networks(wide, [], "eth0", "10.0.0.0/24"), wide)["eligible"], [])
+        # Once the person saves the range themselves, their entry wins and no second copy appears.
+        saved = [{"id": "manual-x", "cidr": "192.168.0.0/24", "iface": "eth0", "source": "manual",
+                  "approved": True, "enabled": True}]
+        rows = reconcile_networks(wide, saved, "eth0", "192.168.0.0/24")
+        self.assertEqual(sum(1 for x in rows if x["cidr"] == "192.168.0.0/24"), 1)
+
     def test_reconcile_keeps_disappeared_approved_network_visible_as_unavailable(self):
         saved = [{"id": "net-route", "cidr": "10.20.0.0/16", "iface": "eth0", "source": "route",
                   "approved": True, "enabled": True}]
