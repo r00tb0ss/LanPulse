@@ -36,6 +36,26 @@ class SshTargetValidation(unittest.TestCase):
                 self.tunnel._ssh_base(host, user, 22)
 
 
+class HostKeyChoice(unittest.TestCase):
+    KEYS = ["[h]:22 ssh-rsa AAAArsa", "[h]:22 ecdsa-sha2-nistp256 AAAAecdsa", "[h]:22 ssh-ed25519 AAAAed"]
+
+    def test_same_key_is_offered_whatever_order_keyscan_prints(self):
+        # ssh-keyscan prints a server's keys in arrival order, which changes between calls. Inspect and the
+        # confirm step must pick the same key, or trusting always fails with "the host key changed".
+        with tempfile.TemporaryDirectory() as d:
+            tunnel = R.SshTunnel(d)
+            tunnel._paths()
+            picked = set()
+            for order in (self.KEYS, self.KEYS[::-1], self.KEYS[1:] + self.KEYS[:1]):
+                def fake_run(cmd, **kw):
+                    if cmd[0] == "ssh-keyscan":
+                        return subprocess.CompletedProcess(cmd, 0, "# banner\n" + "\n".join(order) + "\n", "")
+                    return subprocess.CompletedProcess(cmd, 0, "256 SHA256:x", "")
+                with patch.object(R.subprocess, "run", side_effect=fake_run):
+                    picked.add(tunnel.inspect_host_key("h", 22)["candidate"])
+            self.assertEqual(picked, {"[h]:22 ssh-ed25519 AAAAed"})
+
+
 class RemoteInstallerScript(unittest.TestCase):
     def test_script_parses(self):
         subprocess.run(["bash", "-n", str(SCRIPT)], check=True)
