@@ -276,6 +276,32 @@ def check_pan_hides_then_restores(page, problems):
 
 
 
+def check_feed_groups(page, problems):
+    """Grouped live-feed rows ("+" rows) keep their full height, expand when clicked, and open the IP panel."""
+    page.set_viewport_size({"width": 1400, "height": 900})
+    page.goto(BASE, wait_until="domcontentloaded")
+    page.wait_for_selector("#vNet", timeout=20000)
+    page.evaluate("() => document.getElementById('vThreat').click()")
+    page.wait_for_timeout(2500)
+    rows = page.evaluate("""() => [...document.querySelectorAll('#tFeed details.fi-group')].map((d) =>
+      [Math.round(d.getBoundingClientRect().height), d.scrollHeight])""")
+    if not rows:
+        problems.append("[live feed] the demo feed has no grouped rows to check")
+        return
+    squashed = [r for r in rows if r[0] + 2 < r[1]]
+    if squashed:
+        problems.append(f"[live feed] {len(squashed)} grouped row(s) are squashed below their content height {squashed[:3]}")
+    page.evaluate("() => document.querySelector('#tFeed details.fi-group > summary').click()")
+    page.wait_for_timeout(800)
+    got = page.evaluate("""() => { const d = document.querySelector('#tFeed details.fi-group');
+      return {open: d.open, items: d.querySelector('.fi-group-items').getBoundingClientRect().height,
+              panel: document.getElementById('panel').classList.contains('open')}; }""")
+    if not got["open"] or got["items"] < 20:
+        problems.append(f"[live feed] clicking a grouped row's + did not show its attempts ({got})")
+    if not got["panel"]:
+        problems.append("[live feed] clicking a grouped row did not open the IP panel")
+
+
 def check_colours_and_ips(page, problems):
     """Map colours: attackers red, known scanners yellow, device data blue, all named in the legend. IPs never wrap."""
     page.set_viewport_size({"width": 1280, "height": 900})
@@ -496,6 +522,7 @@ def main() -> int:
                 check_pan_hides_then_restores(page, problems)
                 check_arcs_leave_no_ghosts(page, problems)
                 check_colours_and_ips(page, problems)
+                check_feed_groups(page, problems)
                 check_contrast(page, problems)
                 browser.close()
         finally:

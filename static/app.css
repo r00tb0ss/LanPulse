@@ -288,6 +288,9 @@ body.mode-threats .net-only,body.mode-threats #btnSidebar{display:none!important
 .t-card h4 .muted{text-transform:none;letter-spacing:0;font-weight:400}
 .t-feed{max-height:440px}
 .feed{overflow-y:auto;flex:1;display:grid;gap:2px;align-content:start;margin:0 -6px}
+/* Rows keep their full height: a grouped row (details, overflow:hidden) has no automatic minimum height, so in a
+   height-limited grid its track shrank to nothing and the row showed only a sliver with an unclickable + . */
+.feed{grid-auto-rows:max-content}
 .fi{display:grid;grid-template-columns:auto 1fr auto;gap:2px 10px;padding:7px 8px;border-radius:9px;cursor:pointer;
   border-left:3px solid var(--blocked);background:transparent;text-align:left;border-top:0;border-right:0;border-bottom:0;width:100%}
 .fi:hover{background:var(--panel2)}
