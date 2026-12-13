@@ -25,8 +25,30 @@ class Signatures(unittest.TestCase):
         self.assertEqual(signatures.msf_for_cve("CVE-1-1"), [])
         self.assertEqual(signatures.msf_for_cve("CVE-2012-1823")[0][0], "exploit/multi/http/php_cgi_arg_injection")
         self.assertEqual(signatures.msf_for_finding("Apache Tomcat Ghostcat")[0][0], "auxiliary/admin/http/tomcat_ghostcat")
-        self.assertEqual(signatures.msf_for_finding("Distributed Ruby (dRuby/DRb) Multiple RCE Vulnerabilities")[0][0], "exploit/linux/misc/drb_remote_codeexec")
+        # Metasploit has no DRb module any more (exploit/linux/misc/drb_remote_codeexec isn't in its source)
+        self.assertEqual(signatures.msf_for_finding("Distributed Ruby (dRuby/DRb) Multiple RCE Vulnerabilities"), [])
         self.assertEqual(signatures.msf_for_finding("PostgreSQL Default Credentials")[0][0], "auxiliary/scanner/postgres/postgres_login")
+
+
+class MetasploitCheck(unittest.TestCase):
+    def test_only_modules_in_metasploit_source(self):
+        import types
+        import vulns
+        v = types.SimpleNamespace(msf_known={f"auxiliary/x/m{i}": ["2026-01-01", f"/modules/auxiliary/x/m{i}.rb"] for i in range(1200)})
+        v.msf_known["exploit/linux/ssh/real"] = ["2026-11-23", "/modules/exploits/linux/ssh/real.rb"]
+        got = vulns.VulnScanner.check_msf(v, [["exploit/linux/ssh/real", "Real", 600], ["exploit/linux/misc/gone", "Gone", 0], "junk"])
+        self.assertEqual(got, [["exploit/linux/ssh/real", "Real", 600, "2026-11-23", "/modules/exploits/linux/ssh/real.rb"]])
+        # before the module list has downloaded, LanPulse's own short list is kept as is
+        v.msf_known = {}
+        self.assertEqual(vulns.VulnScanner.check_msf(v, [["exploit/a/b", "B", 0]]), [["exploit/a/b", "B", 0]])
+        # every module LanPulse names itself must exist in Metasploit (checked against a downloaded list when present)
+        import os, json
+        meta = os.environ.get("MSF_META_JSON")
+        if meta:
+            full = {m["fullname"] for m in json.load(open(meta)).values()}
+            mine = {m for _, _, _, _, _, _, _, _, m in signatures.SIGNATURES if m} | {m for m, _ in signatures._EXTRA_MSF.values()} \
+                | {m for _, m, _ in signatures._FINDING_MSF}
+            self.assertEqual(sorted(mine - full), [])
 
 
 class OpenVASResults(unittest.TestCase):

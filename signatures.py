@@ -47,7 +47,7 @@ SIGNATURES = [
     ("drb", r"drb", r"", None, "", 9.0,
      "Ruby DRb service exposed",
      "An exposed Ruby DRb (distributed Ruby) service accepts remote method calls and can be made to run commands.",
-     "exploit/linux/misc/drb_remote_codeexec"),
+     ""),
     ("rservices", r"exec|login|shell", r"rexecd|rlogind|rshd|netkit-rsh", None, "", 7.5,
      "r-services (rsh/rlogin/rexec) exposed",
      "These legacy services send passwords and commands unencrypted and trust the connecting host's name.",
@@ -112,7 +112,6 @@ def match_device(d: dict) -> list[tuple[int, dict]]:
 # Specific OpenVAS findings without CVE references; caller restricts these to confirmed results.
 _FINDING_MSF = [
     (re.compile(r"\bghostcat\b", re.I), "auxiliary/admin/http/tomcat_ghostcat", "Apache Tomcat AJP file read (Ghostcat)"),
-    (re.compile(r"distributed ruby|\bd[r]?b\b", re.I), "exploit/linux/misc/drb_remote_codeexec", "Distributed Ruby remote code execution"),
     (re.compile(r"php.*cgi|cgi.*php", re.I), "exploit/multi/http/php_cgi_arg_injection", "PHP CGI argument injection"),
     (re.compile(r"postgresql default credentials", re.I), "auxiliary/scanner/postgres/postgres_login", "PostgreSQL Login Utility"),
     (re.compile(r"vnc brute force login", re.I), "auxiliary/scanner/vnc/vnc_login", "VNC Authentication Scanner"),

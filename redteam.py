@@ -240,7 +240,8 @@ def resource_script(targets_by_device: list[tuple[dict, list[dict]]]) -> str:
            f"# Generated {time.strftime('%Y-%m-%d %H:%M')}. Run with:  msfconsole -r lanpulse.rc",
            "# LanPulse did not run anything. Each module below is pre-configured; the 'run' line is commented out.",
            "# Review every command, confirm the target is yours and in scope, then uncomment 'run' to fire it.",
-           "# Only use this against systems you own or are explicitly authorised to test.", ""]
+           "# Only use this against systems you own or are explicitly authorised to test.",
+           "# Every module is in Metasploit's current source. If msfconsole says one is not found, run msfupdate first.", ""]
     n = 0
     for d, targets in targets_by_device:
         if not targets:

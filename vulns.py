@@ -306,6 +306,8 @@ class VulnScanner:
         self.match_memo: dict[tuple, set] = {}      # (vendor, product, version, fetched) -> matching CVE ids
         self.exploits: dict[str, dict] = {}         # CVE -> {"m": Metasploit modules, "e": Exploit-DB entries}
         self.exploits_loaded = 0.0
+        self.msf_known: dict[str, list] = {}        # Metasploit module name -> [last changed YYYY-MM-DD, source path]
+        self.msf_known_loaded = 0.0
         self.exploit_error = ""
         self.results: dict[str, list] = {}          # device id -> findings
         self.status = {"state": "idle", "error": "", "last_run": 0, "pending": 0, "products": 0, "no_cpe": 0}
@@ -346,15 +348,23 @@ class VulnScanner:
         """Which CVEs have a public exploit: Metasploit modules (rapid7/metasploit-framework module metadata, BSD-3)
         and Exploit-DB entries (files_exploits.csv). Downloaded weekly and boiled down to a small CVE index."""
         p = self.data_dir / "exploits.json"
+        known_p = self.data_dir / "msf_modules.json"
         try:
-            if force or not p.exists() or time.time() - p.stat().st_mtime > 7 * 86400:
+            # msf_modules.json came later than exploits.json: an install that has only the old file refreshes now
+            if force or not p.exists() or not known_p.exists() or time.time() - p.stat().st_mtime > 7 * 86400:
                 index: dict[str, dict] = {}
+                known: dict[str, list] = {}
                 errors = []
                 try:
                     with urllib.request.urlopen(urllib.request.Request(MSF_META, headers={"User-Agent": "LanPulse"}), timeout=120) as r:
                         meta = json.loads(r.read(80_000_000))
                     for mod in meta.values():
-                        if mod.get("type") not in ("exploit", "auxiliary"):
+                        if mod.get("type") not in ("exploit", "auxiliary", "post"):
+                            continue
+                        name = str(mod.get("fullname", ""))[:120]
+                        if name:
+                            known[name] = [str(mod.get("mod_time") or "")[:10], str(mod.get("path") or "")[:200]]
+                        if mod.get("type") == "post":
                             continue
                         refs = [x for x in mod.get("references") or [] if isinstance(x, str) and x.startswith("CVE-")]
                         for ref in refs:
@@ -376,6 +386,10 @@ class VulnScanner:
                                     [str(row.get("id", "")), (row.get("description") or "")[:160], row.get("verified") == "1"])
                 except (OSError, ValueError, urllib.error.URLError) as e:
                     errors.append(f"Exploit-DB list: {getattr(e, 'reason', e)}")
+                if len(known) > 1000:
+                    tmp = known_p.with_suffix(".tmp")
+                    tmp.write_text(json.dumps(known, separators=(",", ":")))
+                    tmp.replace(known_p)
                 if len(index) > 1000:
                     for v in index.values():
                         if "m" in v:
@@ -392,6 +406,31 @@ class VulnScanner:
                 self.exploits_loaded = p.stat().st_mtime
         except (OSError, ValueError):
             pass
+        try:
+            if known_p.exists() and known_p.stat().st_mtime != self.msf_known_loaded:
+                self.msf_known = json.loads(known_p.read_text())
+                self.msf_known_loaded = known_p.stat().st_mtime
+        except (OSError, ValueError):
+            pass
+
+    def check_msf(self, mods) -> list:
+        """Only Metasploit modules that exist in Metasploit's current source. LanPulse's own short list of well-known
+        modules (signatures.py) is checked too, so a module Rapid7 renamed or removed is never offered. Each kept
+        module gets [module, title, rank, last changed, source path], so the UI can link to the module and say how
+        new it is (a module added last month isn't in an msfconsole that hasn't been updated since)."""
+        known = self.msf_known
+        out = []
+        for m in mods or []:
+            if not isinstance(m, (list, tuple)) or not m or not isinstance(m[0], str):
+                continue
+            if len(known) > 1000:
+                info = known.get(m[0])
+                if not info:
+                    continue
+                out.append([m[0], m[1] if len(m) > 1 else "", m[2] if len(m) > 2 else 0, info[0], info[1]])
+            else:
+                out.append(list(m[:3]))
+        return out
 
     def cached(self, key: str):
         """(fetched time, CVE list) for one product. Parsed lists are kept in memory; the database is only
@@ -628,6 +667,8 @@ class VulnScanner:
                         kept["msf"] = f["msf"]
                     if not kept.get("edb") and f.get("edb"):
                         kept["edb"] = f["edb"]
+            for f in by_finding.values():
+                f["msf"] = self.check_msf(f.get("msf"))
             results[dev_id] = list(by_finding.values())
         self.results = results
         if alert:

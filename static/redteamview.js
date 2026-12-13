@@ -79,7 +79,7 @@ function msfPanelSection(ip, items) {
   for (const f of items) for (const m of (f.msf || [])) {
     const mod = Array.isArray(m) ? m[0] : "";
     if (mod && /^(auxiliary|exploit|post)\/[\w./-]+$/.test(mod) && !modules.has(mod))
-      modules.set(mod, { finding: f, title: Array.isArray(m) ? (m[1] || "") : "" });
+      modules.set(mod, { finding: f, title: Array.isArray(m) ? (m[1] || "") : "", m });
   }
   if (!modules.size) return "";
   const blocks = [...modules.entries()].map(([mod, item]) => {
@@ -88,9 +88,14 @@ function msfPanelSection(ip, items) {
     const cmd = lines.join("\n");
     return `<div class="msf-block"><div class="msf-top"><span class="mono" title="${esc(item.title)}">${esc(f.cve || f.software || "finding")}</span>
         <button class="linkbtn" data-msf="${esc(btoa(cmd))}"><i class="fa-regular fa-copy"></i>Copy</button></div>
-      <pre class="msf-cmd">${esc(cmd)}</pre></div>`;
+      <pre class="msf-cmd">${esc(cmd)}</pre>
+      ${item.m[4] && typeof msfRef === "function" ? `<div class="muted" style="font-size:11px">${msfRef(item.m)}${item.m[3] ? ` · changed ${esc(item.m[3])}` : ""}</div>` : ""}</div>`;
   }).join("");
+  const fresh = typeof msfRecent === "function" && [...modules.values()].some((i) => msfRecent(i.m[3]));
   return `<div class="p-sec"><h4>Metasploit modules (${modules.size})</h4>${blocks}
+    <p class="muted" style="font-size:11px;margin:6px 0 0">Every module here is in Metasploit's current source on GitHub (checked weekly).${fresh
+      ? " Some are new: if msfconsole says a module isn't found, your copy is older. Run <code>msfupdate</code> (on Kali: <code>sudo apt update &amp;&amp; sudo apt install metasploit-framework</code>)."
+      : " If msfconsole says one isn't found, update it with <code>msfupdate</code>."}</p>
     <div class="btns" style="margin-top:8px">
       <a class="btn" href="/api/export/metasploit.rc?device=${encodeURIComponent(selected)}"><i class="fa-solid fa-file-code"></i>Download .rc</a>
       <a class="btn" href="/api/export/nmap.xml?device=${encodeURIComponent(selected)}"><i class="fa-solid fa-file-export"></i>Nmap XML</a>
