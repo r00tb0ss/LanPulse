@@ -610,7 +610,7 @@ function renderFeed(list, full) {
     const e = events[0], reached = isReached(e);
     const target = e.lan_name ? esc(e.lan_name) : e.lan ? esc(e.lan) : e.action === "blocked" ? "blocked at router" : "your router";
     const gk = feedGroupKey(e);
-    return `<details class="fi-group ${reached ? "reached" : ""}" data-gk="${esc(gk)}"${openGroups.has(gk) ? " open" : ""}>
+    return `<details class="fi-group ${reached ? "reached" : ""}" data-gk="${esc(gk)}" data-ip="${esc(e.src)}"${openGroups.has(gk) ? " open" : ""}>
       <summary><span class="flag">${flagHtml(e.iso)}</span><span class="ip">${esc(e.src)}${isScanner(e) ? ` <span class="tagchip">${esc(e.tag.label)}</span>` : ""}${blockChip(e.src)}</span>
       <span class="when">${clock(e.t)}</span><span class="what"><b>${esc(e.service)}</b>${e.dport ? ` :${e.dport}` : ""} → <span class="tgt">${target}</span></span>
       <span class="fi-count">${fmtN(events.length)} attempts</span></summary>
@@ -1326,7 +1326,11 @@ function initThreatUI() {
     const r = await api(`/api/threats/summary?hours=${tHours}`, "GET");
     if (r) renderThreats(r, true);
   };
-  $("tFeed").addEventListener("click", (e) => { const b = e.target.closest(".fi"); if (b) openIp(b.dataset.ip); });
+  $("tFeed").addEventListener("click", (e) => {
+    // a single row opens the IP panel; a grouped row's summary opens it too, while the details element expands the group
+    const b = e.target.closest(".fi") || e.target.closest(".fi-group > summary")?.parentElement;
+    if (b) openIp(b.dataset.ip);
+  });
   $("mapCtrl").addEventListener("click", (e) => {
     const b = e.target.closest("button"); if (!b) return;
     ({in: () => zoomBy(1.6), out: () => zoomBy(1 / 1.6), reset: () => { $("tRegion").value = "world"; flyToRegion("world"); },
