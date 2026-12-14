@@ -1915,6 +1915,8 @@ def build_app(nm: LanPulse) -> FastAPI:
         model = str(body.get("model", ""))[:120] if isinstance(body, dict) else ""
         if isinstance(body, dict) and body.get("stop"):
             return await asyncio.to_thread(analyst.stop_ip_investigation, ip)
+        if isinstance(body, dict) and body.get("finish"):
+            return await asyncio.to_thread(analyst.finish_ip_investigation, ip)
         if isinstance(body, dict) and body.get("background"):
             # Runs in the background and is polled, so a slow local model shows progress instead of a spinner
             # and the browser's request never times out.

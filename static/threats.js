@@ -721,6 +721,12 @@ async function onThreatSummary(s) {
 let ipAiState = {ip: "", job: null};
 let ipAiPoll = null;
 
+/* A rough "time left" for many-part runs: minutes, or hours and minutes. */
+function ipAiEta(s) {
+  const m = Math.max(1, Math.round((Number(s) || 0) / 60));
+  return m < 60 ? m + " min" : Math.floor(m / 60) + " h " + String(m % 60).padStart(2, "0") + " min";
+}
+
 function ipAiDuration(s) {
   s = Math.max(0, Math.round(Number(s) || 0));
   return s < 60 ? s + "s" : Math.floor(s / 60) + "m " + String(s % 60).padStart(2, "0") + "s";
@@ -730,8 +736,10 @@ function ipAiDuration(s) {
 function ipAiPhase(j) {
   const t = ipAiDuration(j.phase_s), tok = (v) => Number(v || 0).toLocaleString();
   const part = /^chunk (\d+)\/(\d+)/.exec(j.step || "");
-  const where = part ? `Reading evidence part ${part[1]} of ${part[2]}: ` : /^combining/.test(j.step || "") ? "Combining its notes: " : "";
+  const eta = j.eta_s ? ` (about ${ipAiEta(j.eta_s)} left)` : (part && Number(part[2]) > 1 && !j.parts_done ? " (time estimate after the first part)" : "");
+  const where = part ? `Reading evidence part ${part[1]} of ${part[2]}${eta}: ` : /^combining/.test(j.step || "") ? "Combining its notes: " : "";
   if (j.stop) return "Stopping…";
+  if (j.finish && part) return `Finishing early: answering from the ${j.parts_done || 0} part${j.parts_done == 1 ? "" : "s"} already read…`;
   switch (j.phase) {
     case "collecting": return "Gathering the evidence LanPulse holds for this address…";
     case "waiting":
@@ -749,14 +757,21 @@ function ipAiLiveHtml(ip) {
   const running = j.state === "running";
   const meta = (j.local ? "Local AI" : "Provider") + " · " + esc(j.provider || "") + " · " + esc(j.model || "") +
     (j.elapsed_s != null && running ? " · " + ipAiDuration(j.elapsed_s) : "") +
-    (j.evidence_before_chars && j.evidence_chars ? ` · evidence ${Number(j.evidence_before_chars).toLocaleString()} → ${Number(j.evidence_chars).toLocaleString()} characters after merging repeats` : "");
+    (j.evidence_before_chars && j.evidence_chars ? ` · evidence ${Number(j.evidence_before_chars).toLocaleString()} → ${Number(j.evidence_chars).toLocaleString()} characters after merging repeats` : "") +
+    (Number(j.parts_total) > 1 ? ` · ${Number(j.parts_total).toLocaleString()} parts` : "");
   let html = '<div class="muted" style="font-size:11px;margin-bottom:6px">' + meta + "</div>";
   if (running) {
     html += '<p class="muted" aria-live="polite" style="font-size:12px;margin:0 0 8px"><i class="fa-solid fa-spinner fa-spin"></i> ' + ipAiPhase(j) + "</p>";
+    if (Number(j.parts_done) > 0 && Number(j.parts_done) < Number(j.parts_total) && !j.finish && !j.stop)
+      html += '<button class="btn" id="bIpAiFinish" style="margin:0 0 8px" title="Stop reading and write the answer from the parts already read. The answer says which parts it covers.">' +
+        '<i class="fa-solid fa-forward-step"></i>Answer now from the ' + Number(j.parts_done).toLocaleString() + " of " + Number(j.parts_total).toLocaleString() + " parts read</button>";
     if (j.draft) html += '<div style="white-space:pre-wrap;line-height:1.55;overflow-wrap:anywhere">' + esc(j.draft) + "</div>";
     return html;
   }
-  if (j.state === "partial" || j.state === "stopped")
+  if (j.finished_early)
+    html += '<div class="finding"><span class="sev medium">Early answer</span><span>Written from ' + Number(j.evidence_chunks || 0).toLocaleString() +
+      " of " + Number(j.parts_total || 0).toLocaleString() + " evidence parts; the rest was not read.</span></div>";
+  else if (j.state === "partial" || j.state === "stopped")
     html += '<div class="finding"><span class="sev medium">' + (j.state === "stopped" ? "Stopped" : "Partial") + "</span><span>" +
       (j.answer ? "This is what the AI finished before it " + (j.state === "stopped" ? "was stopped" : "went quiet") + ". It is incomplete." : "") + "</span></div>";
   if (j.answer) html += '<div style="white-space:pre-wrap;line-height:1.55;overflow-wrap:anywhere">' + esc(j.answer) + "</div>";
@@ -800,6 +815,16 @@ function ipAiShow(ip, job) {
     else if (ipAiState.ip === ip) ipAiPoll = setTimeout(() => ipAiShow(ip, ipAiState.job), 4000);
   }, 2000);
 }
+
+/* "Answer now": stop reading evidence parts and write the answer from those already read. */
+document.addEventListener("click", async (e) => {
+  const b = e.target.closest && e.target.closest("#bIpAiFinish");
+  if (!b || !ipAiState.ip) return;
+  b.disabled = true;
+  const ip = ipAiState.ip;
+  const s = await api("/api/threats/ip/" + encodeURIComponent(ip) + "/ai", "POST", {finish: true}, true);
+  if (s && !s.error) ipAiShow(ip, s);
+});
 
 async function runIpAi(d, question) {
   const running = ipAiState.ip === d.ip && ipAiState.job && ipAiState.job.state === "running";
