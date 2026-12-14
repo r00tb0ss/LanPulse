@@ -58,7 +58,7 @@ What is planned next, in the order it is likely to ship. Releases are small and 
   - beacon floods, probe-answering (karma) access points and authentication floods.
 - Sensor: an ESP32 needs no extra hardware (any board, including the Cheap Yellow Display). It joins your Wi-Fi, listens in promiscuous mode on that channel, and buffers what it heard if an attacker knocks it off. A Linux box with a monitor-mode USB adapter is the option for 5 GHz.
 - Alerts under a new "Wireless attacks" rule. Separate from nmap scanning, inside-the-LAN detection and smart detection, and changes none of them.
-- Open questions for when this is picked up: does b0ss have a monitor-mode USB adapter (the Pi Zero 2 W's built-in Wi-Fi can't do monitor mode without patched firmware), and are the access points on one 2.4 GHz channel or several (an ESP32 hears one channel, so one sensor per channel)?
+- Open questions for when this is picked up: is a monitor-mode USB adapter available (the Pi Zero 2 W's built-in Wi-Fi can't do monitor mode without patched firmware), and are the access points on one 2.4 GHz channel or several (an ESP32 hears one channel, so one sensor per channel)?
 - A working first version (backend, tab, ESP32 sketch, Linux sensor, tests) was built on 2026-12-14 and parked as a patch in the project files (`wifi-detection/`), not merged.
 
 ## Modular multi-protocol honeypots
