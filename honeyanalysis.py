@@ -213,7 +213,8 @@ def identify(data: bytes) -> dict:
 # ------------------------------------------------------------------ indicators inside text
 RE_URL = re.compile(r"(?:https?|ftp|tftp|stratum\+tcp|stratum\+ssl)://[^\s'\"<>\\|;()`{}]{4,200}", re.I)
 RE_IP = re.compile(r"(?<![\d.])(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)(?![\d.])")
-RE_DOMAIN = re.compile(r"\b(?:[a-z0-9][a-z0-9-]{0,40}\.){1,8}(?:com|net|org|ru|cn|xyz|top|info|io|biz|cc|tk|pw|su|me|co|in|de|eu|uk|nl|fr|br|ir|kr|jp|online|site|club|icu|shop|live|today|pro|ws|to)\b", re.I)
+RE_DOMAIN = re.compile(r"\b(?:[a-z0-9][a-z0-9-]{0,40}\.){1,8}(?:com|net|org|ru|cn|xyz|top|info|io|biz|cc|tk|pw|su|me|co|in|de|eu|uk|nl|fr|br|ir|kr|jp|online|site|club|icu|shop|live|today|pro|ws|to|"
+                       r"store|cloud|tech|space|fun|host|cyou|sbs|buzz|lol|win|vip|zone|click|link|monster|rest|bond|lat)\b", re.I)
 RE_EMAIL = re.compile(r"\b[a-z0-9._%+-]{2,40}@[a-z0-9.-]{3,60}\.[a-z]{2,10}\b", re.I)
 RE_XMR = re.compile(r"\b4[0-9AB][1-9A-HJ-NP-Za-km-z]{93}\b")
 RE_BTC = re.compile(r"\b(?:bc1[a-z0-9]{25,60}|[13][a-km-zA-HJ-NP-Z1-9]{25,34})\b")
@@ -246,6 +247,27 @@ def _script_credentials(text: str, limit: int = 20) -> list[dict]:
     return out
 
 
+_B58 = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
+
+
+def _btc_ok(addr: str) -> bool:
+    """A Bitcoin address that passes its own check: bech32 (bc1...) by shape, legacy ones by their base58 checksum.
+    A 32-character hex value such as an MD5 digest (3612f843...) can look like a legacy address but fails the check."""
+    if addr.startswith("bc1"):
+        return True
+    n = 0
+    for c in addr:
+        n = n * 58 + _B58.index(c)
+    raw = n.to_bytes(25, "big") if n.bit_length() <= 200 else b""
+    return len(raw) == 25 and hashlib.sha256(hashlib.sha256(raw[:21]).digest()).digest()[:4] == raw[21:]
+
+
+# XML namespace and schema hosts: an address inside xmlns="..." names a format, not a server the file talks to.
+NAMESPACE_HOSTS = frozenset({"schemas.xmlsoap.org", "www.w3.org", "w3.org", "schemas.microsoft.com", "purl.org",
+                             "xmlns.com", "ns.adobe.com", "schemas.openxmlformats.org", "schemas.android.com",
+                             "www.apple.com", "java.sun.com", "xml.apache.org", "docs.oasis-open.org"})
+
+
 def find_iocs(text: str, limit: int = 40) -> dict:
     """URLs, public IPs, domains, e-mails, wallets and SSH keys mentioned in a block of text."""
     def uniq(seq):
@@ -256,8 +278,9 @@ def find_iocs(text: str, limit: int = 40) -> dict:
                 out.append(x)
         return out[:limit]
 
-    urls = uniq(m.group().rstrip(".,)") for m in RE_URL.finditer(text))
-    url_hosts = {re.sub(r"^\w+(?:\+\w+)?://([^/:]+).*", r"\1", u) for u in urls}
+    urls = uniq(u for u in (m.group().rstrip(".,)") for m in RE_URL.finditer(text))
+                if re.sub(r"^\w+(?:\+\w+)?://(?:[^@/]*@)?([^/:]+).*", r"\1", u).lower() not in NAMESPACE_HOSTS)
+    url_hosts = {re.sub(r"^\w+(?:\+\w+)?://([^/:]+).*", r"\1", u) for u in urls} | NAMESPACE_HOSTS
     ips = uniq(m.group() for m in RE_IP.finditer(text) if _public_ip(m.group()))
     doms = uniq(m.group().lower() for m in RE_DOMAIN.finditer(text)
                 if not re.fullmatch(r"[\d.]+", m.group()))
@@ -267,7 +290,7 @@ def find_iocs(text: str, limit: int = 40) -> dict:
         "domains": [{"value": d, "defanged": defang(d)} for d in doms if d not in url_hosts][:limit],
         "emails": uniq(m.group() for m in RE_EMAIL.finditer(text)),
         "wallets": uniq([("Monero " + m.group()) for m in RE_XMR.finditer(text)] +
-                        [("Bitcoin " + m.group()) for m in RE_BTC.finditer(text)]),
+                        [("Bitcoin " + m.group()) for m in RE_BTC.finditer(text) if _btc_ok(m.group())]),
         "ssh_keys": uniq(m.group() for m in RE_SSHKEY.finditer(text)),
         "irc_servers": uniq(m.group().lower() for m in re.finditer(r"\b(?:[a-z0-9-]{1,63}\.){1,8}undernet\.org\b", text, re.I)),
         "irc_channels": uniq(m.group(1) for m in re.finditer(r"\bJOIN\s+(#[A-Za-z0-9_.-]+)", text, re.I)),
@@ -314,6 +337,7 @@ CMD_RULES = [
     ("cover-tracks", "Erases its tracks", "T1070.003", 25, r"history\s+-c|unset\s+HISTFILE|HISTSIZE=0|HISTFILE=/dev/null|rm\s+-r?f?\s+[^;]*(?:/var/log/?(?:\*|\s|$|;)|/var/log/(?:wtmp|btmp|lastlog|auth\.log|secure|messages|syslog|audit)|\.bash_history)|(?<![>&\d])>\s*/var/log/(?:wtmp|btmp|lastlog|auth\.log|secure|messages|syslog)|(?:^|[;&|]\s*)(?:sudo\s+)?(?:/usr/bin/)?shred\s+[-\w/~.$]"),
     ("iot-botnet-probe", "Probes for a router or IoT shell (botnet style)", "T1059.004", 20,
      r"busybox\s+[A-Za-z]{3,10}\b|^(enable|system|shell|linuxshell|sh)$|/bin/busybox"),
+    ("iot-exploit", "Carries exploits for routers or IoT devices", "T1190", 35, r"(?!)"),    # set by analyze_sample
     ("web-shell", "Runs commands sent to a web page (web shell)", "T1505.003", 50,
      r"\b(?:system|passthru|shell_exec|exec|popen|proc_open|pcntl_exec|eval|assert|create_function)\s*\(\s*(?:@?\s*(?:base64_decode|gzinflate|str_rot13|stripslashes|urldecode)\s*\(\s*)?@?\$_(?:GET|POST|REQUEST|COOKIE|SERVER|FILES)\b"),
     ("vendor-install-script", "Runs a vendor's install script from its website", "T1059.004", 10, r"(?!)"),  # classify_command
@@ -1029,10 +1053,56 @@ def _command_lines(text: str) -> list[str]:
 _MINER_POOL = re.compile(r"\b(?:c3pool\.(?:org|com)|supportxmr\.com|moneroocean\.stream|nanopool\.org|"
                          r"hashvault\.pro|herominers\.com|minexmr\.com|2miners\.com|unmineable\.com|f2pool\.com|xmrpool\.eu)\b", re.I)
 
+# Exploits for routers, cameras and DVRs that IoT bots carry to spread: (name, pattern). Each request is specific to
+# one device's flaw, so finding it means the file attacks that device. A program that carries one is a spreader.
+IOT_EXPLOITS = [
+    ("Huawei HG532 router, CVE-2017-17215", r"/ctrlt/DeviceUpgrade_1"),
+    ("Realtek SDK miniigd UPnP, CVE-2014-8361", r"/picsdesc\.xml[\s\S]{0,400}?AddPortMapping|NewInternalClient>`"),
+    ("Dasan GPON router, CVE-2018-10561/10562", r"/GponForm/diag_Form"),
+    ("D-Link HNAP, CVE-2015-2051", r"/HNAP1/?[\s\S]{0,300}?SOAPAction[^\n]{0,80}(?:GetDeviceSettings|`|\$\()"),
+    ("Netgear setup.cgi command injection", r"setup\.cgi\?next_file=netgear\.cfg&todo=syscmd"),
+    ("ThinkPHP 5 remote code execution", r"invokefunction&function=call_user_func_array"),
+    ("JAWS web server DVR shell", r"/shell\?cd\+/tmp"),
+    ("Linksys E-series tmUnblock.cgi", r"tmUnblock\.cgi"),
+    ("ZyXEL ViewLog.asp, CVE-2017-18368", r"/cgi-bin/ViewLog\.asp[\s\S]{0,300}?remote_host"),
+    ("MVPower DVR shell", r"/shell\?(?:cd|wget|busybox)"),
+    ("Eir D1000 TR-064, CVE-2016-10372", r"urn:dslforum-org:service:Time:1[\s\S]{0,300}?NewNTPServer1>`"),
+    ("Zyxel/Vacron/LILIN command injection", r"board\.cgi\?cmd=|/cgi-bin/supervisor/CloudSetup\.cgi"),
+]
+_IOT_EXPLOITS = [(n, re.compile(p, re.I)) for n, p in IOT_EXPLOITS]
+IOT_ARCHES = ("MIPS", "ARM", "SuperH", "PowerPC", "m68k", "SPARC")
+
+
+def iot_exploits(text: str) -> list[str]:
+    """Names of the known router and IoT exploits whose requests appear in the text."""
+    return [n for n, rx in _IOT_EXPLOITS if rx.search(text)]
+
+
 # The lowest score of a file named as a known family: the top of the dashboard's "high" band starts at 60.
 FAMILY_SCORE_FLOOR = 60
 # Labels that describe what a script does to other malware rather than name a family of its own.
 FLOORLESS_FAMILIES = frozenset({"Miner-related cleanup / competitor removal"})
+
+
+REPUTATION_SCORE = 75
+REPUTATION_LABEL = "Known malware (MalwareBazaar)"
+
+
+def apply_reputation(a: dict) -> dict:
+    """Lift a stored analysis to REPUTATION_SCORE when MalwareBazaar has this exact file under a malware name. An exact
+    SHA-256 match is someone else's confirmed sample, stronger than anything read from the strings. Idempotent."""
+    mb = a.get("malwarebazaar") if isinstance(a.get("malwarebazaar"), dict) else {}
+    sig = str(mb.get("signature") or "").strip()
+    ev = [e for e in a.get("score_evidence") or [] if e.get("label") != REPUTATION_LABEL]
+    base = sum(int(e.get("points") or 0) for e in ev) if len(ev) != len(a.get("score_evidence") or []) else int(a.get("score") or 0)
+    if mb.get("status") == "found" and sig and base < REPUTATION_SCORE:
+        ev.append({"label": REPUTATION_LABEL, "points": REPUTATION_SCORE - base, "confidence": "confirmed",
+                   "source": "MalwareBazaar", "explanation": f"MalwareBazaar has this exact file (same SHA-256) as {sig[:60]}."})
+        a["score"] = REPUTATION_SCORE
+    else:
+        a["score"] = min(100, base)
+    a["score_evidence"] = ev
+    return a
 
 
 def _rules_version() -> str:
@@ -1080,9 +1150,33 @@ def analyze_sample(data: bytes, nested: bool = False, children: list | None = No
         family_text = _QUOTED.sub('""', family_text)
         notes.append("Detection rules (YARA, Sigma or Snort): the malware names and commands quoted in them are what "
                      "they look for, so they are not counted as this file's behaviour.")
+    xor_tables, hidden_strings = [], ""
+    if ident["kind"] in ("elf", "pe", "data"):
+        xor_tables = staticlook.xor_tables(data)
+        hidden_strings = "\n".join(x for t in xor_tables for x in t["strings"])
+        for t in xor_tables:
+            notes.append(f"Hides {len(t['strings'])} strings with a one-byte XOR (key 0x{t['key']:02x}), the way Mirai and its "
+                         f"forks hide their C2 name, passwords and paths. Decoded: " + ", ".join(t["strings"][:12])
+                         + ("…" if len(t["strings"]) > 12 else ""))
+    if ident["kind"] in ("script", "text", "web"):
+        # In text, only a line that sends the request counts; a note or an IDS rule that names the path does not.
+        exploits = iot_exploits("\n".join(ln for ln in family_text.splitlines()
+                                          if re.search(r"\b(?:curl|wget|nc|ncat|printf|echo|POST|GET)\b|socket", ln)))
+    else:
+        exploits = iot_exploits(blob + "\n" + hidden_strings)
     families.extend(family_hints(family_text, executable_iot_elf=bool(
         ident["kind"] == "elf" and ident.get("loadable") and ident.get("arch") in ("MIPS", "ARM", "SuperH", "PowerPC", "m68k", "SPARC")
     )))
+    if hidden_strings:
+        # Mirai forks often list rival bots' commands (KILLATTK) to kill them, so a Gafgyt word in the hidden table is
+        # a kill target, not a second family.
+        families.extend(f for f in family_hints(hidden_strings) if f not in families and f != "Gafgyt / Bashlite-style botnet")
+    bots = {"Mirai-style IoT botnet", "Gafgyt / Bashlite-style botnet", "IRC-controlled Linux botnet", "XorDDoS-style Linux DDoS bot"}
+    if (xor_tables or exploits and ident["kind"] == "elf" and ident.get("arch") in IOT_ARCHES and not bots & set(families)) \
+            and "Mirai-style IoT botnet" not in families:
+        # An XOR string table is how Mirai hides its configuration; router exploits in a router-CPU program are how
+        # Mirai-style bots spread. Either is family-specific behaviour, not a word in the strings.
+        families.insert(0, "Mirai-style IoT botnet")
     script_tags, script_analysis, deob, archive, archive_files = {}, {}, None, None, []
     tagged_lines: list[dict] = []
     readable, cmd_lines = "", []
@@ -1139,6 +1233,8 @@ def analyze_sample(data: bytes, nested: bool = False, children: list | None = No
     elif ident["kind"] == "archive" and not nested:
         archive, archive_files = _archive_summary(data, children)
     tags = list(script_tags.get("tags", []))
+    if exploits and "iot-exploit" not in tags:
+        tags.append("iot-exploit")
     if "Cryptocurrency miner" in families and script_analysis:
         # A script that only names a miner to kill it is not a miner, but a miner's own pool configuration is.
         miner_config = (re.search(r'"pools"\s*:\s*\[', blob) is not None or RE_XMR.search(family_text) is not None
@@ -1153,6 +1249,17 @@ def analyze_sample(data: bytes, nested: bool = False, children: list | None = No
     evidence = [{"label": TAG_INFO[t]["label"], "points": TAG_INFO[t]["weight"], "confidence": "heuristic",
                  "source": "command patterns", "explanation": f"Matches the {TAG_INFO[t]['attack']} pattern."}
                 for t in script_tags.get("tags", []) if t in TAG_INFO]
+    if exploits:
+        pts = TAG_INFO["iot-exploit"]["weight"] if "iot-exploit" not in script_tags.get("tags", []) else 0
+        evidence.append({"label": "Router / IoT exploits", "points": pts, "confidence": "heuristic", "source": "text inside the file",
+                         "explanation": "Carries the request that exploits: " + "; ".join(exploits[:5])
+                                        + ". Bots send these to other devices to spread (T1190)."})
+        score = min(100, score + pts)
+    if xor_tables:
+        evidence.append({"label": "Hidden XOR string table", "points": 15, "confidence": "heuristic", "source": "byte patterns",
+                         "explanation": "Strings such as " + ", ".join(xor_tables[0]["words"][:6]) + " are stored XORed with "
+                                        f"0x{xor_tables[0]['key']:02x} so they don't show as plain text, as Mirai does (T1027)."})
+        score = min(100, score + 15)
     if ident["kind"] in ("elf", "pe"):
         if score < 40:
             evidence.append({"label": "Executable program", "points": 40 - score, "confidence": "heuristic", "source": "file type",
@@ -1240,6 +1347,8 @@ def analyze_sample(data: bytes, nested: bool = False, children: list | None = No
             _merge_iocs(iocs, a["iocs"])
     else:
         iocs = script_analysis.get("iocs", find_iocs(blob))
+        if hidden_strings:
+            _merge_iocs(iocs, find_iocs(hidden_strings))
     out = {**h, "size": len(data), "kind": ident["kind"], "type": ident["detail"], "arch": ident.get("arch", ""),
            "entropy": ent, "families": families, "notes": notes, "tags": tags, "score": score, "rules_version": RULES_VERSION,
            "score_evidence": evidence,
@@ -1250,6 +1359,10 @@ def analyze_sample(data: bytes, nested: bool = False, children: list | None = No
         out["deobfuscation"] = deob
     if tagged_lines:
         out["tagged_lines"] = tagged_lines
+    if xor_tables:
+        out["xor_tables"] = xor_tables
+    if exploits:
+        out["exploits"] = exploits
     if archive:
         out["archive"] = archive
     return out
@@ -1840,6 +1953,7 @@ class HoneyAnalysis:
                     for k in ("yara", "malwarebazaar", "from_archives"):
                         if k in prev:
                             a[k] = prev[k]
+                    apply_reputation(a)
                     self.db.execute("UPDATE samples SET analysis=? WHERE sha256=?", (json.dumps(a), sha))
                     self.db.commit()
                 done += 1
@@ -2594,6 +2708,15 @@ class HoneyAnalysis:
                 self.db.execute("UPDATE samples SET analysis=? WHERE sha256=?", (json.dumps(a), sha))
                 self.db.commit()
         a["malwarebazaar"] = cached_mb or {"status": "not_configured"}
+        before = a.get("score")
+        apply_reputation(a)
+        if scan_yara and stored and a.get("score") != before and cached_mb.get("status") == "found":
+            with self.lock:                                 # so the file list shows the same score
+                row = self.db.execute("SELECT analysis FROM samples WHERE sha256=?", (sha,)).fetchone()
+                if row:
+                    saved = apply_reputation({**json.loads(row[0] or "{}"), "malwarebazaar": cached_mb})
+                    self.db.execute("UPDATE samples SET analysis=? WHERE sha256=?", (json.dumps(saved), sha))
+                    self.db.commit()
         ghidra = getattr(self.nm, "ghidra", None)
         a["ghidra"] = ghidra.evidence(sha) if ghidra is not None else None
         if isinstance(a.get("archive"), dict):              # members kept as samples of their own can be opened
@@ -2683,6 +2806,7 @@ class HoneyAnalysis:
                 analysis["yara"] = cached
             if isinstance(previous.get("malwarebazaar"), dict):
                 analysis["malwarebazaar"] = previous["malwarebazaar"]
+                apply_reputation(analysis)
             if isinstance(previous.get("from_archives"), list):
                 analysis["from_archives"] = previous["from_archives"]
             if kind == "elf":

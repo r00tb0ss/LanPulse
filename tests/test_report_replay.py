@@ -12,6 +12,7 @@ claims LanPulse deliberately holds back, such as a family named only by the file
 Run `python tests/test_report_replay.py` for the table. Add a case whenever a real report gets something wrong."""
 import json
 import pathlib
+import struct
 import sys
 import unittest
 
@@ -30,8 +31,13 @@ def replay(path: pathlib.Path) -> list[dict]:
     sample = dict(case.get("sample") or {})
     if case.get("script"):
         sample = {**honeyanalysis.analyze_sample(case["script"].encode()), **sample}
+    if case.get("elf_strings"):                     # a header plus the program's strings: inert, analysed again here
+        head = b"\x7fELF\x01\x01\x01" + b"\x00" * 9 + struct.pack("<HHIIIIIHHHHHH", 2, case.get("elf_machine", 8), 1,
+                                                                 0x8000, 52, 0, 0, 52, 32, 0, 40, 0, 0)
+        blob = head + b"\x00" * 64 + b"\x00".join(s.encode("latin-1") for s in case["elf_strings"]) + b"\x00" * 200
+        sample = {**honeyanalysis.analyze_sample(blob), **sample}
     pack = claimcheck.build_pack(sample, case.get("ghidra") or {}, None, [])
-    model = {"claims": [{k: v for k, v in c.items() if k not in ("truth", "why", "expect", "expect_any")}
+    model = {"claims": [{k: v for k, v in c.items() if k not in ("truth", "why", "expect", "expect_any", "why_expect")}
                         for c in case["claims"]]}
     checked = claimcheck.check_claims(claimcheck.parse_claims(model), pack, sample.get("names") or [])
     shown = {c["text"]: c for c in checked["claims"]}

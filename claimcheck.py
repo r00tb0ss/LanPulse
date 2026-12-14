@@ -226,6 +226,13 @@ def build_pack(sample: dict | None = None, report: dict | None = None, index: di
                 if isinstance(e.get("as_port"), int):
                     items[i]["port"] = e["as_port"]
 
+    for t in (sample.get("xor_tables") or [])[:3]:           # LanPulse's own static decode of one-byte XOR tables
+        if not isinstance(t, dict) or not isinstance(t.get("key"), int):
+            continue
+        for j, text in enumerate((t.get("strings") or [])[:120]):
+            i = f"table:x{t['key']:02x}-{j}"
+            items.setdefault(i, {"id": i, "type": "table_entry", "address": None, "value": str(text)[:300],
+                                 "note": f"decoded by LanPulse from a string table XORed with 0x{t['key']:02x}"})
     imports = [str(x)[:120] for x in (report.get("imports") or [])][:200]
     for i, name in enumerate(imports):
         items[f"import:{name}"] = {"id": f"import:{name}", "type": "import", "value": name}
