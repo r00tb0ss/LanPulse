@@ -88,7 +88,9 @@ _PORT_IN_TEXT = re.compile(r"\bports?\s*(?:number\s*)?[:#]?\s*(\d{1,5})\b|\b(\d{
                            r"|(?<![0-9a-fx])(?:[a-z0-9-]+\.[a-z0-9.-]+|(?:\d{1,3}\.){3}\d{1,3}):(\d{2,5})\b", re.I)
 _C2_TEXT = re.compile(r"(?<![\w.-])(?:c2|c&c|cnc|command[- ]and[- ]control|controller|botmaster|beacon\w*)(?!\.?[\w-])", re.I)
 _KILLER_TEXT = re.compile(r"\b(?:competitor|competing|rival|other (?:bots?|malware|miners?)|killer|kills? (?:other|rival|competing))", re.I)
-_OBSERVED_TEXT = re.compile(r"\b(?:connected to|contacted|beaconed|was executed|executed on|successfully)\b", re.I)
+_OBSERVED_TEXT = re.compile(r"\b(?:connected to|contacted|beaconed|was executed|executed on|successfully|"
+                            r"(?:was|were|been|is being) (?:seen|observed|caught|detected)|observed (?:\w+ing|on|at|in)|"
+                            r"attacked)\b", re.I)
 _NOT_FAMILY = {"the", "this", "that", "sample", "program", "binary", "file", "malware", "family", "variant", "linux",
                "elf", "mips", "arm", "x86", "based", "likely", "its", "botnet", "bot", "yara", "malwarebazaar", "rule",
                "string", "strings", "code", "it", "a", "an"}
@@ -256,6 +258,13 @@ def build_pack(sample: dict | None = None, report: dict | None = None, index: di
                 i = f"line:{ev['line']}"
                 row = items.setdefault(i, {"id": i, "type": "script_line", "value": str(ev.get("text", ""))[:240], "behaviors": []})
                 row["behaviors"].append(b.get("id"))
+    for t in (sample.get("tagged_lines") or [])[:80]:
+        if isinstance(t, dict) and t.get("line"):
+            i = f"line:{t['line']}"
+            row = items.setdefault(i, {"id": i, "type": "script_line", "value": str(t.get("text", ""))[:240], "behaviors": []})
+            for tag in t.get("tags") or []:
+                if tag not in row["behaviors"]:
+                    row["behaviors"].append(tag)
     for n, d in enumerate(((sample.get("deobfuscation") or {}).get("downloads") or [])[:40]):
         items[f"download:{n}"] = {"id": f"download:{n}", "type": "script_download", "value": _clip(json.dumps(d, default=str), 300),
                                   "note": "what the script would fetch; intent, not proof a download happened"}
@@ -514,6 +523,7 @@ def check_claims(report: dict, pack: dict, sample_names: list[str] | None = None
     """Apply the fixed evidence rules. Returns the report with claims kept, downgraded (with notes) and dropped."""
     items = pack.get("items") or {}
     kept, dropped = [], []
+    hay_all: list[str] = []                           # all evidence text, worked out once when a claim names a host
     for claim in report.get("claims") or []:
         claim = dict(claim, notes=list(claim.get("notes") or []))
         cited, unknown = [], []
@@ -636,6 +646,14 @@ def check_claims(report: dict, pack: dict, sample_names: list[str] | None = None
         if (claim["kind"] == "persistence" or CAPABILITIES[1][1].search(text)) and _WATCHDOG.search(cited_text + "\n" + text):
             claim["notes"].append("In IoT bots, /dev/watchdog is normally opened to stop the hardware watchdog from rebooting "
                                   "the device, which keeps the bot running in memory. It does not make the bot survive a reboot.")
+
+        # an address or domain the claim names has to be somewhere in the evidence
+        if not hay_all:
+            hay_all.append(_action_index(pack)[1] + "\n" + str(pack.get("tool_text") or "").lower())
+        stray = [h for h in dict.fromkeys(_hosts(text)) if h.lower() not in hay_all[0]]
+        if stray:
+            _cap(claim, "speculative", ", ".join(stray[:3]) + (" does" if len(stray) == 1 else " do")
+                 + " not appear anywhere in the evidence.")
 
         # static evidence does not show that something happened
         if _OBSERVED_TEXT.search(text) and not any(i["type"] == "runtime" for i in cited):

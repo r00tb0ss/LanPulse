@@ -20,7 +20,7 @@ What is planned next, in the order it is likely to ship. Releases are small and 
 
 ## 1. Malware analysis accuracy
 - Fewer false alarms on well-known installers and admin scripts, which can still score 60 or more.
-- A fixed set of real samples replayed after each change, so the accuracy of Ghidra and AI reports is measured rather than guessed.
+- Real captures in the AI report replay set (today it has four modelled samples), with Ghidra output from real programs, so the local model's own accuracy is measured too, not only LanPulse's checks of it.
 
 ## 2. Hardening and release safety
 - Clearer, friendlier errors when a backup cannot be restored. (Restores are verified, but a failure still prints the raw error.)
