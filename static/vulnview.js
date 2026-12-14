@@ -145,6 +145,21 @@ async function fillFixDetail(key) {
   draw(40);
 }
 
+// A Metasploit module, linked to its source in Rapid7's repository so it can be checked. Modules changed in the last
+// 90 days are marked: an msfconsole that hasn't been updated since won't have a new one yet.
+const MSF_SRC = "https://github.com/rapid7/metasploit-framework/blob/master";
+function msfRecent(date) {
+  const t = Date.parse(date || "");
+  return Number.isFinite(t) && Date.now() - t < 90 * 86400e3;
+}
+function msfRef(m) {
+  const path = typeof m[4] === "string" && /^\/modules\/[\w./-]+\.(rb|py|go)$/.test(m[4]) ? m[4] : "";
+  const tip = `${m[1] || ""}${m[3] ? ` · changed in Metasploit ${m[3]}` : ""}`;
+  const fresh = msfRecent(m[3]) ? ` <span class="tagchip" title="Changed in Metasploit on ${esc(m[3])}. If msfconsole can't find it, run msfupdate.">new</span>` : "";
+  return path ? `<a href="${esc(MSF_SRC + path)}" target="_blank" rel="noopener" title="${esc(tip)}"><code>${esc(m[0])}</code></a>${fresh}`
+    : `<code title="${esc(tip)}">${esc(m[0])}</code>${fresh}`;
+}
+
 function cveRow(f) {
   const msf = f.msf || [], edb = f.edb || [];
   return `<div class="cve ${f.confidence === "confirmed" ? "confirmed" : f.kev ? "kev" : msf.length ? "msf" : ""}">${scoreChip(f.score)}
@@ -155,7 +170,7 @@ function cveRow(f) {
       ${msf.length ? '<span class="tagchip msf">Metasploit</span>' : ""}${edb.length ? '<span class="tagchip edb">Exploit-DB</span>' : ""}
       ${f.os ? '<span class="tagchip" title="Windows was identified, but a scan can\'t see which updates are installed, so only flaws with a public exploit are listed.">patch level unknown</span>' : f.unverified ? '<span class="tagchip" title="LanPulse recognised the software but not its exact version, so it lists only flaws with a public exploit. Check the version.">version unknown</span>' : ""}
       <span class="muted">${esc(f.pub || "")}</span><br><span class="cve-desc">${esc(f.kev_name || f.desc)}</span>
-      ${msf.length ? `<div class="xrefs"><i class="fa-solid fa-terminal"></i>${msf.slice(0, 3).map((m) => `<code title="${esc(m[1])}">${esc(m[0])}</code>`).join("")}</div>` : ""}
+      ${msf.length ? `<div class="xrefs"><i class="fa-solid fa-terminal"></i>${msf.slice(0, 3).map(msfRef).join("")}</div>` : ""}
       ${edb.length ? `<div class="xrefs"><i class="fa-solid fa-file-code"></i>${edb.slice(0, 3).map((e) =>
         `<a href="https://www.exploit-db.com/exploits/${encodeURIComponent(e[0])}" target="_blank" rel="noopener" title="${esc(e[1])}">EDB-${esc(e[0])}${e[2] ? " ✓" : ""}</a>`).join("")}</div>` : ""}
       ${researchLinks(f.cve)}
