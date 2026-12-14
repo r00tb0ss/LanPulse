@@ -88,7 +88,9 @@ _PORT_IN_TEXT = re.compile(r"\bports?\s*(?:number\s*)?[:#]?\s*(\d{1,5})\b|\b(\d{
                            r"|(?<![0-9a-fx])(?:[a-z0-9-]+\.[a-z0-9.-]+|(?:\d{1,3}\.){3}\d{1,3}):(\d{2,5})\b", re.I)
 _C2_TEXT = re.compile(r"(?<![\w.-])(?:c2|c&c|cnc|command[- ]and[- ]control|controller|botmaster|beacon\w*)(?!\.?[\w-])", re.I)
 _KILLER_TEXT = re.compile(r"\b(?:competitor|competing|rival|other (?:bots?|malware|miners?)|killer|kills? (?:other|rival|competing))", re.I)
-_OBSERVED_TEXT = re.compile(r"\b(?:connected to|contacted|beaconed|was executed|executed on|successfully)\b", re.I)
+_OBSERVED_TEXT = re.compile(r"\b(?:connected to|contacted|beaconed|was executed|executed on|successfully|"
+                            r"(?:was|were|been|is being) (?:seen|observed|caught|detected)|observed (?:\w+ing|on|at|in)|"
+                            r"attacked)\b", re.I)
 _NOT_FAMILY = {"the", "this", "that", "sample", "program", "binary", "file", "malware", "family", "variant", "linux",
                "elf", "mips", "arm", "x86", "based", "likely", "its", "botnet", "bot", "yara", "malwarebazaar", "rule",
                "string", "strings", "code", "it", "a", "an"}
@@ -148,6 +150,7 @@ def build_pack(sample: dict | None = None, report: dict | None = None, index: di
         report = sample["ghidra"]
     index = index if isinstance(index, dict) else {}
     items: dict[str, dict] = {}
+    order = byte_order(sample, report)
 
     # Ghidra functions: the index has every function with what it calls; the report only the scored ones.
     fns: dict[int, dict] = {}
@@ -203,11 +206,7 @@ def build_pack(sample: dict | None = None, report: dict | None = None, index: di
         calls |= {_canon(w) for why in row["why"] for w in re.findall(r"[\w.:/*()]+", str(why))}
         row["net"] = sorted(calls & INTERESTING)
         row["apis"] = sorted(c for c in calls if c and c not in _NOT_API and len(c) > 2)[:80]
-        ports = set()
-        for m in list(_HTONS.finditer(row.get("c", ""))) + list(_SIN_PORT.finditer(row.get("c", ""))):
-            n = _num(m.group(1))
-            if 0 < n < 65536:
-                ports.update({n, _swap16(n)} if m.re is _SIN_PORT else {n})
+        ports = code_ports(row.get("c", ""), order)
         for s in row["strings"]:
             ports.update(int(p) for p in _HOSTPORT.findall(str(s)) if 0 < int(p) < 65536)
         row["ports"] = sorted(ports)
@@ -224,6 +223,16 @@ def build_pack(sample: dict | None = None, report: dict | None = None, index: di
                 if isinstance(e.get("as_port"), int):
                     items[i]["port"] = e["as_port"]
 
+    for n, name in enumerate((sample.get("exploits") or [])[:20]):
+        items[f"exploit:{n}"] = {"id": f"exploit:{n}", "type": "exploit", "value": str(name)[:120],
+                                 "note": "LanPulse recognised this device exploit's request in the file's text"}
+    for t in (sample.get("xor_tables") or [])[:3]:           # LanPulse's own static decode of one-byte XOR tables
+        if not isinstance(t, dict) or not isinstance(t.get("key"), int):
+            continue
+        for j, text in enumerate((t.get("strings") or [])[:120]):
+            i = f"table:x{t['key']:02x}-{j}"
+            items.setdefault(i, {"id": i, "type": "table_entry", "address": None, "value": str(text)[:300],
+                                 "note": f"decoded by LanPulse from a string table XORed with 0x{t['key']:02x}"})
     imports = [str(x)[:120] for x in (report.get("imports") or [])][:200]
     for i, name in enumerate(imports):
         items[f"import:{name}"] = {"id": f"import:{name}", "type": "import", "value": name}
@@ -256,6 +265,13 @@ def build_pack(sample: dict | None = None, report: dict | None = None, index: di
                 i = f"line:{ev['line']}"
                 row = items.setdefault(i, {"id": i, "type": "script_line", "value": str(ev.get("text", ""))[:240], "behaviors": []})
                 row["behaviors"].append(b.get("id"))
+    for t in (sample.get("tagged_lines") or [])[:80]:
+        if isinstance(t, dict) and t.get("line"):
+            i = f"line:{t['line']}"
+            row = items.setdefault(i, {"id": i, "type": "script_line", "value": str(t.get("text", ""))[:240], "behaviors": []})
+            for tag in t.get("tags") or []:
+                if tag not in row["behaviors"]:
+                    row["behaviors"].append(tag)
     for n, d in enumerate(((sample.get("deobfuscation") or {}).get("downloads") or [])[:40]):
         items[f"download:{n}"] = {"id": f"download:{n}", "type": "script_download", "value": _clip(json.dumps(d, default=str), 300),
                                   "note": "what the script would fetch; intent, not proof a download happened"}
@@ -264,7 +280,7 @@ def build_pack(sample: dict | None = None, report: dict | None = None, index: di
                                  "note": "observed by LanPulse's runtime sensor"}
     static_ports = [p for p in ((sample.get("iocs") or {}).get("ports") or []) if isinstance(p, int)] \
         if isinstance(sample.get("iocs"), dict) else []
-    return {"items": items, "imports": imports, "static_ports": static_ports}
+    return {"items": items, "imports": imports, "static_ports": static_ports, "big_endian": order}
 
 
 def prompt_view(pack: dict, max_chars: int = 45000) -> str:
@@ -462,7 +478,11 @@ CAPABILITIES = [
                 r"LaunchAgents|LaunchDaemons|ld\.so\.preload|\bWinlogon\b|Image File Execution", re.I),
      "Persistence needs a cited startup location (cron, init or systemd, rc.local, a Run key, a scheduled task, a service) "
      "or the call that writes one."),
-    ("process injection", re.compile(r"\b(?:inject\w*|process hollowing|hollow\w* (?:a |the )?process|remote thread)\b", re.I),
+    # "injects $(wget ...) into a SOAP field" is command injection (an exploit), not one process writing into another
+    ("process injection", re.compile(r"\b(?:process injection|(?:dll|code|shellcode|thread) injection|inject\w* (?:itself |its code |"
+                                     r"code |shellcode |a (?:dll|library|thread) |\w+ )?into (?:another|other|a running|running|remote|"
+                                     r"the target|target|a target|a remote|explorer|svchost|\w+\.exe)\b|process hollowing|"
+                                     r"hollow\w* (?:a |the )?process|remote thread)\b", re.I),
      _apis("WriteProcessMemory", "VirtualAllocEx", "CreateRemoteThread", "NtCreateThreadEx", "QueueUserAPC", "NtQueueApcThread",
            "SetThreadContext", "NtUnmapViewOfSection", "ZwUnmapViewOfSection", "NtWriteVirtualMemory", "ptrace",
            "process_vm_writev", "RtlCreateUserThread"),
@@ -497,7 +517,7 @@ CAPABILITIES = [
      _apis("connect", "URLDownloadToFile", "WinHttpReadData", "InternetReadFile", "recv"),
      re.compile(r"https?://|ftp://|\bwget\b|\bcurl\b|\btftp\b|\bftpget\b|Invoke-WebRequest|DownloadFile|DownloadString|bitsadmin|certutil", re.I),
      "Downloading needs network code or a download command or URL in the cited evidence."),
-    ("remote shell", re.compile(r"\b(?:reverse shell|remote shell|bind shell|backdoor|runs? (?:remote |received |arbitrary )?commands|executes? (?:remote |received |arbitrary )?commands|command execution)", re.I),
+    ("remote shell", re.compile(r"\b(?:reverse shell|remote shell|bind shell|backdoor(?!\s*(?:/|or|and)\s*(?:\w+[ -])?(?:lock|mutex))(?![ -](?:port|listener|lock))|runs? (?:remote |received |arbitrary )?commands|executes? (?:remote |received |arbitrary )?commands|command execution)", re.I),
      _apis("execve", "system", "popen", "CreateProcess", "WinExec", "ShellExecute"),
      re.compile(r"/bin/(?:ba)?sh|cmd\.exe|powershell|\bsh -c\b|/bin/busybox", re.I),
      "A remote shell needs command execution (execve, system, CreateProcess, /bin/sh, cmd.exe) in the cited code."),
@@ -510,10 +530,66 @@ CAPABILITIES = [
 ]
 
 
+# "a local lock listener, not an outbound C2" names C2 only to rule it out; such phrases are left out before the rules
+# decide what a claim says.
+_NEG_TERM = (r"(?:an?\s+|the\s+|any\s+)?(?:[\w-]+\s+){0,2}?"
+             r"(?:c2|c&c|cnc|command[- ]and[- ]control|controller|backdoor|remote shell|reverse shell)\b")
+_NEGATED = re.compile(r"\b(?:not|never|no|rather than|instead of)\s+" + _NEG_TERM
+                      + r"(?:\s*(?:,|\bor\b|\bnor\b|\band\b)\s*" + _NEG_TERM + r")*", re.I)
+_CVE = re.compile(r"\bCVE-\d{4}-\d{4,7}\b", re.I)
+# a port written into a sockaddr in decompiled code: sin_port, or the 16 bits at offset 2 as Ghidra often shows them
+_PORT_STORE = re.compile(r"(?:sin_port|_2_2_|\+\s*2\)|sa_data(?:\[0\])?)\s*=\s*(?:\(\w+\)\s*)?(0x[0-9a-fA-F]+|\d+)\b")
+
+
+_SERVICE_PORTS = {"ssh": {22}, "telnet": {23, 2323}, "rdp": {3389}, "smb": {445, 139}, "ftp": {21}, "http": {80, 8080},
+                  "vnc": {5900}, "mysql": {3306}, "redis": {6379}, "adb": {5555}}
+# strings that show a service without naming it (a Mirai-style telnet scanner drives the busybox shell it logs into)
+_SERVICE_HINTS = {"telnet": re.compile(r"/bin/busybox|\blogin:|\bpassword:|\benable\b|\bsystem\b.*\bshell\b", re.I)}
+_PROTO_CLAIM = re.compile(r"\b(?:brute-?forc\w*|guess\w*|logs? in|logging in|log-?ins?|spreads?|propagates?|scans?|scanning)\b"
+                          r"[^.;]{0,30}?\b(ssh|telnet|rdp|smb|ftp|vnc|mysql|redis|adb)\b|"
+                          r"\b(ssh|telnet|rdp|smb|ftp|vnc|mysql|redis|adb)\s+(?:brute-?forc\w*|logins?|scann\w*|spread\w*)", re.I)
+
+
+def byte_order(sample: dict | None, report: dict | None) -> bool | None:
+    """True for a big-endian program, False for little-endian, None when neither Ghidra nor the ELF header says."""
+    prog = (report or {}).get("program") if isinstance((report or {}).get("program"), dict) else {}
+    lang = str(prog.get("language") or "")
+    if re.search(r":(?:BE|LE):", lang):
+        return ":BE:" in lang
+    if prog.get("language") and "big_endian" in prog:
+        return bool(prog["big_endian"])
+    kind = str((sample or {}).get("type") or "")
+    if "big-endian" in kind or "little-endian" in kind:
+        return "big-endian" in kind
+    return None
+
+
+def code_ports(code: str, big_endian: bool | None = None) -> set[int]:
+    """Ports a piece of decompiled code sets: htons(n) as written, and a raw sockaddr store read in the program's byte
+    order (sin_port holds network order, so a little-endian CPU storing 0x61f9 means port 0xf961 = 63841, a
+    big-endian one port 25081). With the byte order unknown both readings are kept."""
+    ports = set()
+    for m in _HTONS.finditer(code or ""):
+        n = _num(m.group(1))
+        if 0 < n < 65536:
+            ports.add(n)
+    for rx in (_SIN_PORT, _PORT_STORE):
+        for m in rx.finditer(code or ""):
+            n = _num(m.group(1))
+            if 0 < n < 65536:
+                if big_endian is not False:
+                    ports.add(n)
+                if big_endian is not True:
+                    ports.add(_swap16(n))
+    ports.discard(0)
+    return ports
+
+
 def check_claims(report: dict, pack: dict, sample_names: list[str] | None = None) -> dict:
     """Apply the fixed evidence rules. Returns the report with claims kept, downgraded (with notes) and dropped."""
     items = pack.get("items") or {}
     kept, dropped = [], []
+    hay_all: list[str] = []                           # all evidence text, worked out once when a claim names a host
     for claim in report.get("claims") or []:
         claim = dict(claim, notes=list(claim.get("notes") or []))
         cited, unknown = [], []
@@ -527,6 +603,25 @@ def check_claims(report: dict, pack: dict, sample_names: list[str] | None = None
         if unknown:
             claim["notes"].append("Removed citations that are not in the evidence: " + ", ".join(unknown[:5]) + ".")
         text = claim["text"]
+        rule_text = _NEGATED.sub(" ", text)
+
+        # an exploit claim is grounded in the exploits LanPulse recognised in the file
+        cves = {c.upper() for c in _CVE.findall(text)}
+        exploit_items = [i for i in items.values() if i["type"] == "exploit"]
+        matched = [i for i in exploit_items if any(c in i["value"].upper() for c in cves)
+                   or re.search(re.escape(i["value"].split(",")[0].split(" ")[0]), text, re.I) and re.search(r"exploit", text, re.I)]
+        for i in matched:
+            if i not in cited:
+                cited.append(i)
+                claim["evidence"].append(i["id"])
+        if cves:
+            if not hay_all:
+                hay_all.append(_action_index(pack)[1] + "\n" + str(pack.get("tool_text") or "").lower())
+            unknown_cves = [c for c in sorted(cves) if c.lower() not in hay_all[0]
+                            and not any(c in i["value"].upper() for i in exploit_items)]
+            if unknown_cves:
+                _cap(claim, "speculative", ", ".join(unknown_cves) + " is not among the exploits LanPulse recognised in "
+                     "this file, and the evidence does not name it.")
 
         # family claims are grounded in YARA and MalwareBazaar whether or not the model cited them
         if claim["kind"] == "family" or claim["family"]:
@@ -574,13 +669,17 @@ def check_claims(report: dict, pack: dict, sample_names: list[str] | None = None
             hosts.add("table")
 
         # confirmed needs something read directly
-        direct = any(i["type"] in ("string", "table_entry", "yara", "malwarebazaar", "runtime", "script_line",
+        direct = any(i["type"] in ("string", "table_entry", "exploit", "yara", "malwarebazaar", "runtime", "script_line",
                                    "script_download") or (i["type"] == "function" and i.get("c")) for i in cited)
         if not direct:
             _cap(claim, "likely", "The cited functions have no decompiled code here, so this is read from call names only.")
 
         # C2 needs an outbound connection
-        if claim["kind"] == "c2" or _C2_TEXT.search(text):
+        named_hosts = set(_hosts(text))
+        stored_name = claim["kind"] in ("indicator", "other") and named_hosts and all(
+            any(h in _hosts(str(i.get("value", ""))) for i in cited if i["type"] in ("table_entry", "string")) for h in named_hosts)
+        if (claim["kind"] == "c2" or _C2_TEXT.search(rule_text)) and not stored_name:
+            # (a claim that only says where a C2 name is stored, citing the string itself, needs no connection code)
             if not net & (OUTBOUND | DATAGRAM):
                 if net & LISTENER:
                     _cap(claim, "speculative", "The cited code binds, listens or accepts connections. That is a listener "
@@ -598,18 +697,35 @@ def check_claims(report: dict, pack: dict, sample_names: list[str] | None = None
             p = next(g for g in m.groups() if g)
             if 0 < int(p) < 65536:
                 ports.add(int(p))
-        known = {p for f in fns for p in f.get("ports") or []}
+        known = {p for f in fns for p in f.get("ports") or []} | code_ports(str(pack.get("tool_text") or ""), pack.get("big_endian"))
         for i in cited:
             known.update(int(p) for p in _HOSTPORT.findall(str(i.get("value", ""))) if 0 < int(p) < 65536)
         for p in sorted(ports - known):
             _cap(claim, "speculative", f"Port {p} does not appear as a port in the cited evidence (no htons, sin_port or host:port).")
+        if claim["kind"] == "c2" or _C2_TEXT.search(rule_text):
+            listen_ports = {p for f in fns if set(f.get("net") or []) & LISTENER for p in f.get("ports") or []}
+            other_ports = {p for f in fns if not set(f.get("net") or []) & LISTENER for p in f.get("ports") or []}
+            for p in sorted((ports & listen_ports) - other_ports):
+                _cap(claim, "speculative", f"Port {p} is set in code that binds and listens on it: a port this program "
+                     "opens locally, not one it connects out to.")
+        # spreading or logging in over a named service needs that service in the evidence
+        proto = _PROTO_CLAIM.search(rule_text)
+        if proto:
+            svc = (proto.group(1) or proto.group(2)).lower()
+            seen_ports = known | {p for f in fns for p in f.get("ports") or []}
+            ev_text = "\n".join(_text_of(i) for i in cited + fns).lower()
+            svc_hint = _SERVICE_HINTS.get(svc)
+            if not (re.search(r"\b" + re.escape(svc) + r"\b", ev_text) or seen_ports & _SERVICE_PORTS.get(svc, set())
+                    or (svc_hint and svc_hint.search(ev_text))):
+                _cap(claim, "speculative", f"Nothing cited shows {svc.upper()}: no {svc} string and no port "
+                     + "/".join(map(str, sorted(_SERVICE_PORTS.get(svc, set())))) + ".")
 
         # each kind of behaviour has to be shown by the code or strings it cites
         apis = set().union(*[set(f.get("apis") or []) | set(f.get("net") or []) for f in fns]) if fns else set()
         evidence_text = "\n".join(str(i.get("value", "")) for i in cited) + "\n" + "\n".join(
             "\n".join(map(str, f.get("strings") or [])) + "\n" + f.get("c", "") for f in fns)
         for name, says, need_apis, need_strings, needs in CAPABILITIES:
-            if not says.search(text):
+            if not says.search(rule_text):
                 continue
             yara_ok = any(i["type"] in ("yara", "malwarebazaar") and need_strings.search(
                 " ".join([str(i.get("rule", "")), " ".join(i.get("tags") or []), str(i.get("description", ""))])) for i in cited)
@@ -636,6 +752,14 @@ def check_claims(report: dict, pack: dict, sample_names: list[str] | None = None
         if (claim["kind"] == "persistence" or CAPABILITIES[1][1].search(text)) and _WATCHDOG.search(cited_text + "\n" + text):
             claim["notes"].append("In IoT bots, /dev/watchdog is normally opened to stop the hardware watchdog from rebooting "
                                   "the device, which keeps the bot running in memory. It does not make the bot survive a reboot.")
+
+        # an address or domain the claim names has to be somewhere in the evidence
+        if not hay_all:
+            hay_all.append(_action_index(pack)[1] + "\n" + str(pack.get("tool_text") or "").lower())
+        stray = [h for h in dict.fromkeys(_hosts(text)) if h.lower() not in hay_all[0]]
+        if stray:
+            _cap(claim, "speculative", ", ".join(stray[:3]) + (" does" if len(stray) == 1 else " do")
+                 + " not appear anywhere in the evidence.")
 
         # static evidence does not show that something happened
         if _OBSERVED_TEXT.search(text) and not any(i["type"] == "runtime" for i in cited):
@@ -816,7 +940,10 @@ def _action_index(pack: dict, extra_ports=()) -> tuple[dict[int, str], str]:
             if 0 < int(p) < 65536:
                 ports.setdefault(int(p), where)
         text.append(_text_of(i))
-    return ports, "\n".join(text).lower()
+    tool = str(pack.get("tool_text") or "")
+    for p in sorted(code_ports(tool, pack.get("big_endian"))):
+        ports.setdefault(p, "code the investigation read")
+    return ports, ("\n".join(text) + "\n" + tool).lower()
 
 
 def check_actions(actions, pack: dict, extra_ports=()) -> list[dict]:

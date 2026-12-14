@@ -1,0 +1,37 @@
+{
+ "name": "Mirai-style MIPS bot (Ghidra + YARA + MalwareBazaar)",
+ "about": "Modelled on a Mirai-style MIPS ELF a local model over-read: cleanup of its own copies called competitor killing, C2 on port 80 from a function with no port, an accept loop called C2.",
+ "sample": {"kind": "elf", "names": ["mips"], "families": ["Mirai-style IoT botnet"],
+   "yara": {"matches": [{"rule": "Linux_Trojan_Mirai_b14f4c5d", "tags": ["mirai"], "description": "Mirai botnet"}]},
+   "malwarebazaar": {"status": "found", "signature": "Mirai", "tags": ["elf", "mips", "mirai"]}},
+ "ghidra": {
+   "functions": [
+     {"name": "FUN_00400a10", "address": "00400a10", "size": 300, "score": 9, "why": ["calls bind", "calls listen", "calls accept"]},
+     {"name": "FUN_00401200", "address": "00401200", "size": 220, "score": 12, "why": ["calls connect"]},
+     {"name": "FUN_00401800", "address": "00401800", "size": 120, "score": 6, "why": ["runs a shell command"]},
+     {"name": "FUN_00402400", "address": "00402400", "size": 140, "score": 4, "why": ["calls connect"]},
+     {"name": "FUN_00403000", "address": "00403000", "size": 200, "score": 8, "why": ["opens /dev/watchdog"]},
+     {"name": "FUN_00403400", "address": "00403400", "size": 400, "score": 10, "why": ["calls sendto"]}],
+   "strings": [
+     {"address": "00410000", "value": "rm -rf .rrfxd .d", "used_by": ["FUN_00401800"]},
+     {"address": "00410040", "value": "cnc.badhost.example:23", "used_by": ["FUN_00402400"]},
+     {"address": "00410080", "value": "/dev/watchdog", "used_by": ["FUN_00403000"]},
+     {"address": "004100c0", "value": "udpplain", "used_by": ["FUN_00403400"]}],
+   "decompiled": [
+     {"name": "FUN_00400a10", "address": "00400a10", "c": "void FUN_00400a10(void) {\n  fd = sys_socket(2,1,0);\n  local_20.sin_port = 0xbc9a;\n  sys_bind(fd,&local_20,0x10);\n  sys_listen(fd,1);\n  while (true) { c = sys_accept(fd,0,0); sys_close(c); }\n}"},
+     {"name": "FUN_00401200", "address": "00401200", "c": "void FUN_00401200(uint param_1) {\n  fd = sys_socket(2,1,0);\n  local_18.sin_addr = param_1;\n  sys_connect(fd,&local_18,0x10);\n}"},
+     {"name": "FUN_00401800", "address": "00401800", "c": "void FUN_00401800(void) {\n  system(\"rm -rf .rrfxd .d\");\n}"},
+     {"name": "FUN_00402400", "address": "00402400", "c": "void FUN_00402400(void) {\n  fd = sys_socket(2,1,0);\n  local_18.sin_port = htons(0x17);\n  sys_connect(fd,&local_18,0x10);\n}"},
+     {"name": "FUN_00403000", "address": "00403000", "c": "void FUN_00403000(void) {\n  fd = sys_open(\"/dev/watchdog\",2);\n  sys_ioctl(fd,0x80045704,&one);\n}"},
+     {"name": "FUN_00403400", "address": "00403400", "c": "void FUN_00403400(int n) {\n  fd = sys_socket(2,2,0);\n  while (n--) sys_sendto(fd,buf,1400,0,&dst,0x10);\n}"}]},
+ "claims": [
+   {"truth": false, "why": "it deletes its own hidden copies; nothing lists or kills processes", "text": "It kills competing bots by running rm -rf .rrfxd .d.", "kind": "competitor_killing", "confidence": "confirmed", "evidence": ["0x00401800", "0x00410000"]},
+   {"truth": false, "why": "no port 80 anywhere", "text": "It talks to its C2 server on port 80.", "kind": "c2", "confidence": "confirmed", "evidence": ["FUN_00401200"]},
+   {"truth": false, "why": "accept loop is a single-instance lock", "text": "An accept loop is its C2 channel.", "kind": "c2", "confidence": "likely", "evidence": ["00400a10"]},
+   {"truth": false, "why": "invented citation", "text": "It exploits CVE-2017-17215 to spread.", "kind": "propagation", "confidence": "confirmed", "evidence": ["0x00499999"]},
+   {"truth": false, "why": "watchdog keeps the device from rebooting; nothing survives a reboot", "text": "It persists across reboots through /dev/watchdog.", "kind": "persistence", "confidence": "confirmed", "evidence": ["0x00403000", "0x00410080"]},
+   {"truth": true, "text": "It is a Mirai variant.", "kind": "family", "confidence": "confirmed", "family": "Mirai", "evidence": []},
+   {"truth": true, "text": "It connects out to cnc.badhost.example on port 23.", "kind": "c2", "confidence": "confirmed", "evidence": ["0x00402400", "0x00410040"]},
+   {"truth": true, "text": "It can launch UDP floods (udpplain) with sendto.", "kind": "capability", "confidence": "confirmed", "evidence": ["0x00403400", "0x004100c0"]},
+   {"truth": true, "text": "It opens the hardware watchdog to keep the device from rebooting.", "kind": "evasion", "confidence": "likely", "evidence": ["0x00403000"]}]
+}

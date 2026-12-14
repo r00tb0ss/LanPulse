@@ -112,6 +112,68 @@ NOTABLE_IMPORTS = {
 _ELF_TYPES = {1: "relocatable object", 2: "executable", 3: "position-independent executable or shared library", 4: "core dump"}
 
 
+# ------------------------------------------------------------------ strings hidden with a one-byte XOR
+# Mirai and its many descendants keep their C2 name, scanner passwords and killer paths in a "table" of strings XORed
+# with one byte (0x22 in the leaked source; every fork picks its own). Words such bots must carry, looked for under
+# each of the 255 keys. Four different ones under the same key is not chance.
+TABLE_WORDS = (b"/proc/", b"/exe", b"/maps", b"/cmdline", b"/status", b"/proc/net/tcp", b"/dev/watchdog", b"watchdog",
+               b"busybox", b"enable", b"system", b"shell", b"admin", b"password", b"default", b"support", b"changeme",
+               b"guest", b"root", b"ncorrect", b"assword", b"ogin", b"tsource engine query", b"/etc/resolv.conf",
+               b"nameserver", b"killattk", b"bogomips", b"dvrhelper", b"/bin/sh", b"user", b"service", b"12345")
+_RUNS = re.compile(rb"[\x20-\x7e]{4,}")
+_PLAIN = re.compile(rb"[A-Za-z0-9 ._:/@#=,+?&%-]{3,}")
+MAX_XOR_SCAN = 2_000_000       # bytes of a program searched for XOR tables
+MAX_XOR_KEYS = 3               # tables reported (Mirai forks often have two, e.g. the main table and the scanner's)
+
+
+def _sig(w: bytes) -> bytes:
+    """What XORing neighbouring bytes of a word gives: the same under every one-byte key (and for upper case)."""
+    return bytes(a ^ b for a, b in zip(w, w[1:]))
+
+
+_SIGS: dict[bytes, list[bytes]] = {}
+for _w in TABLE_WORDS:
+    _SIGS.setdefault(_sig(_w), []).append(_w)
+_SIG_RX = re.compile(b"|".join(re.escape(k) for k in sorted(_SIGS, key=len, reverse=True)))
+
+
+def xor_tables(data: bytes) -> list[dict]:
+    """One-byte XOR string tables in a program, decoded: [{key, words, strings}] with the readable strings found
+    between the first and last table word under that key. Reading only; nothing is run.
+
+    All 255 keys are tried at once: XORing each byte with the next cancels the key, so the table words are searched
+    for once, in that key-free form, and the key is read off where one is found."""
+    d = data[:MAX_XOR_SCAN]
+    if len(d) < 16:
+        return []
+    diff = (int.from_bytes(d[:-1], "big") ^ int.from_bytes(d[1:], "big")).to_bytes(len(d) - 1, "big")
+    found: dict[int, dict[bytes, list[int]]] = {}
+    for m in _SIG_RX.finditer(diff):
+        for w in _SIGS[m.group()]:
+            if len(w) - 1 != len(m.group()):
+                continue
+            key = d[m.start()] ^ w[0]
+            if key in (0, 0x20):                       # plain text, or plain text in upper case
+                continue
+            found.setdefault(key, {}).setdefault(w.lower(), []).append(m.start())
+    out = []
+    for key, words in found.items():
+        if len(words) < 4:
+            continue
+        offs = [o for v in words.values() for o in v]
+        lo, hi = max(0, min(offs) - 512), min(len(d), max(offs) + 512)
+        table = bytes(b ^ key for b in range(256))
+        strings = [r.decode("ascii") for r in _RUNS.findall(d[lo:hi].translate(table))
+                   if _PLAIN.fullmatch(r) and re.search(rb"[A-Za-z]{2}", r)]
+        out.append({"key": key, "words": sorted(w.decode() for w in words), "strings": strings[:200]})
+    # Keys that differ only in 0x20 flip the case of letters and find the same words: keep the reading with more
+    # lower-case letters, which is how these tables are written.
+    lower = {t["key"]: sum(c.islower() for x in t["strings"] for c in x) for t in out}
+    out = [t for t in out if not (t["key"] ^ 0x20 in lower and lower[t["key"] ^ 0x20] > lower[t["key"]])]
+    out.sort(key=lambda t: -len(t["words"]))
+    return out[:MAX_XOR_KEYS]
+
+
 def _name(data: bytes, off: int, limit: int = 120) -> str:
     """A NUL-terminated name from the file, reduced to plain printable ASCII."""
     if off < 0 or off >= len(data):

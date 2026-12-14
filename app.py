@@ -77,7 +77,7 @@ from networks import discover_host_networks, routed_ip_sweep
 from network_policy import reconcile_networks
 from network_diagnostics import successful_scan, failed_scan, paused_scan
 
-VERSION = "1.39.87"
+VERSION = "1.39.86"
 
 from concurrent.futures import ThreadPoolExecutor as _Pool
 ALERT_POOL = _Pool(max_workers=4, thread_name_prefix="lanpulse-alert")   # alerts can be raised from any thread, so they don't depend on the event loop
@@ -1393,6 +1393,8 @@ def build_app(nm: LanPulse) -> FastAPI:
             tasks.append(asyncio.create_task(update_auto_loop()))
         # Precompute the per-session evidence behind Campaigns and C2 so the Honeypot tab opens quickly
         threading.Thread(target=nm.honeyan.warm_intel, daemon=True, name="honeypot-evidence").start()
+        # Files captured before a rule change get the current family and score without being opened one by one
+        threading.Thread(target=nm.honeyan.reanalyze_stale, daemon=True, name="honeypot-reanalyse").start()
         if nm.args.demo:
             tasks.append(asyncio.create_task(nm.flows.demo_loop()))
         yield

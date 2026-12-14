@@ -213,7 +213,8 @@ def identify(data: bytes) -> dict:
 # ------------------------------------------------------------------ indicators inside text
 RE_URL = re.compile(r"(?:https?|ftp|tftp|stratum\+tcp|stratum\+ssl)://[^\s'\"<>\\|;()`{}]{4,200}", re.I)
 RE_IP = re.compile(r"(?<![\d.])(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)(?![\d.])")
-RE_DOMAIN = re.compile(r"\b(?:[a-z0-9][a-z0-9-]{0,40}\.){1,8}(?:com|net|org|ru|cn|xyz|top|info|io|biz|cc|tk|pw|su|me|co|in|de|eu|uk|nl|fr|br|ir|kr|jp|online|site|club|icu|shop|live|today|pro|ws|to)\b", re.I)
+RE_DOMAIN = re.compile(r"\b(?:[a-z0-9][a-z0-9-]{0,40}\.){1,8}(?:com|net|org|ru|cn|xyz|top|info|io|biz|cc|tk|pw|su|me|co|in|de|eu|uk|nl|fr|br|ir|kr|jp|online|site|club|icu|shop|live|today|pro|ws|to|"
+                       r"store|cloud|tech|space|fun|host|cyou|sbs|buzz|lol|win|vip|zone|click|link|monster|rest|bond|lat)\b", re.I)
 RE_EMAIL = re.compile(r"\b[a-z0-9._%+-]{2,40}@[a-z0-9.-]{3,60}\.[a-z]{2,10}\b", re.I)
 RE_XMR = re.compile(r"\b4[0-9AB][1-9A-HJ-NP-Za-km-z]{93}\b")
 RE_BTC = re.compile(r"\b(?:bc1[a-z0-9]{25,60}|[13][a-km-zA-HJ-NP-Z1-9]{25,34})\b")
@@ -246,6 +247,27 @@ def _script_credentials(text: str, limit: int = 20) -> list[dict]:
     return out
 
 
+_B58 = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
+
+
+def _btc_ok(addr: str) -> bool:
+    """A Bitcoin address that passes its own check: bech32 (bc1...) by shape, legacy ones by their base58 checksum.
+    A 32-character hex value such as an MD5 digest (3612f843...) can look like a legacy address but fails the check."""
+    if addr.startswith("bc1"):
+        return True
+    n = 0
+    for c in addr:
+        n = n * 58 + _B58.index(c)
+    raw = n.to_bytes(25, "big") if n.bit_length() <= 200 else b""
+    return len(raw) == 25 and hashlib.sha256(hashlib.sha256(raw[:21]).digest()).digest()[:4] == raw[21:]
+
+
+# XML namespace and schema hosts: an address inside xmlns="..." names a format, not a server the file talks to.
+NAMESPACE_HOSTS = frozenset({"schemas.xmlsoap.org", "www.w3.org", "w3.org", "schemas.microsoft.com", "purl.org",
+                             "xmlns.com", "ns.adobe.com", "schemas.openxmlformats.org", "schemas.android.com",
+                             "www.apple.com", "java.sun.com", "xml.apache.org", "docs.oasis-open.org"})
+
+
 def find_iocs(text: str, limit: int = 40) -> dict:
     """URLs, public IPs, domains, e-mails, wallets and SSH keys mentioned in a block of text."""
     def uniq(seq):
@@ -256,8 +278,9 @@ def find_iocs(text: str, limit: int = 40) -> dict:
                 out.append(x)
         return out[:limit]
 
-    urls = uniq(m.group().rstrip(".,)") for m in RE_URL.finditer(text))
-    url_hosts = {re.sub(r"^\w+(?:\+\w+)?://([^/:]+).*", r"\1", u) for u in urls}
+    urls = uniq(u for u in (m.group().rstrip(".,)") for m in RE_URL.finditer(text))
+                if re.sub(r"^\w+(?:\+\w+)?://(?:[^@/]*@)?([^/:]+).*", r"\1", u).lower() not in NAMESPACE_HOSTS)
+    url_hosts = {re.sub(r"^\w+(?:\+\w+)?://([^/:]+).*", r"\1", u) for u in urls} | NAMESPACE_HOSTS
     ips = uniq(m.group() for m in RE_IP.finditer(text) if _public_ip(m.group()))
     doms = uniq(m.group().lower() for m in RE_DOMAIN.finditer(text)
                 if not re.fullmatch(r"[\d.]+", m.group()))
@@ -267,7 +290,7 @@ def find_iocs(text: str, limit: int = 40) -> dict:
         "domains": [{"value": d, "defanged": defang(d)} for d in doms if d not in url_hosts][:limit],
         "emails": uniq(m.group() for m in RE_EMAIL.finditer(text)),
         "wallets": uniq([("Monero " + m.group()) for m in RE_XMR.finditer(text)] +
-                        [("Bitcoin " + m.group()) for m in RE_BTC.finditer(text)]),
+                        [("Bitcoin " + m.group()) for m in RE_BTC.finditer(text) if _btc_ok(m.group())]),
         "ssh_keys": uniq(m.group() for m in RE_SSHKEY.finditer(text)),
         "irc_servers": uniq(m.group().lower() for m in re.finditer(r"\b(?:[a-z0-9-]{1,63}\.){1,8}undernet\.org\b", text, re.I)),
         "irc_channels": uniq(m.group(1) for m in re.finditer(r"\bJOIN\s+(#[A-Za-z0-9_.-]+)", text, re.I)),
@@ -283,11 +306,17 @@ CMD_RULES = [
     ("download", "Downloads a file", "T1105", 25, r"\b(wget|curl|tftp|ftpget|ftp)\b(?!.*://(?:localhost|127\.|\[::1\]))(?!.*\s127\.\d+\.\d+\.\d+).*(://|\s\d+\.\d+\.\d+\.\d+)|\btftp\s+-"),
     ("pipe-to-shell", "Pipes a download straight into a shell", "T1059.004", 35, r"\b(curl|wget)\b[^|;]*\|\s*(sudo\s+)?(ba|da)?sh\b"),
     ("make-executable", "Makes a file executable", "T1222.002", 15, r"\bchmod\s+(?:-[A-Za-z]+\s+)*(?:[ugoa]*\+[rwst]*x|(?=[0-7]{3,4}\b)[0-7]*[1357][0-7]*)\b"),
-    ("run-dropped-file", "Runs a file it just wrote", "T1059.004", 20, r"(?:^|[;&|({!]\s*|\b(?:sudo|nohup|exec|then|do|else|setsid)\s+)(?:\./[\w.\-]+|sh\s+[\w./][\w./\-]*\.sh|bash\s+[\w./][\w./\-]*)(?:\s|$|;)"),
-    ("reverse-shell", "Opens a reverse shell", "T1059.004", 40, r"bash\s+-i\b[^;\n]*/dev/tcp/|\bnc(?:at)?\b[^;|]*\s-e\b|bash\s+-i\s*>?&|\bmkfifo\b[^\n]*\b(?:nc|ncat|netcat|telnet|openssl|socat)\b|socket\.socket.*connect"),
+    ("run-dropped-file", "Runs a file it just wrote", "T1059.004", 20, r"(?:^|[;&|({!]\s*|\b(?:sudo|nohup|exec|then|do|else|setsid)\s+)(?:\./[\w.\-]+|(?:/tmp|/var/tmp|/dev/shm|/var/run|/run)/[\w.\-]+|sh\s+[\w./][\w./\-]*\.sh|bash\s+[\w./][\w./\-]*)(?:\s|$|;)"),
+    ("reverse-shell", "Opens a reverse shell", "T1059.004", 40, r"bash\s+-i\b[^;\n]*/dev/tcp/|\bnc(?:at)?\b[^;|\n]{0,300}?\s-e\b|bash\s+-i\s*>?&|\bmkfifo\b[^\n]*\b(?:nc|ncat|netcat|telnet|openssl|socat)\b|socket\.socket.*connect|"
+     r"\bsocket\s*\([^)]*\)[^\n]{0,300}\bconnect\s*\([\s\S]{0,300}exec\s*\(?\s*[\"']/bin/(?:ba)?sh|"
+     r"\bsocat\b(?=[^\n]{0,300}\btcp[46]?(?:-connect)?:)[^\n]{0,300}?\b(?:exec|system):['\"]?[\w/ .-]{0,40}?\b(?:ba)?sh\b|"
+     r"\bfsockopen\s*\([\s\S]{0,300}(?:proc_open|shell_exec|exec|system|passthru|popen)\s*\(|"
+     r"\bTCPSocket\.(?:open|new)\b[\s\S]{0,200}(?:exec|spawn|system)\b|"
+     r"\b(?:nc|ncat|netcat|telnet)\s+[\w.:-]+\s+\d{1,5}\s*\|\s*(?:/bin/)?(?:ba)?sh\b"),
     ("persistence-cron", "Installs a scheduled task", "T1053.003", 25, r"\bcrontab\s+(?!-l\b)[-\w./~$\"']|/etc/cron|/var/spool/cron"),
     ("persistence-startup", "Adds itself to startup", "T1546", 25, r"(?:>>?|\btee\b|\bsed\s+-i|\bcp\b|\bmv\b|\bln\s+-s)[^\n]*(?:rc\.local|/etc/init\.d|\.bashrc|\.profile)|update-rc\.d|ld\.so\.preload"),
     ("ssh-key-plant", "Plants its own SSH key", "T1098.004", 50, r"(?:>>?|\btee\b|\bcp\b|\bmv\b|\binstall\b)[^\n]*authorized_keys|\bssh-copy-id\b"),
+    ("ssh-key-copy", "Adds an SSH key from a local file", "T1098.004", 15, r"(?!)"),     # set by classify_command
     ("account-change", "Creates or changes accounts and passwords", "T1136.001", 25, r"\b(?:useradd|adduser|usermod|chpasswd)\b|(?:^|[;&|]\s*)(?:sudo\s+)?passwd\b(?!\s+-{1,2}h)"),
     ("recon", "Looks around the system", "T1082", 5, r"\b(uname|lscpu|nproc|hostname|whoami|lspci|lsb_release|free\s+-[mgh]|df\s+-h|uptime)\b|/proc/(cpuinfo|meminfo|version)|/etc/(passwd|issue|os-release|shadow)"),
     ("recon-network", "Looks at the network setup", "T1016", 5, r"\b(ifconfig|ip\s+(a|addr|route)|netstat|ss\s+-|arp\s+-a)\b|/proc/net"),
@@ -296,9 +325,10 @@ CMD_RULES = [
     ("credential-dump-shadow", "Reads the local shadow password database", "T1003.008", 30, r"(?:^|[;&|]\s*)(?:sudo\s+)?(?:cat|less|more|head|tail|grep|awk|sed)\s+[^\n]*/etc/shadow\b"),
     ("ssh-private-key-access", "Reads a local SSH private key", "T1552.004", 30, r"(?:^|[;&|]\s*)(?:sudo\s+)?(?:cat|less|more|head|tail|grep|awk|sed)\s+[^\n]*(?:/root/\.ssh/id_[^\s]*|/home/[^/\s]+/\.ssh/id_[^\s]*)"),
     ("credential-access", "Accesses local credential material (specific technique depends on artifact)", "Evidence-dependent", 0, r"(?:^|[;&|]\s*)(?:sudo\s+)?(?:cat|less|more|head|tail|grep|awk|sed)\s+[^\n]*(?:/etc/shadow|/root/\.ssh/id_[^\s]*|/home/[^/\s]+/\.ssh/id_[^\s]*)"),
-    ("container-escape", "Attempts to access the host from a container", "T1611", 35, r"(?:^|[;&|]\s*)(?:sudo\s+)?nsenter\b|/proc/1/root|mount\s+[^\n]*\s/host(?:\s|$)|\bdocker\s[^\n;&|]*(?:-H\s*|-v\s*|--volume[=\s]|--host[=\s])(?:unix://)?/var/run/docker\.sock|(?:curl|wget)\s[^\n]*/var/run/docker\.sock|curl\s+[^\n]*--unix-socket\s+/var/run/docker\.sock"),
+    ("container-escape", "Attempts to access the host from a container", "T1611", 35, r"(?:^|[;&|]\s*)(?:sudo\s+)?nsenter\b|/proc/1/root|mount\s+[^\n]*\s/host(?:\s|$)|\bdocker\s[^\n;&|]*(?:-H\s*|-v\s*|--volume[=\s]|--host[=\s])(?:unix://)?/var/run/docker\.sock|(?:curl|wget)\s[^\n]*/var/run/docker\.sock|curl\s+[^\n]*--unix-socket\s+/var/run/docker\.sock|"
+     r"\bdocker\s+run\b[^\n]*(?:-v\s*|--volume[=\s])/:/[\w/-]*[^\n]*\bchroot\b|\bdocker\s+run\b[^\n]*--privileged[^\n]*(?:-v\s*|--volume[=\s])/:/"),
     ("persistence-systemd", "Enables or installs a systemd service", "T1543.002", 25, r"(?:^|[;&|]\s*)(?:sudo\s+)?systemctl\s+enable\s+[^\s;]+|(?:tee|cp|mv|install)\s+[^\n]*/etc/systemd/system/[^\s;]+\.service|(?:echo|printf)\b[^\n]*>\s*/etc/systemd/system/[^\s;]+\.service"),
-    ("miner", "Cryptocurrency mining", "T1496", 40, r"(?:^|[;&|]\s*)(?:sudo\s+)?(?:nohup\s+)?(?:\./)?(?:xmrig|minerd|cpuminer(?:-multi)?)\b|stratum\+(?:tcp|ssl)://"),
+    ("miner", "Cryptocurrency mining", "T1496", 40, r"(?:^|[;&|]\s*|ExecStart=)(?:sudo\s+)?(?:nohup\s+)?(?:[\w$./{}~-]*/)?(?:xmrig|minerd|cpuminer(?:-multi)?)\b(?![./-])|stratum\+(?:tcp|ssl)://"),
     ("ssh-scan", "Scans for exposed SSH servers", "T1046", 30, r"\bzmap\b[^;\n]*-p\s*22|\bmasscan\b[^;\n]*\b22\b"),
     ("ssh-password-attack", "Automates SSH password attempts", "T1110.001", 35, r"\bsshpass\b"),
     ("miner-cleanup", "Removes competing miners or bot processes", "T1489", 15, r"\bkillall\b[^;\n]*(?:minerd|cpuminer|xmrig|kaiten)|\brm\s+-rf\b[^;\n]*(?:cpuminer|minerd|kaiten)"),
@@ -307,6 +337,10 @@ CMD_RULES = [
     ("cover-tracks", "Erases its tracks", "T1070.003", 25, r"history\s+-c|unset\s+HISTFILE|HISTSIZE=0|HISTFILE=/dev/null|rm\s+-r?f?\s+[^;]*(?:/var/log/?(?:\*|\s|$|;)|/var/log/(?:wtmp|btmp|lastlog|auth\.log|secure|messages|syslog|audit)|\.bash_history)|(?<![>&\d])>\s*/var/log/(?:wtmp|btmp|lastlog|auth\.log|secure|messages|syslog)|(?:^|[;&|]\s*)(?:sudo\s+)?(?:/usr/bin/)?shred\s+[-\w/~.$]"),
     ("iot-botnet-probe", "Probes for a router or IoT shell (botnet style)", "T1059.004", 20,
      r"busybox\s+[A-Za-z]{3,10}\b|^(enable|system|shell|linuxshell|sh)$|/bin/busybox"),
+    ("iot-exploit", "Carries exploits for routers or IoT devices", "T1190", 35, r"(?!)"),    # set by analyze_sample
+    ("web-shell", "Runs commands sent to a web page (web shell)", "T1505.003", 50,
+     r"\b(?:system|passthru|shell_exec|exec|popen|proc_open|pcntl_exec|eval|assert|create_function)\s*\(\s*(?:@?\s*(?:base64_decode|gzinflate|str_rot13|stripslashes|urldecode)\s*\(\s*)?@?\$_(?:GET|POST|REQUEST|COOKIE|SERVER|FILES)\b"),
+    ("vendor-install-script", "Runs a vendor's install script from its website", "T1059.004", 10, r"(?!)"),  # classify_command
     ("deletes-files", "Deletes files", "T1070.004", 10, r"\brm\s+-[a-z]*r[a-z]*f?\s+\S+|\brm\s+-f\s+\S+"),
 ]
 _CMD_RULES = [(t, lab, att, w, re.compile(p, re.I | re.M)) for t, lab, att, w, p in CMD_RULES]
@@ -359,9 +393,47 @@ def _strip_messages(cmd: str) -> str:
     return "".join(out)
 
 
+# Where a planted key comes from decides how suspicious it is. A key written out literally, fetched from the internet,
+# taken from a temporary folder or echoed from a variable is how intruders keep a way back in. Copying an admin's own
+# public key file (from /boot on a Raspberry Pi, from ~/.ssh/*.pub, by ssh-copy-id to another host) is provisioning.
+_KEY_FROM_LOCAL_FILE = re.compile(
+    r"^\s*(?:sudo\s+)?(?:cat|cp|install)(?:\s+-\w+(?:\s+\d+)?)*\s+\"?(?!/tmp/|/var/tmp/|/dev/shm/|\$)"
+    r"[\w./~{}-]+\"?\s+(?:>>?\s*)?[\w./~${}\"-]*authorized_keys\"?\s*$", re.I)
+_SSH_COPY_ID = re.compile(r"\bssh-copy-id\b[^\n;&|]*", re.I)
+
+# Official install scripts that projects tell people to pipe into a shell. Only HTTPS, and only the project's own host:
+# raw GitHub, paste sites and bare addresses are what droppers use, so they stay "pipes a download into a shell".
+VENDOR_INSTALL_HOSTS = frozenset({
+    "get.docker.com", "test.docker.com", "packages.gitlab.com", "deb.nodesource.com", "rpm.nodesource.com", "sh.rustup.rs",
+    "get.k3s.io", "tailscale.com", "pkgs.tailscale.com", "install.pi-hole.net", "get.helm.sh", "install.python-poetry.org",
+    "astral.sh", "deno.land", "bun.sh", "get.sdkman.io", "install.crowdsec.net", "my-netdata.io", "get.netdata.cloud",
+    "packagecloud.io", "get.casaos.io", "downloads.nordcdn.com", "repo.anaconda.com", "pkg.cloudflare.com",
+    "fnm.vercel.app", "get.pnpm.io", "cli.github.com", "starship.rs", "brew.sh", "get.acme.sh",
+})
+_PIPE_URL = re.compile(r"\b(?:curl|wget)\b[^|;\n]*?(\w+)://([^/\s'\"]+)[^|;\n]*\|\s*(?:sudo\s+(?:-\w+\s+)*)?(?:env\s+[^|;\n]*)?(?:ba|da|z)?sh\b")
+
+
+def _vendor_pipe(cmd: str) -> bool:
+    pipes = _PIPE_URL.findall(cmd)
+    return bool(pipes) and all(scheme.lower() == "https" and host.lower().split(":")[0] in VENDOR_INSTALL_HOSTS
+                               for scheme, host in pipes)
+
+
 def classify_command(cmd: str) -> list[str]:
     cmd = _strip_messages(cmd.strip())
     tags = [t for t, _, _, _, rx in _CMD_RULES if rx.search(cmd)]
+    if "ssh-key-plant" in tags and not RE_SSHKEY.search(cmd) and (
+            _KEY_FROM_LOCAL_FILE.search(cmd) or (_SSH_COPY_ID.search(cmd) and "authorized_keys" not in cmd)):
+        tags = ["ssh-key-copy" if t == "ssh-key-plant" else t for t in tags]
+    if "pipe-to-shell" in tags and _vendor_pipe(cmd):
+        tags = ["vendor-install-script" if t == "pipe-to-shell" else t for t in tags if t != "download"]
+    if "account-change" in tags and re.fullmatch(
+            r"\s*(?:sudo\s+)?(?:useradd|adduser)(?=[^\n;&|]*\s(?:--system\b|-[a-zA-Z]*r))"
+            r"(?=[^\n;&|]*\s(?:-[a-zA-Z]*s|--shell[= ]?)\s*(?:/usr)?/s?bin/(?:false|nologin)\b)[^\n;&|]*", cmd):
+        tags.remove("account-change")                       # a no-login system account for a service
+    if "make-executable" in tags and re.fullmatch(r"\s*(?:sudo\s+)?chmod\s+(?:-R\s+)?[0-7]?7[0-5]{2}\s+[\w./~${}\"-]*\.ssh/?\"?\s*", cmd):
+        tags.remove("make-executable")                      # chmod 700 ~/.ssh: a folder's permission, not a program
+    tags = list(dict.fromkeys(tags))
     if re.match(r"(?:sudo\s+)?rm\s+-", cmd) and not re.search(r"[;&|`]|\$\(", cmd):
         # One rm naming /etc/cron.d/x or a .service file removes a scheduled task; it does not install one.
         tags = [t for t in tags if t not in _PERSIST_TAGS]
@@ -526,7 +598,9 @@ FAMILY_HINTS = [
      r"gafgyt|bashlite|lizkebab|torlus|(?-i:LOLNOGTFO|KILLATTK|BOTKILL|UDPRAW|STDHEX)", None, 0, None),
     ("Cryptocurrency miner",
      r"xmrig|stratum\+(?:tcp|ssl)://|cpuminer|--donate-level|\"donate-level\"|\bminerd\b|cryptonight|"
-     r"\"algo\"\s*:\s*\"(?:rx|cn|cn-lite|cn-heavy|argon2)/",
+     r"\"algo\"\s*:\s*\"(?:rx|cn|cn-lite|cn-heavy|argon2)/|"
+     r"\b(?:c3pool\.(?:org|com)|supportxmr\.com|moneroocean\.stream|nanopool\.org|hashvault\.pro|herominers\.com|"
+     r"minexmr\.com|2miners\.com|unmineable\.com|nicehash\.com|f2pool\.com|xmrpool\.eu)\b",
      [r"randomx", r"monero", r"\bpools?\b", r"\bhashrate\b"], 2, None),
     ("Mining dropper / cleaner script", r"kdevtmpfsi|kinsing|\.ICEauth|ld\.so\.preload", None, 0, None),
     ("DDoS tool",
@@ -537,9 +611,17 @@ FAMILY_HINTS = [
      r"\bsshpass\b|\b(?:zmap|masscan)\b[^\n]{0,80}(?:-p\s*22\b|--ports?[ =]22\b)|\bhydra\b[^\n]{0,80}\bssh\b",
      None, 0, None),
     ("Reverse shell / backdoor",
-     r"bash\s+-i\b[^;\n]*/dev/tcp/|reverse.?shell|bindshell|\bnc(?:at)?\s[^\n]*-e\s|"
-     r"\bmkfifo\b[^\n]*\b(?:nc|ncat|netcat|telnet|openssl|socat)\b|dup2\([^)\n]*fileno[\s\S]{0,300}(?:/bin/(?:ba)?sh|pty\.spawn)",
+     r"bash\s+-i\b[^;\n]*/dev/tcp/|reverse.?shell|bindshell|\bnc(?:at)?\s[^\n]{0,300}?-e\s|"
+     r"\bmkfifo\b[^\n]*\b(?:nc|ncat|netcat|telnet|openssl|socat)\b|dup2\([^)\n]*fileno[\s\S]{0,300}(?:/bin/(?:ba)?sh|pty\.spawn)|"
+     r"\bsocket\s*\([^)]*\)[^\n]{0,300}\bconnect\s*\([\s\S]{0,300}exec\s*\(?\s*[\"']/bin/(?:ba)?sh|"
+     r"\bsocat\b(?=[^\n]{0,300}\btcp[46]?(?:-connect)?:)[^\n]{0,300}?\b(?:exec|system):['\"]?[\w/ .-]{0,40}?\b(?:ba)?sh\b|"
+     r"\bfsockopen\s*\([\s\S]{0,300}(?:proc_open|shell_exec|exec|system|passthru|popen)\s*\(",
      None, 0, None),
+    ("Web shell",
+     r"\b(?:system|passthru|shell_exec|exec|popen|proc_open|pcntl_exec|eval|assert|create_function)\s*\(\s*"
+     r"(?:@?\s*(?:base64_decode|gzinflate|str_rot13|stripslashes|urldecode)\s*\(\s*)?@?\$_(?:GET|POST|REQUEST|COOKIE|SERVER|FILES)\b",
+     None, 0, None),
+    ("XorDDoS-style Linux DDoS bot", r"BB2FA36AAA9541F0|/etc/cron\.hourly/gcc\.sh", None, 0, None),
     ("IRC-controlled Linux botnet",
      r"undernet\.org[\s\S]{0,500}JOIN\s+#[\w.-]+|kaiten|(?-i:TSUNAMI\s+<)",
      [r"PRIVMSG", r"\bJOIN\s+[#%$]", r"\bNICK\s", r"`\$\d+`|\bsystem\s*\(\s*\$|\bqx\(|\bbash\s+-c\b|(?-i:\bKILLALL\b)"], 3,
@@ -589,6 +671,11 @@ def _has_irc_c2_evidence(text: str) -> bool:
                 re.search(r"kaiten|(?-i:TSUNAMI\s+<)", protocol_text, re.I) and message)
 
 
+# A Mirai payload fetched by a download command (wget/curl/tftp/ftpget ... mirai.arm7) or run from the current folder.
+_MIRAI_PAYLOAD = re.compile(r"\b(?:wget|curl|tftp|ftpget)\b[^\n;|&]{0,200}[/\s]mirai(?:\.[\w$.{}-]+)?(?=[\s;|&'\"]|$)|"
+                            r"(?:^|[\s;&|])\./mirai(?:\.[\w$.{}-]+)?\b", re.I | re.M)
+
+
 def _has_mirai_style_evidence(text: str, strong_hit, weak, need: int, veto, executable_iot: bool = False) -> bool:
     """Require a family marker, an IoT loader chain, or an executable router/IoT ELF with corroborating strings."""
     if strong_hit:
@@ -601,6 +688,10 @@ def _has_mirai_style_evidence(text: str, strong_hit, weak, need: int, veto, exec
         r"/dev/(?:misc/)?watchdog", r"/bin/busybox", r"/proc/net/tcp", r"\btftp\b"))
     # A downloader/launcher chain plus two independent IoT indicators is stronger than a filename hint.
     if downloader and launcher and iot_markers >= 2:
+        return True
+    # The classic bins.sh loader: it downloads a payload called mirai.<arch> and runs it. The name alone is not enough
+    # (a note, a YARA rule or a kill list can name Mirai); the name has to be what the script fetches and then starts.
+    if downloader and launcher and _MIRAI_PAYLOAD.search(text):
         return True
     # Some stripped MIPS/ARM samples have no useful family marker beyond their loader/watchdog strings.
     # Require a real PT_LOAD segment so inert strings or fabricated ELF headers do not trigger this path.
@@ -905,6 +996,34 @@ def _installer_context(text: str, cmd_lines: list[str], tags: list[str], script_
     return traits
 
 
+_QUOTED = re.compile(r'"(?:[^"\\\n]|\\.){0,2000}"|\'(?:[^\'\\\n]|\\.){0,2000}\'')
+_YARA_RULE = re.compile(r"^[ \t]*(?:(?:private|global)[ \t]+)*rule[ \t]+\w+(?:[ \t]*:[ \t]*[\w \t]+)?\s*\{", re.M)
+_SNORT_RULE = re.compile(r"^[ \t]*(?:alert|drop|reject|pass)[ \t]+(?:tcp|udp|ip|icmp|http|dns|tls)[ \t][^\n]*\([ \t]*msg[ \t]*:", re.M)
+
+
+def _is_detection_rules(text: str) -> bool:
+    """A file of YARA, Sigma or Snort/Suricata rules (and nothing that runs: no #! line)."""
+    if text.startswith("#!"):
+        return False
+    head = text[:200_000]
+    return bool(_YARA_RULE.search(head) and re.search(r"\bcondition[ \t]*:", head)
+                or re.search(r"^logsource\s*:", head, re.M) and re.search(r"^detection\s*:", head, re.M)
+                or _SNORT_RULE.search(head))
+
+
+def _decoded_text(text: str) -> str:
+    """Readable text decoded from base64 or \\x escapes in a script (programs and archives are handled elsewhere)."""
+    out = []
+    for hidden in staticlook.decode_blobs(text):
+        d = hidden["data"]
+        if len(d) < 16 or d[:4] == b"\x7fELF" or d[:2] == b"MZ" or archivelook.kind(d):
+            continue
+        head = d[:4096]
+        if sum(1 for c in head if c in (9, 10, 13) or 32 <= c < 127) / len(head) >= 0.95:
+            out.append(d[:200_000].decode("latin-1", "replace"))
+    return "\n".join(out)
+
+
 _HEREDOC = re.compile(r"<<-?\s*(['\"]?)([A-Za-z_][\w]*)\1")
 
 
@@ -930,6 +1049,77 @@ def _command_lines(text: str) -> list[str]:
     return out
 
 
+# Public mining pools: a script that points a miner at one of these is setting up mining, not just killing a rival.
+_MINER_POOL = re.compile(r"\b(?:c3pool\.(?:org|com)|supportxmr\.com|moneroocean\.stream|nanopool\.org|"
+                         r"hashvault\.pro|herominers\.com|minexmr\.com|2miners\.com|unmineable\.com|f2pool\.com|xmrpool\.eu)\b", re.I)
+
+# Exploits for routers, cameras and DVRs that IoT bots carry to spread: (name, pattern). Each request is specific to
+# one device's flaw, so finding it means the file attacks that device. A program that carries one is a spreader.
+IOT_EXPLOITS = [
+    ("Huawei HG532 router, CVE-2017-17215", r"/ctrlt/DeviceUpgrade_1"),
+    ("Realtek SDK miniigd UPnP, CVE-2014-8361", r"/picsdesc\.xml[\s\S]{0,400}?AddPortMapping|NewInternalClient>`"),
+    ("Dasan GPON router, CVE-2018-10561/10562", r"/GponForm/diag_Form"),
+    ("D-Link HNAP, CVE-2015-2051", r"/HNAP1/?[\s\S]{0,300}?SOAPAction[^\n]{0,80}(?:GetDeviceSettings|`|\$\()"),
+    ("Netgear setup.cgi command injection", r"setup\.cgi\?next_file=netgear\.cfg&todo=syscmd"),
+    ("ThinkPHP 5 remote code execution", r"invokefunction&function=call_user_func_array"),
+    ("JAWS web server DVR shell", r"/shell\?cd\+/tmp"),
+    ("Linksys E-series tmUnblock.cgi", r"tmUnblock\.cgi"),
+    ("ZyXEL ViewLog.asp, CVE-2017-18368", r"/cgi-bin/ViewLog\.asp[\s\S]{0,300}?remote_host"),
+    ("MVPower DVR shell", r"/shell\?(?:cd|wget|busybox)"),
+    ("Eir D1000 TR-064, CVE-2016-10372", r"urn:dslforum-org:service:Time:1[\s\S]{0,300}?NewNTPServer1>`"),
+    ("Zyxel/Vacron/LILIN command injection", r"board\.cgi\?cmd=|/cgi-bin/supervisor/CloudSetup\.cgi"),
+]
+_IOT_EXPLOITS = [(n, re.compile(p, re.I)) for n, p in IOT_EXPLOITS]
+IOT_ARCHES = ("MIPS", "ARM", "SuperH", "PowerPC", "m68k", "SPARC")
+
+
+def iot_exploits(text: str) -> list[str]:
+    """Names of the known router and IoT exploits whose requests appear in the text."""
+    return [n for n, rx in _IOT_EXPLOITS if rx.search(text)]
+
+
+# The lowest score of a file named as a known family: the top of the dashboard's "high" band starts at 60.
+FAMILY_SCORE_FLOOR = 60
+# Labels that describe what a script does to other malware rather than name a family of its own.
+FLOORLESS_FAMILIES = frozenset({"Miner-related cleanup / competitor removal"})
+
+
+REPUTATION_SCORE = 75
+REPUTATION_LABEL = "Known malware (MalwareBazaar)"
+
+
+def apply_reputation(a: dict) -> dict:
+    """Lift a stored analysis to REPUTATION_SCORE when MalwareBazaar has this exact file under a malware name. An exact
+    SHA-256 match is someone else's confirmed sample, stronger than anything read from the strings. Idempotent."""
+    mb = a.get("malwarebazaar") if isinstance(a.get("malwarebazaar"), dict) else {}
+    sig = str(mb.get("signature") or "").strip()
+    ev = [e for e in a.get("score_evidence") or [] if e.get("label") != REPUTATION_LABEL]
+    base = sum(int(e.get("points") or 0) for e in ev) if len(ev) != len(a.get("score_evidence") or []) else int(a.get("score") or 0)
+    if mb.get("status") == "found" and sig and base < REPUTATION_SCORE:
+        ev.append({"label": REPUTATION_LABEL, "points": REPUTATION_SCORE - base, "confidence": "confirmed",
+                   "source": "MalwareBazaar", "explanation": f"MalwareBazaar has this exact file (same SHA-256) as {sig[:60]}."})
+        a["score"] = REPUTATION_SCORE
+    else:
+        a["score"] = min(100, base)
+    a["score_evidence"] = ev
+    return a
+
+
+def _rules_version() -> str:
+    """A fingerprint of the static analysis code. Stored with each analysis, so files captured before a rule changed
+    are re-analysed in the background (HoneypotAnalysis.reanalyze_stale) instead of keeping an old family and score."""
+    h = hashlib.sha1()
+    for mod in ("honeyanalysis", "scriptlook", "staticlook", "archivelook"):
+        try:
+            h.update(pathlib.Path(__file__).with_name(mod + ".py").read_bytes())
+        except OSError:
+            h.update(mod.encode())
+    return h.hexdigest()[:12]
+
+
+RULES_VERSION = _rules_version()
+
+
 def analyze_sample(data: bytes, nested: bool = False, children: list | None = None) -> dict:
     """Static look at one captured file. Never runs it. An archive is unpacked in memory and each file in it analysed
     (not when nested, which is how its members are analysed); a shell script is also deobfuscated. When children is
@@ -953,19 +1143,73 @@ def analyze_sample(data: bytes, nested: bool = False, children: list | None = No
     # tokens such as IRC commands and TFTP, which are meaningful only in their surrounding context.
     family_text = (re.sub(r"\\(?:r\\n|n|r|t)", " ", data[:200_000].decode("latin-1", "replace"))
                    if ident["kind"] in ("script", "text", "web") else blob)
+    rules_file = ident["kind"] in ("script", "text") and _is_detection_rules(family_text)
+    if rules_file:
+        # YARA, Sigma and Snort rules quote what they look for: a Mirai rule contains "/bin/busybox ECCHI". The quoted
+        # patterns are not the file's own behaviour, so only the text around them is read.
+        family_text = _QUOTED.sub('""', family_text)
+        notes.append("Detection rules (YARA, Sigma or Snort): the malware names and commands quoted in them are what "
+                     "they look for, so they are not counted as this file's behaviour.")
+    xor_tables, hidden_strings = [], ""
+    if ident["kind"] in ("elf", "pe", "data"):
+        xor_tables = staticlook.xor_tables(data)
+        hidden_strings = "\n".join(x for t in xor_tables for x in t["strings"])
+        for t in xor_tables:
+            notes.append(f"Hides {len(t['strings'])} strings with a one-byte XOR (key 0x{t['key']:02x}), the way Mirai and its "
+                         f"forks hide their C2 name, passwords and paths. Decoded: " + ", ".join(t["strings"][:12])
+                         + ("…" if len(t["strings"]) > 12 else ""))
+    if ident["kind"] in ("script", "text", "web"):
+        # In text, only a line that sends the request counts; a note or an IDS rule that names the path does not.
+        exploits = iot_exploits("\n".join(ln for ln in family_text.splitlines()
+                                          if re.search(r"\b(?:curl|wget|nc|ncat|printf|echo|POST|GET)\b|socket", ln)))
+    else:
+        exploits = iot_exploits(blob + "\n" + hidden_strings)
     families.extend(family_hints(family_text, executable_iot_elf=bool(
         ident["kind"] == "elf" and ident.get("loadable") and ident.get("arch") in ("MIPS", "ARM", "SuperH", "PowerPC", "m68k", "SPARC")
     )))
+    if hidden_strings:
+        # Mirai forks often list rival bots' commands (KILLATTK) to kill them, so a Gafgyt word in the hidden table is
+        # a kill target, not a second family.
+        families.extend(f for f in family_hints(hidden_strings) if f not in families and f != "Gafgyt / Bashlite-style botnet")
+    bots = {"Mirai-style IoT botnet", "Gafgyt / Bashlite-style botnet", "IRC-controlled Linux botnet", "XorDDoS-style Linux DDoS bot"}
+    if (xor_tables or exploits and ident["kind"] == "elf" and ident.get("arch") in IOT_ARCHES and not bots & set(families)) \
+            and "Mirai-style IoT botnet" not in families:
+        # An XOR string table is how Mirai hides its configuration; router exploits in a router-CPU program are how
+        # Mirai-style bots spread. Either is family-specific behaviour, not a word in the strings.
+        families.insert(0, "Mirai-style IoT botnet")
     script_tags, script_analysis, deob, archive, archive_files = {}, {}, None, None, []
+    tagged_lines: list[dict] = []
     readable, cmd_lines = "", []
     if ident["kind"] in ("script", "text", "web"):
         text = data[:200_000].decode("latin-1", "replace")
         deob = deobfuscation_view(data[:scriptlook.MAX_INPUT].decode("latin-1", "replace"))
         plain = deob.pop("_full")
         readable = plain if deob["changed"] else text
+        if rules_file:
+            readable = _QUOTED.sub('""', readable)
         cmd_lines = _command_lines(readable)
+        # Text hidden as base64 or \x escapes inside the file (a Python or Perl stager that exec()s a decoded reverse
+        # shell, a PHP file that eval()s one). The shell rewrite above already reads `echo ... | base64 -d | sh`; this
+        # covers every language, so what the hidden text does counts the same as if it were written out.
+        hidden_text = _decoded_text(data[:400_000].decode("latin-1", "replace"))
+        if hidden_text:
+            cmd_lines = cmd_lines + _command_lines(hidden_text)[:MAX_CMDS]
+            for fam in family_hints(hidden_text):
+                if fam not in families:
+                    families.append(fam)
         ca = analyze_commands(cmd_lines)
         script_tags = {"tags": ca["tags"], "score": ca["score"]}
+        # Which line of the file shows each command pattern, so an AI report can cite the line (line:N) that backs a
+        # claim such as "persists with a crontab entry". Lines of the file as captured; rewritten-only lines are left out.
+        tagged_lines = []
+        commands = set(cmd_lines)
+        for n, ln in enumerate(text.splitlines()[:20_000], 1):
+            if len(tagged_lines) >= 80:
+                break
+            if ln in commands:
+                t = [x for x in classify_command(ln[:MAX_CMD_LEN]) if x in TAG_INFO]
+                if t:
+                    tagged_lines.append({"line": n, "text": ln.strip()[:240], "tags": t})
         script_analysis = analyze_script(data)
         if deob["changed"]:
             # What the rewritten script does, beside what the original lines show. Line numbers of findings that only
@@ -989,9 +1233,12 @@ def analyze_sample(data: bytes, nested: bool = False, children: list | None = No
     elif ident["kind"] == "archive" and not nested:
         archive, archive_files = _archive_summary(data, children)
     tags = list(script_tags.get("tags", []))
+    if exploits and "iot-exploit" not in tags:
+        tags.append("iot-exploit")
     if "Cryptocurrency miner" in families and script_analysis:
         # A script that only names a miner to kill it is not a miner, but a miner's own pool configuration is.
-        miner_config = re.search(r'"pools"\s*:\s*\[', blob) is not None
+        miner_config = (re.search(r'"pools"\s*:\s*\[', blob) is not None or RE_XMR.search(family_text) is not None
+                        or _MINER_POOL.search(_without_kill_lines(family_text)) is not None)
         if not miner_config and not any(x["id"] == "miner-execution" for x in script_analysis.get("behaviors", [])):
             families.remove("Cryptocurrency miner")
         if any(x["id"] == "competitor-cleanup" for x in script_analysis.get("behaviors", [])):
@@ -1002,6 +1249,17 @@ def analyze_sample(data: bytes, nested: bool = False, children: list | None = No
     evidence = [{"label": TAG_INFO[t]["label"], "points": TAG_INFO[t]["weight"], "confidence": "heuristic",
                  "source": "command patterns", "explanation": f"Matches the {TAG_INFO[t]['attack']} pattern."}
                 for t in script_tags.get("tags", []) if t in TAG_INFO]
+    if exploits:
+        pts = TAG_INFO["iot-exploit"]["weight"] if "iot-exploit" not in script_tags.get("tags", []) else 0
+        evidence.append({"label": "Router / IoT exploits", "points": pts, "confidence": "heuristic", "source": "text inside the file",
+                         "explanation": "Carries the request that exploits: " + "; ".join(exploits[:5])
+                                        + ". Bots send these to other devices to spread (T1190)."})
+        score = min(100, score + pts)
+    if xor_tables:
+        evidence.append({"label": "Hidden XOR string table", "points": 15, "confidence": "heuristic", "source": "byte patterns",
+                         "explanation": "Strings such as " + ", ".join(xor_tables[0]["words"][:6]) + " are stored XORed with "
+                                        f"0x{xor_tables[0]['key']:02x} so they don't show as plain text, as Mirai does (T1027)."})
+        score = min(100, score + 15)
     if ident["kind"] in ("elf", "pe"):
         if score < 40:
             evidence.append({"label": "Executable program", "points": 40 - score, "confidence": "heuristic", "source": "file type",
@@ -1073,20 +1331,38 @@ def analyze_sample(data: bytes, nested: bool = False, children: list | None = No
         evidence.append({"label": "High entropy", "points": min(10, 100 - min(score, 100)), "confidence": "heuristic",
                          "source": "byte statistics", "explanation": f"Entropy {ent}: possibly packed or encrypted."})
         score = min(100, score + 10)
+    named = [f for f in families if f not in FLOORLESS_FAMILIES]
+    if named and score < FAMILY_SCORE_FLOOR:
+        # A file named as a known bot or miner family must not read as harmless. Family hints need family-specific
+        # markers (see FAMILY_HINTS), so they are stronger than the command patterns that make up most of the score;
+        # a Perl IRC bot or a miner's pool configuration has few shell commands to score.
+        evidence.append({"label": "Known malware family", "points": FAMILY_SCORE_FLOOR - score, "confidence": "heuristic",
+                         "source": "family hint",
+                         "explanation": f"Named as {named[0]} by markers specific to that family, so it scores at least "
+                                        f"{FAMILY_SCORE_FLOOR} however few commands it has."})
+        score = FAMILY_SCORE_FLOOR
     if archive:
         iocs = {}
         for _path, _blob, a in archive_files:
             _merge_iocs(iocs, a["iocs"])
     else:
         iocs = script_analysis.get("iocs", find_iocs(blob))
+        if hidden_strings:
+            _merge_iocs(iocs, find_iocs(hidden_strings))
     out = {**h, "size": len(data), "kind": ident["kind"], "type": ident["detail"], "arch": ident.get("arch", ""),
-           "entropy": ent, "families": families, "notes": notes, "tags": tags, "score": score,
+           "entropy": ent, "families": families, "notes": notes, "tags": tags, "score": score, "rules_version": RULES_VERSION,
            "score_evidence": evidence,
            "score_explanation": "Static triage indicators add up to this score (capped at 100). It is not a probability or a malware verdict.",
            "iocs": iocs, "script_analysis": script_analysis,
            "strings": [] if archive else strs[:150]}
     if deob:
         out["deobfuscation"] = deob
+    if tagged_lines:
+        out["tagged_lines"] = tagged_lines
+    if xor_tables:
+        out["xor_tables"] = xor_tables
+    if exploits:
+        out["exploits"] = exploits
     if archive:
         out["archive"] = archive
     return out
@@ -1644,6 +1920,50 @@ class HoneyAnalysis:
                 self._intel_for(rows[i:i + 500])
         except Exception:
             log.debug("session evidence warm-up skipped", exc_info=True)
+
+    def reanalyze_stale(self, pause: float = 0.05, stop: threading.Event | None = None) -> int:
+        """Re-run the static analysis on stored files analysed by older rules, so the sample list shows the current
+        family and score without each file being opened. Runs in the background at start-up, one file at a time.
+        YARA, MalwareBazaar and archive links are kept from the stored analysis; nothing is scanned or looked up.
+        Returns how many files were updated."""
+        done = 0
+        try:
+            with self.lock:
+                rows = self.db.execute("SELECT sha256, analysis FROM samples WHERE stored=1 ORDER BY last_seen DESC").fetchall()
+            for sha, an in rows:
+                if stop is not None and stop.is_set():
+                    break
+                try:
+                    prev = json.loads(an or "{}")
+                except ValueError:
+                    prev = {}
+                if prev.get("rules_version") == RULES_VERSION:
+                    continue
+                try:
+                    data = (self.dir / sha).read_bytes()[:MAX_SAMPLE]
+                except OSError:
+                    continue
+                if hashlib.sha256(data).hexdigest() != sha:
+                    continue
+                a = analyze_sample(data)
+                with self.lock:
+                    row = self.db.execute("SELECT analysis FROM samples WHERE sha256=?", (sha,)).fetchone()
+                    if not row or row[0] != an:             # opened or captured again meanwhile: that copy is newer
+                        continue
+                    for k in ("yara", "malwarebazaar", "from_archives"):
+                        if k in prev:
+                            a[k] = prev[k]
+                    apply_reputation(a)
+                    self.db.execute("UPDATE samples SET analysis=? WHERE sha256=?", (json.dumps(a), sha))
+                    self.db.commit()
+                done += 1
+                if pause:
+                    time.sleep(pause)
+        except Exception:
+            log.debug("background re-analysis of captured files stopped", exc_info=True)
+        if done:
+            log.info("re-analysed %d captured file(s) with the current rules", done)
+        return done
 
     def fingerprints(self, hours: int = 2160, limit: int = 10000) -> dict:
         """Read-only HASSH overview, grouped from the session records already collected."""
@@ -2388,6 +2708,15 @@ class HoneyAnalysis:
                 self.db.execute("UPDATE samples SET analysis=? WHERE sha256=?", (json.dumps(a), sha))
                 self.db.commit()
         a["malwarebazaar"] = cached_mb or {"status": "not_configured"}
+        before = a.get("score")
+        apply_reputation(a)
+        if scan_yara and stored and a.get("score") != before and cached_mb.get("status") == "found":
+            with self.lock:                                 # so the file list shows the same score
+                row = self.db.execute("SELECT analysis FROM samples WHERE sha256=?", (sha,)).fetchone()
+                if row:
+                    saved = apply_reputation({**json.loads(row[0] or "{}"), "malwarebazaar": cached_mb})
+                    self.db.execute("UPDATE samples SET analysis=? WHERE sha256=?", (json.dumps(saved), sha))
+                    self.db.commit()
         ghidra = getattr(self.nm, "ghidra", None)
         a["ghidra"] = ghidra.evidence(sha) if ghidra is not None else None
         if isinstance(a.get("archive"), dict):              # members kept as samples of their own can be opened
@@ -2477,6 +2806,7 @@ class HoneyAnalysis:
                 analysis["yara"] = cached
             if isinstance(previous.get("malwarebazaar"), dict):
                 analysis["malwarebazaar"] = previous["malwarebazaar"]
+                apply_reputation(analysis)
             if isinstance(previous.get("from_archives"), list):
                 analysis["from_archives"] = previous["from_archives"]
             if kind == "elf":

@@ -291,11 +291,15 @@ def check_feed_groups(page, problems):
     squashed = [r for r in rows if r[0] + 2 < r[1]]
     if squashed:
         problems.append(f"[live feed] {len(squashed)} grouped row(s) are squashed below their content height {squashed[:3]}")
-    page.evaluate("() => document.querySelector('#tFeed details.fi-group > summary').click()")
+    # The demo feed keeps receiving events, so another group can move to the top while we wait: check the group that
+    # was clicked (by its key), not whichever group happens to be first afterwards.
+    gk = page.evaluate("""() => { const d = document.querySelector('#tFeed details.fi-group');
+      d.querySelector('summary').click(); return d.dataset.gk; }""")
     page.wait_for_timeout(800)
-    got = page.evaluate("""() => { const d = document.querySelector('#tFeed details.fi-group');
+    got = page.evaluate("""(gk) => { const d = [...document.querySelectorAll('#tFeed details.fi-group')].find((x) => x.dataset.gk === gk);
+      if (!d) return {open: false, items: 0, missing: true, panel: document.getElementById('panel').classList.contains('open')};
       return {open: d.open, items: d.querySelector('.fi-group-items').getBoundingClientRect().height,
-              panel: document.getElementById('panel').classList.contains('open')}; }""")
+              panel: document.getElementById('panel').classList.contains('open')}; }""", gk)
     if not got["open"] or got["items"] < 20:
         problems.append(f"[live feed] clicking a grouped row's + did not show its attempts ({got})")
     if not got["panel"]:

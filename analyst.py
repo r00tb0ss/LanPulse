@@ -2175,7 +2175,7 @@ def compact_sample_context(evidence: dict, pack: dict) -> dict:
     """The sample's linked context without repeated data (see the comment above)."""
     ev = evidence or {}
     sample = {k: v for k, v in (ev.get("sample") or {}).items()
-              if k not in ("ghidra", "strings", "yara", "malwarebazaar", "vt_link", "sessions")}
+              if k not in ("ghidra", "strings", "yara", "malwarebazaar", "vt_link", "sessions", "tagged_lines", "xor_tables")}
     sample_iocs = _ioc_values(_strip_defanged(sample.get("iocs")))
     sa = dict(sample.get("script_analysis") or {}) if isinstance(sample.get("script_analysis"), dict) else None
     if sa is not None:
@@ -2608,6 +2608,9 @@ def _investigate(nm, cfg: dict, sha: str, report: dict, job: dict):
                 else:
                     h = handle_for_call()
                     phase("checking")
+                    # What the tools showed during the steps (decrypted strings, disassembly) is evidence the model saw,
+                    # so a host it names from there is not "missing from the evidence".
+                    pack = {**pack, "tool_text": "\n".join(str(s.get("result") or "") for s in job["steps"])[:400_000]}
                     try:
                         answer, checked = _check_and_render(cfg, parsed, pack, _sample_names(ev), verify=not job.get("stop"),
                                                             chat_kw={"handle": h, "timeout": INVESTIGATE_IDLE_SECONDS,

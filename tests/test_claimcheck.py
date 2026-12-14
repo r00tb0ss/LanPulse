@@ -298,6 +298,71 @@ class MalwareTypes(unittest.TestCase):
             self.assertIn(word, claimcheck.CLAIMS_INSTRUCTIONS)
 
 
+class InvestigationReportRules(unittest.TestCase):
+    """Rules that wrongly lowered true claims in a real local-model report on a Mirai fork."""
+
+    LISTEN = ("void f(void) { fd = socket(2,1,0); a.sin_addr = 0x100007f; a.sin_port = 0x61f9; "
+              "if (bind(fd,&a,0x10) == -1) { kill_other(); } listen(fd,1); }")
+    DNS = "void g(void) { fd = socket(2,2,0); a.sin_port = 0x3500; sendto(fd,q,n,0,&a,0x10); }"
+
+    def pack(self, language="MIPS:LE:32:default", exploits=()):
+        report = {"program": {"language": language},
+                  "functions": [{"name": "FUN_00400100", "address": "00400100", "size": 0x100, "score": 5, "why": []},
+                                {"name": "FUN_00400200", "address": "00400200", "size": 0x100, "score": 5, "why": []}],
+                  "decompiled": [{"name": "FUN_00400100", "address": "00400100", "c": self.LISTEN},
+                                 {"name": "FUN_00400200", "address": "00400200", "c": self.DNS}],
+                  "strings": []}
+        return claimcheck.build_pack({"sha256": SHA, "exploits": list(exploits)}, report, None, [])
+
+    def check(self, text, kind, evidence, pack=None):
+        claims = [{"text": text, "kind": kind, "confidence": "likely", "evidence": evidence}]
+        return claimcheck.check_claims(claimcheck.parse_claims({"claims": claims}), pack or self.pack())["claims"][0]
+
+    def test_port_stores_are_read_in_the_programs_byte_order(self):
+        self.assertEqual(claimcheck.code_ports("a.sin_port = 0x61f9;", False), {63841})
+        self.assertEqual(claimcheck.code_ports("a.sin_port = 0x61f9;", True), {25081})
+        self.assertEqual(claimcheck.code_ports("a.sin_port = 0x61f9;"), {25081, 63841})
+        self.assertEqual(claimcheck.code_ports("a.sin_port = htons(23);", False), {23})
+        self.assertIs(self.pack()["big_endian"], False)
+        self.assertIs(self.pack("MIPS:BE:32:default")["big_endian"], True)
+
+    def test_dns_port_from_a_sockaddr_store_stands(self):
+        c = self.check("FUN_00400200 sends DNS queries to port 53.", "capability", ["0x00400200"])
+        self.assertEqual(c["confidence"], "likely", c["notes"])
+
+    def test_a_lock_listener_said_not_to_be_c2_is_not_checked_as_c2(self):
+        c = self.check("FUN_00400100 binds a lock listener on 127.0.0.1 port 63841, not an outbound C2 or a backdoor.",
+                       "capability", ["0x00400100"])
+        self.assertEqual(c["confidence"], "likely", c["notes"])
+
+    def test_c2_on_a_listen_port_is_lowered(self):
+        c = self.check("It talks to its C2 on port 63841.", "c2", ["0x00400100"])
+        self.assertEqual(c["confidence"], "speculative")
+        c = self.check("It talks to its C2 on port 25081.", "c2", ["0x00400100"])
+        self.assertEqual(c["confidence"], "speculative")
+
+    def test_cve_matches_a_recognised_exploit(self):
+        ex = [{"name": "Huawei HG532 command injection", "cve": "CVE-2017-17215", "match": "/ctrlt/DeviceUpgrade_1"}]
+        p = self.pack(exploits=ex)
+        ids = [i for i in p["items"] if i.startswith("exploit:")]
+        self.assertTrue(ids)
+        c = self.check("It exploits Huawei HG532 routers (CVE-2017-17215).", "propagation", ids, p)
+        self.assertNotEqual(c["confidence"], "speculative", c["notes"])
+        c = self.check("It exploits CVE-2021-44228.", "propagation", ids, p)
+        self.assertEqual(c["confidence"], "speculative")
+
+    def test_soap_command_injection_is_not_process_injection(self):
+        ex = [{"name": "Huawei HG532 command injection", "cve": "CVE-2017-17215", "match": "/ctrlt/DeviceUpgrade_1"}]
+        p = self.pack(exploits=ex)
+        ids = [i for i in p["items"] if i.startswith("exploit:")]
+        c = self.check("It sends a SOAP command injection to /ctrlt/DeviceUpgrade_1.", "propagation", ids, p)
+        self.assertFalse(any("inject" in n.lower() and "process" in n.lower() for n in c["notes"]), c["notes"])
+
+    def test_spreading_over_a_service_needs_that_service(self):
+        c = self.check("It spreads by brute-forcing SSH logins.", "propagation", ["0x00400200"])
+        self.assertEqual(c["confidence"], "speculative")
+
+
 class Verifier(unittest.TestCase):
     def test_verdicts_drop_and_downgrade(self):
         out = checked()
