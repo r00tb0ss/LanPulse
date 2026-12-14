@@ -591,11 +591,25 @@ def analyze_attack_intelligence(commands: list[str], logins: list[dict] | None =
 #  veto: text showing the file is something ordinary, which turns off the weak route only)
 FAMILY_HINTS = [
     ("Mirai-style IoT botnet",
-     r"TSource Engine Query|LCOGQGPTGP|dvrHelper|(?-i:/bin/busybox\s+[A-Z]{4,10}\b)",
+     r"TSource Engine Query|LCOGQGPTGP|dvrHelper|(?-i:/bin/busybox[ \t]+[A-Z]{4,10}\b)",
      [r"/dev/(?:misc/)?watchdog", r"/bin/busybox", r"/proc/net/tcp", r"\btftp\b"], 3,
      r"BusyBox v\d|/etc/rc\.common|/lib/functions\.sh"),
     ("Gafgyt / Bashlite-style botnet",
-     r"gafgyt|bashlite|lizkebab|torlus|(?-i:LOLNOGTFO|KILLATTK|BOTKILL|UDPRAW|STDHEX)", None, 0, None),
+     # "gayfgt" is the marker Bashlite's scanner echoes, often written in octal so it doesn't show in the session
+     r"gafgyt|bashlite|lizkebab|torlus|gayfgt|\\147\\141\\171\\146\\147\\164|(?-i:LOLNOGTFO|KILLATTK|BOTKILL|UDPRAW|STDHEX)",
+     [r"(?-i:\bGETLOCALIP\b)", r"(?-i:\bSCANNER (?:ON|OFF)\b)", r"(?-i:REPORT %s:%s)", r"(?-i:BUILD %s)", r"(?-i:\bHTTPFLOOD\b)",
+      r"(?-i:\bPONG!)", r"(?-i:\bJUNK\b)"], 3, None),
+    # Mozi: a P2P bot built on BitTorrent's DHT. The bootstrap nodes alone are every torrent client's, so they count
+    # only with router-bot evidence or Mozi's own config tags, and never in a file that names a torrent client.
+    ("Mozi P2P IoT botnet",
+     r"\[ss\][^\n]{0,40}\[/ss\]|(?-i:\bMozi\.[ma]\b)",
+     [r"dht\.transmissionbt\.com|router\.bittorrent\.com|router\.utorrent\.com|bttracker\.debian\.org",
+      r"/bin/busybox|/dev/(?:misc/)?watchdog", r"/usr/networks\b",
+      r"(?-i:\[(?:ss|hp|cpu|cpux|dip|atk|idp|rn|ud|dr|nd|sv|ver)\])", r"destination-port 35000|\b1:v4:"], 3,
+     r"transmission/\d|libtransmission|libtorrent|qbittorrent|deluge|vuze|aria2|rtorrent|ktorrent|BusyBox v\d"),
+    ("Hajime P2P IoT worm",
+     r"Just a white hat, securing some systems|Hajime Author",
+     [r"(?:^|[/\s])\.i\.(?:arm\w*|mips\w*)\b", r"\batk\.(?:arm\w*|mips\w*)\b"], 2, None),
     ("Cryptocurrency miner",
      r"xmrig|stratum\+(?:tcp|ssl)://|cpuminer|--donate-level|\"donate-level\"|\bminerd\b|cryptonight|"
      r"\"algo\"\s*:\s*\"(?:rx|cn|cn-lite|cn-heavy|argon2)/|"
@@ -621,7 +635,16 @@ FAMILY_HINTS = [
      r"\b(?:system|passthru|shell_exec|exec|popen|proc_open|pcntl_exec|eval|assert|create_function)\s*\(\s*"
      r"(?:@?\s*(?:base64_decode|gzinflate|str_rot13|stripslashes|urldecode)\s*\(\s*)?@?\$_(?:GET|POST|REQUEST|COOKIE|SERVER|FILES)\b",
      None, 0, None),
-    ("XorDDoS-style Linux DDoS bot", r"BB2FA36AAA9541F0|/etc/cron\.hourly/gcc\.sh", None, 0, None),
+    ("XorDDoS-style Linux DDoS bot", r"BB2FA36AAA9541F0|/etc/cron\.hourly/gcc\.sh",
+     [r"/var/run/gcc\.pid", r"/lib/libudev\.so", r"/etc/cron\.hourly/", r"/etc/init\.d/%s"], 3, None),
+    ("BillGates / Elknot DDoS bot", r"/tmp/(?:moni|gates)\.lod\b|\bDbSecuritySpt\b|(?-i:VERSONEX:)", None, 0, None),
+    # SSH-borne families that Cowrie honeypots see every day
+    ("Outlaw (dota) SSH botnet and miner",
+     r"\bmdrfckr\b|\bdota3\.tar\.gz\b|\btddwrt7s\.sh\b|\.configrc\d?/[abc]/(?:upd|sync|aptitude)\b",
+     [r"\bkswapd0\b", r"\.rsync/", r"\bblitz(?:32|64)?\b", r"\.configrc\d?\b"], 3, None),
+    ("RedTail cryptominer", r"\bredtail\.(?:x86_64|i686|arm7|arm8)\b|\brsa-key-20230629\b", None, 0, None),
+    ("Diicot (Mexals) SSH brute-forcer", r"(?:^|[/\s])\.diicot\b|\bHaceru\b", None, 0, None),
+    ("TeamTNT cloud worm", r"\bteam[ _-]?tnt\b", None, 0, None),
     ("IRC-controlled Linux botnet",
      r"undernet\.org[\s\S]{0,500}JOIN\s+#[\w.-]+|kaiten|(?-i:TSUNAMI\s+<)",
      [r"PRIVMSG", r"\bJOIN\s+[#%$]", r"\bNICK\s", r"`\$\d+`|\bsystem\s*\(\s*\$|\bqx\(|\bbash\s+-c\b|(?-i:\bKILLALL\b)"], 3,
@@ -632,7 +655,8 @@ _FAMILY = [(lab, re.compile(strong, re.I), [re.compile(w, re.I) for w in (weak o
 # Families whose strong markers are often only the name of a rival that a dropper kills or deletes. A Mirai or miner
 # dropper that runs "pkill -9 kaiten" was named an IRC botnet although it has nothing to do with IRC. For these, a
 # strong marker counts only outside such lines. (Mining dropper / cleaner script keeps kill lists: that is its point.)
-KILL_TARGET_ONLY = {"IRC-controlled Linux botnet"}
+KILL_TARGET_ONLY = {"IRC-controlled Linux botnet", "Outlaw (dota) SSH botnet and miner", "RedTail cryptominer",
+                    "Diicot (Mexals) SSH brute-forcer", "TeamTNT cloud worm", "BillGates / Elknot DDoS bot"}
 # A line that kills, deletes or lists rivals to kill: pkill/killall/kill/rm/ps|grep, and a "for x in a b c" whose loop
 # kills within the next few lines.
 _KILL_LINE = re.compile(r"\b(?:pkill|killall|kill|rm|pgrep|pidof)\b|\bps\b[^\n]{0,200}\bgrep\b", re.I)
@@ -716,8 +740,11 @@ def family_hints(text: str, *, executable_iot_elf: bool = False) -> list[str]:
                 continue
             out.append(lab)
             continue
+        if weak and lab in KILL_TARGET_ONLY and cleaned is None:
+            cleaned = _without_kill_lines(text)
+        weak_text = cleaned if weak and lab in KILL_TARGET_ONLY else text
         if hit or (weak and not (veto and veto.search(text))
-                                   and sum(1 for w in weak if w.search(text)) >= need):
+                                   and sum(1 for w in weak if w.search(weak_text)) >= need):
             out.append(lab)
     return out
 
@@ -1011,6 +1038,15 @@ def _is_detection_rules(text: str) -> bool:
                 or _SNORT_RULE.search(head))
 
 
+_ACCESS_LOG_LINE = re.compile(r'^\S+ \S+ \S+ \[[^\]\n]{10,40}\] "[A-Z]{3,9} [^"\n]*" \d{3} ')
+
+
+def _is_access_log(text: str) -> bool:
+    """A web server access log (common/combined format): the requests in it were sent to this server, not by it."""
+    lines = [ln for ln in text[:200_000].splitlines() if ln.strip()][:400]
+    return bool(lines) and sum(1 for ln in lines if _ACCESS_LOG_LINE.match(ln)) >= max(1, len(lines) * 0.8)
+
+
 def _decoded_text(text: str) -> str:
     """Readable text decoded from base64 or \\x escapes in a script (programs and archives are handled elsewhere)."""
     out = []
@@ -1068,6 +1104,21 @@ IOT_EXPLOITS = [
     ("MVPower DVR shell", r"/shell\?(?:cd|wget|busybox)"),
     ("Eir D1000 TR-064, CVE-2016-10372", r"urn:dslforum-org:service:Time:1[\s\S]{0,300}?NewNTPServer1>`"),
     ("Zyxel/Vacron/LILIN command injection", r"board\.cgi\?cmd=|/cgi-bin/supervisor/CloudSetup\.cgi"),
+    ("Hikvision camera, CVE-2021-36260", r"/SDK/webLanguage"),
+    ("TP-Link Archer AX21, CVE-2023-1389", r"/cgi-bin/luci/;stok=/locale\?form=country"),
+    ("Zyxel firewall, CVE-2022-30525", r"/ztp/cgi-bin/handler"),
+    ("DrayTek Vigor, CVE-2020-8515", r"/cgi-bin/mainfunction\.cgi[\s\S]{0,300}?(?:keyPath|cvmcfgupload|rtick)"),
+    ("Tenda router, CVE-2020-10987", r"/goform/setUsbUnload"),
+    ("Ruckus Wireless, CVE-2023-25717", r"/forms/doLogin\?[^\n]{0,200}?\$\("),
+    ("Four-Faith router, CVE-2024-12856", r"/apply\.cgi[\s\S]{0,400}?adj_time_(?:year|hour)"),
+    ("D-Link NAS, CVE-2024-3273", r"/cgi-bin/nas_sharing\.cgi\?[^\n]{0,200}?system="),
+    ("LB-Link router, CVE-2023-26801", r"/goform/set_LimitClient_cfg"),
+    ("Realtek SDK UDP 9034, CVE-2021-35394", r"\borf;\s*(?:cd|wget|curl|tftp|busybox|echo|sh)\b"),
+    ("Realtek-based ONT formPing", r"/boaform/admin/formPing"),
+    ("D-Link UPnP gena.cgi, CVE-2019-17621", r"/gena\.cgi\?service=[^\n]{0,40}?(?:`|\$\()"),
+    ("Apache path traversal, CVE-2021-41773/42013", r"/cgi-bin/(?:\.%2e|%%32%65|\.%%32%65)/"),
+    ("PHPUnit eval-stdin, CVE-2017-9841", r"POST\s+\S*phpunit/src/Util/PHP/eval-stdin\.php|eval-stdin\.php[\s\S]{0,200}?<\?php"),
+    ("Log4j (Log4Shell), CVE-2021-44228", r"\$\{jndi:(?:ldaps?|rmi|dns|iiop|https?)://"),
 ]
 _IOT_EXPLOITS = [(n, re.compile(p, re.I)) for n, p in IOT_EXPLOITS]
 IOT_ARCHES = ("MIPS", "ARM", "SuperH", "PowerPC", "m68k", "SPARC")
@@ -1135,6 +1186,10 @@ def analyze_sample(data: bytes, nested: bool = False, children: list | None = No
         notes.append(f"High entropy ({ent}): the file is probably packed or encrypted, so most of its strings are hidden.")
     if b"UPX!" in data[:4096] or b"UPX!" in data[-4096:]:
         notes.append("Packed with UPX (a common packer for small malware).")
+    upx_tampered = ident["kind"] in ("elf", "pe") and staticlook.upx_tampered(data)
+    if upx_tampered:
+        notes.append("Packed with UPX, but the UPX! marks in its header were overwritten so `upx -d` refuses to unpack it. "
+                     "Ordinary software has no reason to do this; IoT bots do it to slow analysis.")
     if ident["kind"] == "elf" and ident.get("static"):
         notes.append("Statically linked: many library dependencies are bundled into the executable. This can improve portability across compatible Linux systems; static linking alone does not establish maliciousness or identify the target device.")
     if ident["kind"] == "elf" and len(data) < 200_000 and ident.get("arch") in ("MIPS", "ARM", "SuperH", "PowerPC", "m68k", "SPARC"):
@@ -1150,15 +1205,26 @@ def analyze_sample(data: bytes, nested: bool = False, children: list | None = No
         family_text = _QUOTED.sub('""', family_text)
         notes.append("Detection rules (YARA, Sigma or Snort): the malware names and commands quoted in them are what "
                      "they look for, so they are not counted as this file's behaviour.")
-    xor_tables, hidden_strings = [], ""
+    xor_tables, hidden_strings, b64_text = [], "", ""
     if ident["kind"] in ("elf", "pe", "data"):
-        xor_tables = staticlook.xor_tables(data)
+        xor_tables = staticlook.hidden_tables(data)
         hidden_strings = "\n".join(x for t in xor_tables for x in t["strings"])
         for t in xor_tables:
-            notes.append(f"Hides {len(t['strings'])} strings with a one-byte XOR (key 0x{t['key']:02x}), the way Mirai and its "
-                         f"forks hide their C2 name, passwords and paths. Decoded: " + ", ".join(t["strings"][:12])
+            notes.append(f"Hides {len(t['strings'])} strings with {t['how']}, the way Mirai, its forks and other Linux bots "
+                         f"hide their C2 name, passwords and paths. Decoded: " + ", ".join(t["strings"][:12])
                          + ("…" if len(t["strings"]) > 12 else ""))
-    if ident["kind"] in ("script", "text", "web"):
+        # base64 text inside a program (Go and Python-built bots keep commands and URLs this way)
+        b64_text = _decoded_text(blob[:400_000])
+        if b64_text:
+            hidden_strings = (hidden_strings + "\n" + b64_text).strip("\n")
+            notes.append("Carries base64-encoded text, decoded: " + b64_text[:200].replace("\n", " ")
+                         + ("…" if len(b64_text) > 200 else ""))
+    access_log = ident["kind"] in ("script", "text") and _is_access_log(family_text)
+    if access_log:
+        notes.append("Web server access log: the exploit requests and commands in it were sent to this server by others, "
+                     "so they are not counted as this file's behaviour.")
+        exploits = []
+    elif ident["kind"] in ("script", "text", "web"):
         # In text, only a line that sends the request counts; a note or an IDS rule that names the path does not.
         exploits = iot_exploits("\n".join(ln for ln in family_text.splitlines()
                                           if re.search(r"\b(?:curl|wget|nc|ncat|printf|echo|POST|GET)\b|socket", ln)))
@@ -1171,8 +1237,17 @@ def analyze_sample(data: bytes, nested: bool = False, children: list | None = No
         # Mirai forks often list rival bots' commands (KILLATTK) to kill them, so a Gafgyt word in the hidden table is
         # a kill target, not a second family.
         families.extend(f for f in family_hints(hidden_strings) if f not in families and f != "Gafgyt / Bashlite-style botnet")
-    bots = {"Mirai-style IoT botnet", "Gafgyt / Bashlite-style botnet", "IRC-controlled Linux botnet", "XorDDoS-style Linux DDoS bot"}
-    if (xor_tables or exploits and ident["kind"] == "elf" and ident.get("arch") in IOT_ARCHES and not bots & set(families)) \
+    if any(t.get("method") == "key" for t in xor_tables) and "XorDDoS-style Linux DDoS bot" not in families:
+        families.append("XorDDoS-style Linux DDoS bot")     # its published key decoded the strings
+    bots = {"Mirai-style IoT botnet", "Gafgyt / Bashlite-style botnet", "IRC-controlled Linux botnet", "XorDDoS-style Linux DDoS bot",
+            "Mozi P2P IoT botnet", "Hajime P2P IoT worm", "BillGates / Elknot DDoS bot"}
+    if {"Mozi P2P IoT botnet", "Hajime P2P IoT worm"} & set(families) and "Mirai-style IoT botnet" in families \
+            and not _FAMILY[0][1].search(family_text):
+        # Mozi and Hajime carry the same busybox and watchdog strings as Mirai; their own markers say which it is.
+        families.remove("Mirai-style IoT botnet")
+    mirai_table = any(t.get("method") in ("xor", "add", "rot") for t in xor_tables)
+    if (mirai_table and not {"XorDDoS-style Linux DDoS bot", "Mozi P2P IoT botnet", "Hajime P2P IoT worm"} & set(families)
+            or exploits and ident["kind"] == "elf" and ident.get("arch") in IOT_ARCHES and not bots & set(families)) \
             and "Mirai-style IoT botnet" not in families:
         # An XOR string table is how Mirai hides its configuration; router exploits in a router-CPU program are how
         # Mirai-style bots spread. Either is family-specific behaviour, not a word in the strings.
@@ -1187,11 +1262,11 @@ def analyze_sample(data: bytes, nested: bool = False, children: list | None = No
         readable = plain if deob["changed"] else text
         if rules_file:
             readable = _QUOTED.sub('""', readable)
-        cmd_lines = _command_lines(readable)
+        cmd_lines = [] if access_log else _command_lines(readable)
         # Text hidden as base64 or \x escapes inside the file (a Python or Perl stager that exec()s a decoded reverse
         # shell, a PHP file that eval()s one). The shell rewrite above already reads `echo ... | base64 -d | sh`; this
         # covers every language, so what the hidden text does counts the same as if it were written out.
-        hidden_text = _decoded_text(data[:400_000].decode("latin-1", "replace"))
+        hidden_text = "" if access_log else _decoded_text(data[:400_000].decode("latin-1", "replace"))
         if hidden_text:
             cmd_lines = cmd_lines + _command_lines(hidden_text)[:MAX_CMDS]
             for fam in family_hints(hidden_text):
@@ -1232,6 +1307,11 @@ def analyze_sample(data: bytes, nested: bool = False, children: list | None = No
                                      analyze_sample(hidden["data"], nested=not archivelook.kind(hidden["data"]))))
     elif ident["kind"] == "archive" and not nested:
         archive, archive_files = _archive_summary(data, children)
+    elif b64_text:
+        # shell commands a program keeps base64-encoded count as the program's own commands
+        ca = analyze_commands(_command_lines(b64_text)[:MAX_CMDS])
+        if ca["tags"]:
+            script_tags = {"tags": ca["tags"], "score": ca["score"]}
     tags = list(script_tags.get("tags", []))
     if exploits and "iot-exploit" not in tags:
         tags.append("iot-exploit")
@@ -1256,15 +1336,20 @@ def analyze_sample(data: bytes, nested: bool = False, children: list | None = No
                                         + ". Bots send these to other devices to spread (T1190)."})
         score = min(100, score + pts)
     if xor_tables:
-        evidence.append({"label": "Hidden XOR string table", "points": 15, "confidence": "heuristic", "source": "byte patterns",
-                         "explanation": "Strings such as " + ", ".join(xor_tables[0]["words"][:6]) + " are stored XORed with "
-                                        f"0x{xor_tables[0]['key']:02x} so they don't show as plain text, as Mirai does (T1027)."})
+        evidence.append({"label": "Hidden string table", "points": 15, "confidence": "heuristic", "source": "byte patterns",
+                         "explanation": "Strings such as " + ", ".join(xor_tables[0]["words"][:6]) + " are stored with "
+                                        + xor_tables[0]["how"] + " so they don't show as plain text, as Mirai and other bots do (T1027)."})
         score = min(100, score + 15)
     if ident["kind"] in ("elf", "pe"):
         if score < 40:
             evidence.append({"label": "Executable program", "points": 40 - score, "confidence": "heuristic", "source": "file type",
                              "explanation": "Captured executables start at a minimum triage score; this says nothing about what the program does."})
         score = max(score, 40)
+        if upx_tampered:        # above the floor: an altered packer header is something the program did, not its type
+            pts = min(15, 100 - score)
+            evidence.append({"label": "Altered UPX header", "points": pts, "confidence": "heuristic", "source": "byte patterns",
+                             "explanation": "Packed with UPX and the UPX! marks overwritten so standard tools can't unpack it (T1027.002)."})
+            score += pts
     if families:
         evidence.append({"label": "Family hint: " + ", ".join(families[:3]), "points": min(25, 100 - min(score, 100)),
                          "confidence": "heuristic", "source": "text inside the file",
