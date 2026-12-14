@@ -589,6 +589,11 @@ def _has_irc_c2_evidence(text: str) -> bool:
                 re.search(r"kaiten|(?-i:TSUNAMI\s+<)", protocol_text, re.I) and message)
 
 
+# A Mirai payload fetched by a download command (wget/curl/tftp/ftpget ... mirai.arm7) or run from the current folder.
+_MIRAI_PAYLOAD = re.compile(r"\b(?:wget|curl|tftp|ftpget)\b[^\n;|&]{0,200}[/\s]mirai(?:\.[\w$.{}-]+)?(?=[\s;|&'\"]|$)|"
+                            r"(?:^|[\s;&|])\./mirai(?:\.[\w$.{}-]+)?\b", re.I | re.M)
+
+
 def _has_mirai_style_evidence(text: str, strong_hit, weak, need: int, veto, executable_iot: bool = False) -> bool:
     """Require a family marker, an IoT loader chain, or an executable router/IoT ELF with corroborating strings."""
     if strong_hit:
@@ -601,6 +606,10 @@ def _has_mirai_style_evidence(text: str, strong_hit, weak, need: int, veto, exec
         r"/dev/(?:misc/)?watchdog", r"/bin/busybox", r"/proc/net/tcp", r"\btftp\b"))
     # A downloader/launcher chain plus two independent IoT indicators is stronger than a filename hint.
     if downloader and launcher and iot_markers >= 2:
+        return True
+    # The classic bins.sh loader: it downloads a payload called mirai.<arch> and runs it. The name alone is not enough
+    # (a note, a YARA rule or a kill list can name Mirai); the name has to be what the script fetches and then starts.
+    if downloader and launcher and _MIRAI_PAYLOAD.search(text):
         return True
     # Some stripped MIPS/ARM samples have no useful family marker beyond their loader/watchdog strings.
     # Require a real PT_LOAD segment so inert strings or fabricated ELF headers do not trigger this path.
@@ -930,6 +939,27 @@ def _command_lines(text: str) -> list[str]:
     return out
 
 
+# The lowest score of a file named as a known family: the top of the dashboard's "high" band starts at 60.
+FAMILY_SCORE_FLOOR = 60
+# Labels that describe what a script does to other malware rather than name a family of its own.
+FLOORLESS_FAMILIES = frozenset({"Miner-related cleanup / competitor removal"})
+
+
+def _rules_version() -> str:
+    """A fingerprint of the static analysis code. Stored with each analysis, so files captured before a rule changed
+    are re-analysed in the background (HoneypotAnalysis.reanalyze_stale) instead of keeping an old family and score."""
+    h = hashlib.sha1()
+    for mod in ("honeyanalysis", "scriptlook", "staticlook", "archivelook"):
+        try:
+            h.update(pathlib.Path(__file__).with_name(mod + ".py").read_bytes())
+        except OSError:
+            h.update(mod.encode())
+    return h.hexdigest()[:12]
+
+
+RULES_VERSION = _rules_version()
+
+
 def analyze_sample(data: bytes, nested: bool = False, children: list | None = None) -> dict:
     """Static look at one captured file. Never runs it. An archive is unpacked in memory and each file in it analysed
     (not when nested, which is how its members are analysed); a shell script is also deobfuscated. When children is
@@ -1073,6 +1103,16 @@ def analyze_sample(data: bytes, nested: bool = False, children: list | None = No
         evidence.append({"label": "High entropy", "points": min(10, 100 - min(score, 100)), "confidence": "heuristic",
                          "source": "byte statistics", "explanation": f"Entropy {ent}: possibly packed or encrypted."})
         score = min(100, score + 10)
+    named = [f for f in families if f not in FLOORLESS_FAMILIES]
+    if named and score < FAMILY_SCORE_FLOOR:
+        # A file named as a known bot or miner family must not read as harmless. Family hints need family-specific
+        # markers (see FAMILY_HINTS), so they are stronger than the command patterns that make up most of the score;
+        # a Perl IRC bot or a miner's pool configuration has few shell commands to score.
+        evidence.append({"label": "Known malware family", "points": FAMILY_SCORE_FLOOR - score, "confidence": "heuristic",
+                         "source": "family hint",
+                         "explanation": f"Named as {named[0]} by markers specific to that family, so it scores at least "
+                                        f"{FAMILY_SCORE_FLOOR} however few commands it has."})
+        score = FAMILY_SCORE_FLOOR
     if archive:
         iocs = {}
         for _path, _blob, a in archive_files:
@@ -1080,7 +1120,7 @@ def analyze_sample(data: bytes, nested: bool = False, children: list | None = No
     else:
         iocs = script_analysis.get("iocs", find_iocs(blob))
     out = {**h, "size": len(data), "kind": ident["kind"], "type": ident["detail"], "arch": ident.get("arch", ""),
-           "entropy": ent, "families": families, "notes": notes, "tags": tags, "score": score,
+           "entropy": ent, "families": families, "notes": notes, "tags": tags, "score": score, "rules_version": RULES_VERSION,
            "score_evidence": evidence,
            "score_explanation": "Static triage indicators add up to this score (capped at 100). It is not a probability or a malware verdict.",
            "iocs": iocs, "script_analysis": script_analysis,
@@ -1644,6 +1684,49 @@ class HoneyAnalysis:
                 self._intel_for(rows[i:i + 500])
         except Exception:
             log.debug("session evidence warm-up skipped", exc_info=True)
+
+    def reanalyze_stale(self, pause: float = 0.05, stop: threading.Event | None = None) -> int:
+        """Re-run the static analysis on stored files analysed by older rules, so the sample list shows the current
+        family and score without each file being opened. Runs in the background at start-up, one file at a time.
+        YARA, MalwareBazaar and archive links are kept from the stored analysis; nothing is scanned or looked up.
+        Returns how many files were updated."""
+        done = 0
+        try:
+            with self.lock:
+                rows = self.db.execute("SELECT sha256, analysis FROM samples WHERE stored=1 ORDER BY last_seen DESC").fetchall()
+            for sha, an in rows:
+                if stop is not None and stop.is_set():
+                    break
+                try:
+                    prev = json.loads(an or "{}")
+                except ValueError:
+                    prev = {}
+                if prev.get("rules_version") == RULES_VERSION:
+                    continue
+                try:
+                    data = (self.dir / sha).read_bytes()[:MAX_SAMPLE]
+                except OSError:
+                    continue
+                if hashlib.sha256(data).hexdigest() != sha:
+                    continue
+                a = analyze_sample(data)
+                with self.lock:
+                    row = self.db.execute("SELECT analysis FROM samples WHERE sha256=?", (sha,)).fetchone()
+                    if not row or row[0] != an:             # opened or captured again meanwhile: that copy is newer
+                        continue
+                    for k in ("yara", "malwarebazaar", "from_archives"):
+                        if k in prev:
+                            a[k] = prev[k]
+                    self.db.execute("UPDATE samples SET analysis=? WHERE sha256=?", (json.dumps(a), sha))
+                    self.db.commit()
+                done += 1
+                if pause:
+                    time.sleep(pause)
+        except Exception:
+            log.debug("background re-analysis of captured files stopped", exc_info=True)
+        if done:
+            log.info("re-analysed %d captured file(s) with the current rules", done)
+        return done
 
     def fingerprints(self, hours: int = 2160, limit: int = 10000) -> dict:
         """Read-only HASSH overview, grouped from the session records already collected."""

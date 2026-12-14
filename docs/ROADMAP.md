@@ -20,9 +20,7 @@ What is planned next, in the order it is likely to ship. Releases are small and 
 
 ## 1. Malware analysis accuracy
 - Fewer false alarms on well-known installers and admin scripts, which can still score 60 or more.
-- A score that agrees with the family hint, so a file named as a known bot family is never scored as harmless.
 - A fixed set of real samples replayed after each change, so the accuracy of Ghidra and AI reports is measured rather than guessed.
-- Files captured before a fix are re-analysed in the background, so the list shows the corrected family and score without opening each one.
 
 ## 2. Hardening and release safety
 - Clearer, friendlier errors when a backup cannot be restored. (Restores are verified, but a failure still prints the raw error.)
@@ -74,7 +72,7 @@ User roles, an audit log, optional two-factor login, API tokens, a metrics endpo
 
 ## Already shipped
 - **Smart detection** (1.39.56 to 1.39.58): device fingerprinting with roles and confidence, a learned normal-behaviour profile per device with "mark as normal", scored incidents that group related warnings with an AI-written explanation, one alert per incident, and honeypots recognised so their lure traffic is never learned or turned into incidents.
-- **Malware analysis**: optional Ghidra deep analysis with named kernel calls, decrypted Mirai string tables, recovered Go function names and UPX unpacking; AI analysis and step-by-step investigation with every claim checked against the evidence, fitted to the model's context size, with live progress and a Stop button; readable rewrites of obfuscated shell scripts; captured archives opened and every file analysed, including cut-off ones; fewer false family names and command tags.
+- **Malware analysis**: optional Ghidra deep analysis with named kernel calls, decrypted Mirai string tables, recovered Go function names and UPX unpacking; AI analysis and step-by-step investigation with every claim checked against the evidence, fitted to the model's context size, with live progress and a Stop button; readable rewrites of obfuscated shell scripts; captured archives opened and every file analysed, including cut-off ones; fewer false family names and command tags; a named family always scores at least 60, and older captured files are re-analysed after each rule change.
 - **Alerts**: per-channel minimum severity and hourly limits, a test button for every channel, quiet mode, one-click block on the UDM from the threat map, and the Honeypot badge counting only new hits from your own network.
 - **Topology**: virtual machines under their Proxmox or VMware host, draggable switches and access points, offline devices kept in place, and the dark map in every theme.
 - **Hardening**: automatic pruning of old backups, a browser check in CI that opens every tab and fails on any JavaScript error, a low disk space warning on the health board, verified backups with a restore tool, backups that need a login and run one at a time, updates verified against a published SHA-256 checksum with automatic rollback when they fail, and password changes that rotate the session signing secret.

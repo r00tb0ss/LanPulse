@@ -1393,6 +1393,8 @@ def build_app(nm: LanPulse) -> FastAPI:
             tasks.append(asyncio.create_task(update_auto_loop()))
         # Precompute the per-session evidence behind Campaigns and C2 so the Honeypot tab opens quickly
         threading.Thread(target=nm.honeyan.warm_intel, daemon=True, name="honeypot-evidence").start()
+        # Files captured before a rule change get the current family and score without being opened one by one
+        threading.Thread(target=nm.honeyan.reanalyze_stale, daemon=True, name="honeypot-reanalyse").start()
         if nm.args.demo:
             tasks.append(asyncio.create_task(nm.flows.demo_loop()))
         yield
