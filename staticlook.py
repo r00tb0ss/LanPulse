@@ -160,18 +160,171 @@ def xor_tables(data: bytes) -> list[dict]:
     for key, words in found.items():
         if len(words) < 4:
             continue
-        offs = [o for v in words.values() for o in v]
-        lo, hi = max(0, min(offs) - 512), min(len(d), max(offs) + 512)
-        table = bytes(b ^ key for b in range(256))
-        strings = [r.decode("ascii") for r in _RUNS.findall(d[lo:hi].translate(table))
-                   if _PLAIN.fullmatch(r) and re.search(rb"[A-Za-z]{2}", r)]
-        out.append({"key": key, "words": sorted(w.decode() for w in words), "strings": strings[:200]})
+        strings = _strings_near(d, [o for v in words.values() for o in v], bytes(b ^ key for b in range(256)))
+        out.append({"key": key, "words": sorted(w.decode() for w in words), "strings": strings})
     # Keys that differ only in 0x20 flip the case of letters and find the same words: keep the reading with more
     # lower-case letters, which is how these tables are written.
     lower = {t["key"]: sum(c.islower() for x in t["strings"] for c in x) for t in out}
     out = [t for t in out if not (t["key"] ^ 0x20 in lower and lower[t["key"] ^ 0x20] > lower[t["key"]])]
     out.sort(key=lambda t: -len(t["words"]))
     return out[:MAX_XOR_KEYS]
+
+
+def _strings_near(d: bytes, offs: list[int], table: bytes) -> list[str]:
+    """Readable strings within 512 bytes of the hits once the region is decoded with a byte table."""
+    lo, hi = max(0, min(offs) - 512), min(len(d), max(offs) + 512)
+    out = []
+    for seg in d[lo:hi].split(b"\x00"):            # a NUL left as it was ends a string too, whatever it decodes to
+        out.extend(r.decode("ascii") for r in _RUNS.findall(seg.translate(table))
+                   if _PLAIN.fullmatch(r) and re.search(rb"[A-Za-z]{2}", r))
+        if len(out) >= 200:
+            break
+    return out[:200]
+
+
+# ------------------------------------------------------------------ other ways bots hide the same strings
+def _sub_sig(w: bytes) -> bytes:
+    """Differences of neighbouring bytes: the same under every added (or subtracted) one-byte key."""
+    return bytes((b - a) & 0xFF for a, b in zip(w, w[1:]))
+
+
+_ADD_SIGS: dict[bytes, list[bytes]] = {}
+for _w in TABLE_WORDS:
+    _ADD_SIGS.setdefault(_sub_sig(_w), []).append(_w)
+_ADD_RX = re.compile(b"|".join(re.escape(k) for k in sorted(_ADD_SIGS, key=len, reverse=True)))
+_NEG = bytes(255 - x for x in range(256))
+
+
+def add_tables(data: bytes) -> list[dict]:
+    """String tables stored with a one-byte key added to every byte (some Mirai forks swap the XOR for an ADD).
+    Same idea as xor_tables: neighbouring differences cancel the key. The differences of all bytes are worked out
+    at once by spreading the bytes into 16-bit lanes, so no carry crosses from one byte to the next."""
+    d = data[:MAX_XOR_SCAN]
+    n = len(d) - 1
+    if n < 16:
+        return []
+    diff = _lane_diff(d)
+    found: dict[int, dict[bytes, list[int]]] = {}
+    for m in _ADD_RX.finditer(diff):
+        for w in _ADD_SIGS[m.group()]:
+            if len(w) - 1 != len(m.group()):
+                continue
+            key = (d[m.start()] - w[0]) & 0xFF
+            if key in (0, 0x80, 0x20, 0xE0):           # plain text, XOR 0x80's twin, or plain text in the other case
+                continue
+            found.setdefault(key, {}).setdefault(w, []).append(m.start())
+    out = []
+    for key, words in found.items():
+        if len(words) >= 4:
+            table = bytes((b - key) & 0xFF for b in range(256))
+            out.append({"key": key, "method": "add", "how": f"a one-byte key 0x{key:02x} added to every byte",
+                        "words": sorted(w.decode() for w in words),
+                        "strings": _strings_near(d, [o for v in words.values() for o in v], table)})
+    out.sort(key=lambda t: -len(t["words"]))
+    return out[:MAX_XOR_KEYS]
+
+
+MAX_ROT_SCAN = MAX_XOR_SCAN   # bytes searched for letter-shifted (Caesar) tables
+
+
+def _rot(w: bytes, n: int) -> bytes:
+    return bytes((c - 97 + n) % 26 + 97 if 97 <= c <= 122 else (c - 65 + n) % 26 + 65 if 65 <= c <= 90 else c for c in w)
+
+
+_ROT_WORDS = tuple(sorted({w for t in TABLE_WORDS for w in re.findall(rb"[a-z]{4,}", t)}))
+# letters to their place in the alphabet, anything else to 100, so neighbouring differences of letters can be taken
+# mod 26 (the same under every shift) and anything that touches a non-letter falls outside 0..25
+_ALPHA = bytes(c - 97 if 97 <= c <= 122 else 100 for c in range(256))
+_MOD26 = bytes(v if v < 26 else v - 230 if v >= 231 else 200 for v in range(256))
+
+
+def _rot_sig(w: bytes) -> bytes:
+    return bytes((b - a) % 26 for a, b in zip(w, w[1:]))
+
+
+_ROT_SIGS: dict[bytes, list[bytes]] = {}
+for _w in _ROT_WORDS:
+    _ROT_SIGS.setdefault(_rot_sig(_w), []).append(_w)
+_ROT_RX = re.compile(b"|".join(re.escape(k) for k in sorted(_ROT_SIGS, key=len, reverse=True)))
+
+
+def _lane_diff(d: bytes) -> bytes:
+    """(d[i+1] - d[i]) mod 256 for every i at once: bytes spread into 16-bit lanes so no borrow crosses bytes."""
+    n = len(d) - 1
+    hi, lo = bytearray(2 * n), bytearray(2 * n)
+    hi[1::2], lo[1::2] = d[1:], d[:-1].translate(_NEG)
+    total = int.from_bytes(hi, "big") + int.from_bytes(lo, "big") + int.from_bytes(b"\x00\x01" * n, "big")
+    return total.to_bytes(2 * n + 1, "big")[2::2]
+
+
+def rot_tables(data: bytes) -> list[dict]:
+    """Strings whose lower-case letters are shifted along the alphabet (a Caesar cipher; Gorilla-style Mirai forks
+    shift by 3). Neighbouring letter differences mod 26 are the same under every shift, so one pass finds all 25."""
+    d = data[:MAX_ROT_SCAN]
+    if len(d) < 16:
+        return []
+    diff = _lane_diff(d.translate(_ALPHA)).translate(_MOD26)
+    found: dict[int, dict[bytes, list[int]]] = {}
+    for m in _ROT_RX.finditer(diff):
+        for w in _ROT_SIGS[m.group()]:
+            if len(w) - 1 != len(m.group()):
+                continue
+            n = (d[m.start()] - w[0]) % 26
+            if n and d[m.start():m.start() + len(w)] == _rot(w, n):
+                found.setdefault(n, {}).setdefault(w, []).append(m.start())
+    out = []
+    for n, words in found.items():
+        if len(words) >= 4:
+            table = bytes(_rot(bytes([b]), 26 - n)[0] for b in range(256))
+            out.append({"key": n, "method": "rot", "how": f"letters shifted {n} places along the alphabet (Caesar cipher)",
+                        "words": sorted(w.decode() for w in words),
+                        "strings": _strings_near(d, [o for v in words.values() for o in v], table)})
+    out.sort(key=lambda t: -len(t["words"]))
+    return out[:MAX_XOR_KEYS]
+
+
+# Multi-byte keys published for families that use the same one in every build.
+KNOWN_KEYS = {b"BB2FA36AAA9541F0": "XorDDoS"}
+KEY_WORDS = (b"/var/run/", b"/etc/init.d", b"/proc/self/exe", b"/etc/cron.hourly", b"/lib/", b"gcc.sh", b"/bin/sh",
+             b"/usr/bin/", b"/proc/", b"/etc/")
+
+
+def known_key_strings(data: bytes) -> list[dict]:
+    """Strings XORed with a family's published multi-byte key, each string from the key's first byte."""
+    d = data[:MAX_XOR_SCAN]
+    out = []
+    for key, family in KNOWN_KEYS.items():
+        enc = lambda b: bytes(c ^ key[i % len(key)] for i, c in enumerate(b))
+        offs = sorted({o for w in KEY_WORDS for o in [d.find(enc(w))] if o >= 0})
+        if len(offs) < 2:
+            continue
+        lo, hi = max(0, offs[0] - 1024), min(len(d), offs[-1] + 1024)
+        strings = []
+        for seg in d[lo:hi].split(b"\x00"):
+            if 4 <= len(seg) <= 200:
+                dec = enc(seg)
+                if _PLAIN.fullmatch(dec) and re.search(rb"[A-Za-z]{2}", dec):
+                    strings.append(dec.decode("ascii"))
+        out.append({"key": 0, "method": "key", "how": f"the {len(key)}-byte key {key.decode()} published for {family}",
+                    "words": [w.decode() for w in KEY_WORDS if d.find(enc(w)) >= 0], "strings": strings[:200]})
+    return out
+
+
+def hidden_tables(data: bytes) -> list[dict]:
+    """Every hidden string table found: one-byte XOR (method "xor"), one-byte ADD, Caesar letter shift and a
+    family's published multi-byte XOR key."""
+    xs = [dict(t, method="xor", how=f"a one-byte XOR with 0x{t['key']:02x}") for t in xor_tables(data)]
+    rots = rot_tables(data)
+    # lower-case words shifted by n without wrapping past z also read as an ADD of n: keep the Caesar reading
+    adds = [t for t in add_tables(data) if t["key"] not in {r["key"] for r in rots}]
+    return xs + adds + rots + known_key_strings(data)
+
+
+def upx_tampered(data: bytes) -> bool:
+    """UPX's own text is in the file but its "UPX!" marks are gone: the header was altered so `upx -d` refuses it,
+    a common trick in IoT bots. Ordinary UPX-packed programs keep the marks."""
+    return (b"UPX!" not in data[:4096] and b"UPX!" not in data[-4096:]
+            and (b"packed with the UPX executable packer" in data or b"the UPX Team. All Rights Reserved" in data))
 
 
 def _name(data: bytes, off: int, limit: int = 120) -> str:

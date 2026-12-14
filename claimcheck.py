@@ -226,13 +226,16 @@ def build_pack(sample: dict | None = None, report: dict | None = None, index: di
     for n, name in enumerate((sample.get("exploits") or [])[:20]):
         items[f"exploit:{n}"] = {"id": f"exploit:{n}", "type": "exploit", "value": str(name)[:120],
                                  "note": "LanPulse recognised this device exploit's request in the file's text"}
-    for t in (sample.get("xor_tables") or [])[:3]:           # LanPulse's own static decode of one-byte XOR tables
+    for t in (sample.get("xor_tables") or [])[:6]:           # LanPulse's own static decode of hidden string tables
         if not isinstance(t, dict) or not isinstance(t.get("key"), int):
             continue
+        method = str(t.get("method") or "xor")
+        prefix = {"xor": "x", "add": "a", "rot": "r", "key": "k"}.get(method, "t")
+        how = str(t.get("how") or f"a one-byte XOR with 0x{t['key']:02x}")[:120]
         for j, text in enumerate((t.get("strings") or [])[:120]):
-            i = f"table:x{t['key']:02x}-{j}"
+            i = f"table:{prefix}{t['key']:02x}-{j}"
             items.setdefault(i, {"id": i, "type": "table_entry", "address": None, "value": str(text)[:300],
-                                 "note": f"decoded by LanPulse from a string table XORed with 0x{t['key']:02x}"})
+                                 "note": f"decoded by LanPulse from a string table hidden with {how}"})
     imports = [str(x)[:120] for x in (report.get("imports") or [])][:200]
     for i, name in enumerate(imports):
         items[f"import:{name}"] = {"id": f"import:{name}", "type": "import", "value": name}
