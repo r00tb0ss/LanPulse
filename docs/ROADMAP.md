@@ -38,7 +38,7 @@ What is planned next, in the order it is likely to ship. Releases are small and 
 
 ## 4. Smart detection, next steps
 - Suggested blocks on the UDM, shown with the evidence behind them in an incident. Nothing is ever blocked without your approval.
-- Small ESP32 and Pico W sensors that watch Wi-Fi and Bluetooth (BLE) activity and report to LanPulse.
+- Small ESP32 and Pico W sensors that watch Bluetooth (BLE) activity and report to LanPulse. (Wi-Fi has its own section below.)
 - Local-first AI on a Raspberry Pi or a mini PC, so incident summaries never leave the network.
 
 ## 5. Alerts
@@ -49,6 +49,17 @@ What is planned next, in the order it is likely to ship. Releases are small and 
 ## 6. Everyday use
 - A first-run checklist driven by the health board, picking up where the setup guide leaves off.
 - Search across devices, addresses, sessions and findings from one box.
+
+## Wi-Fi attack detection
+- A **Wi-Fi** tab fed by small wireless sensors that count 802.11 management frames (never anyone's traffic) and report a summary every few seconds. LanPulse flags:
+  - deauthentication and disassociation floods, naming the access point and the devices being kicked off;
+  - evil twins: an open or weaker copy of your network, or your own access point's address advertising weaker security;
+  - unknown access points broadcasting your network name, after a short learning period, with "Mine" and "Neighbour" buttons;
+  - beacon floods, probe-answering (karma) access points and authentication floods.
+- Sensor: an ESP32 needs no extra hardware (any board, including the Cheap Yellow Display). It joins your Wi-Fi, listens in promiscuous mode on that channel, and buffers what it heard if an attacker knocks it off. A Linux box with a monitor-mode USB adapter is the option for 5 GHz.
+- Alerts under a new "Wireless attacks" rule. Separate from nmap scanning, inside-the-LAN detection and smart detection, and changes none of them.
+- Open questions for when this is picked up: does b0ss have a monitor-mode USB adapter (the Pi Zero 2 W's built-in Wi-Fi can't do monitor mode without patched firmware), and are the access points on one 2.4 GHz channel or several (an ESP32 hears one channel, so one sensor per channel)?
+- A working first version (backend, tab, ESP32 sketch, Linux sensor, tests) was built on 2026-12-14 and parked as a patch in the project files (`wifi-detection/`), not merged.
 
 ## Modular multi-protocol honeypots
 - Add separately isolated, independently managed sensor services that report into LanPulse's existing honeypot evidence and analysis workflow.
