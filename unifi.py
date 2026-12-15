@@ -166,3 +166,22 @@ class UniFi:
         g = self._group()
         return {"ok": True, "ms": int((time.time() - t0) * 1000), "groups": len(groups),
                 "group_exists": bool(g), "blocked": len([m for m in (g or {}).get("group_members", []) if m != PLACEHOLDER])}
+
+    # ---- switch ports, for "See all traffic" (port mirroring). Reading is read-only. The only write is one port's
+    # entry in one switch's port_overrides, and only when the user confirms it (mirror.py checks it first).
+    def switch_data(self) -> dict:
+        base = f"/proxy/network/api/s/{self.site}"
+        devices = self._call("GET", base + "/stat/device")
+        clients = self._call("GET", base + "/stat/sta")
+        return {"devices": devices if isinstance(devices, list) else [], "clients": clients if isinstance(clients, list) else []}
+
+    def device(self, mac: str) -> dict | None:
+        mac = (mac or "").lower()
+        rows = self._call("GET", f"/proxy/network/api/s/{self.site}/stat/device")
+        return next((d for d in rows or [] if str(d.get("mac", "")).lower() == mac), None)
+
+    def put_port_overrides(self, device_id: str, overrides: list) -> None:
+        """Send only port_overrides: the controller keeps every other device setting as it is."""
+        if not device_id or not isinstance(overrides, list):
+            raise UniFiError("Missing switch id or port list.")
+        self._call("PUT", f"/proxy/network/api/s/{self.site}/rest/device/{device_id}", {"port_overrides": overrides})

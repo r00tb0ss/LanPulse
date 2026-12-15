@@ -37,6 +37,7 @@ What is planned next, in the order it is likely to ship. Releases are small and 
 ## 4. Smart detection, next steps
 - Suggested blocks on the UDM, shown with the evidence behind them in an incident. Nothing is ever blocked without your approval.
 - Small ESP32 and Pico W sensors that watch Bluetooth (BLE) activity and report to LanPulse. (Wi-Fi has its own section below.)
+- A small **traffic sensor program** for a second machine (a Raspberry Pi, or a PC on another switch). It watches the traffic its own switch port or mirror port sees, runs the same exploit and flood checks, and sends only the findings to LanPulse. For networks where LanPulse can't get a mirror port itself, or with several switches. (1.39.91 added Settings > See all traffic: a blind check, steps per switch type, and a one-click UniFi mirror.)
 - Local-first AI on a Raspberry Pi or a mini PC, so incident summaries never leave the network.
 
 ## 5. Alerts

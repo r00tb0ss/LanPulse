@@ -68,6 +68,7 @@ from ghidralook import Ghidra
 from honeyanalysis import HoneyAnalysis, MAX_SAMPLE, clean_base_url, cert_fingerprint, installer_script, install_command, sensor_options
 from discovery import Discovery, classify_from_hints
 from unifi import UniFi, UniFiError
+from mirror import Mirror, MirrorError, bring_up as mirror_bring_up
 from topology import Topology, demo_unifi
 from hypervisors import ProxmoxProvider, VMwareProvider, HypervisorError
 import snmpdisc
@@ -79,7 +80,7 @@ from networks import discover_host_networks, routed_ip_sweep
 from network_policy import reconcile_networks
 from network_diagnostics import successful_scan, failed_scan, paused_scan
 
-VERSION = "1.39.90"
+VERSION = "1.39.91"
 
 from concurrent.futures import ThreadPoolExecutor as _Pool
 ALERT_POOL = _Pool(max_workers=4, thread_name_prefix="lanpulse-alert")   # alerts can be raised from any thread, so they don't depend on the event loop
@@ -791,6 +792,7 @@ class LanPulse:
             self.honeyan.seed_demo()
         self.discovery = Discovery(self)
         self.exploits = ExploitWatch(self)      # exploit attempts and floods; own capture and data, only reads the rest
+        self.mirror = Mirror(self)              # Settings > See all traffic: blind check + UniFi one-click port mirror
         self.smart = SmartDetect(self)          # fingerprints, baselines and incident triage; only reads the data above
         self.blocked_cache: tuple[float, list[str]] = (0.0, [])
         self.demo_blocked: list[str] = ["203.0.113.77"] if args.demo else []
@@ -1381,6 +1383,8 @@ def build_app(nm: LanPulse) -> FastAPI:
         tasks += [asyncio.create_task(nm.deep_worker()) for _ in range(nm.args.workers)]
         tasks += await nm.threats.start()
         tasks += await nm.local.start()
+        if not nm.args.demo:
+            await asyncio.to_thread(mirror_bring_up, (nm.settings.get("exploits") or {}).get("capture_iface", ""))
         tasks += await nm.exploits.start()
         if not nm.args.demo:
             tasks.append(asyncio.create_task(nm.discovery.run()))
@@ -3686,6 +3690,72 @@ def build_app(nm: LanPulse) -> FastAPI:
     @app.get("/api/exploits")
     async def exploits_summary(hours: int = 24):
         return await asyncio.to_thread(nm.exploits.summary, max(1, min(hours, 720)))
+
+    # ---- See all traffic (port mirror). Read-only checks; the UniFi change happens only on an explicit Apply.
+    @app.get("/api/mirror/status")
+    async def mirror_status():
+        return await asyncio.to_thread(nm.mirror.status)
+
+    @app.get("/api/mirror/unifi/ports")
+    async def mirror_ports():
+        try:
+            return await asyncio.to_thread(nm.mirror.ports)
+        except MirrorError as e:
+            return JSONResponse({"error": str(e)}, 502)
+
+    async def mirror_body(request: Request) -> tuple[str, int, int, str]:
+        try:
+            b = await request.json()
+        except ValueError:
+            b = None
+        if not isinstance(b, dict):
+            raise MirrorError("Expected a JSON object")
+        try:
+            return str(b.get("switch") or ""), int(b.get("dst")), int(b.get("src")), str(b.get("token") or "")
+        except (TypeError, ValueError):
+            raise MirrorError("Pick a switch and two ports.")
+
+    @app.post("/api/mirror/unifi/preview")
+    async def mirror_preview(request: Request):
+        try:
+            sw, dst, src, _ = await mirror_body(request)
+            return await asyncio.to_thread(nm.mirror.preview, sw, dst, src)
+        except MirrorError as e:
+            return JSONResponse({"error": str(e)}, 400)
+
+    @app.post("/api/mirror/unifi/apply")
+    async def mirror_apply(request: Request):
+        try:
+            sw, dst, src, token = await mirror_body(request)
+            if not token:
+                raise MirrorError("Preview the change first.")
+            return await asyncio.to_thread(nm.mirror.apply, sw, dst, src, token)
+        except MirrorError as e:
+            return JSONResponse({"error": str(e)}, 400)
+
+    @app.post("/api/mirror/unifi/undo")
+    async def mirror_undo():
+        try:
+            return await asyncio.to_thread(nm.mirror.undo)
+        except MirrorError as e:
+            return JSONResponse({"error": str(e)}, 400)
+
+    @app.post("/api/mirror/capture")
+    async def mirror_capture(request: Request):
+        try:
+            b = await request.json()
+        except ValueError:
+            b = None
+        iface = str((b or {}).get("iface") or "").strip() if isinstance(b, dict) else ""
+        if iface and not re.match(r"^[A-Za-z0-9_.:-]{1,15}$", iface):
+            return JSONResponse({"error": "Not a network card name"}, 400)
+        nm.settings = {**alerts.apply_update(nm.settings, {"exploits": {"capture_iface": iface}}),
+                       "layout": nm.settings.get("layout", {})}
+        nm.save_settings()
+        if iface and iface != nm.net.get("iface") and not nm.args.demo:
+            await asyncio.to_thread(mirror_bring_up, iface)
+        cap = await asyncio.to_thread(nm.exploits.set_capture, iface)
+        return {"capture": cap, "status": await asyncio.to_thread(nm.mirror.status)}
 
     @app.get("/api/devices/{key}/exploits")
     async def device_exploits(key: str):
