@@ -58,6 +58,13 @@
       and LanPulse reads LLDP and the MAC table to draw the real wiring.</p>
       <div class="btns"><button class="btn primary" data-go="unifi"><i class="fa-solid fa-plug"></i>Open UniFi / SNMP settings</button></div>
       <p class="muted">Optional. Skip it if you don't use UniFi or SNMP.</p>`},
+    {t: "See attacks between your devices", i: "fa-eye", body: () => `
+      <p>Your switch only sends LanPulse its own traffic, so an attack from one of your devices on another never reaches it.
+      A <b>mirror port</b> on the switch sends LanPulse a copy.</p>
+      <div id="wizSeeAll" class="muted">Checking what LanPulse can see…</div>
+      <div class="btns"><button class="btn primary" data-go="seeall"><i class="fa-solid fa-eye"></i>Set up See all traffic</button></div>
+      <p class="muted">Optional. Without it LanPulse still catches attacks on itself, from the internet and between VLANs.</p>`,
+     after: () => seeAllWizardFill($("wizSeeAll"))},
     {t: "Find vulnerabilities accurately", i: "fa-bug", body: () => `
       <p>LanPulse's built-in scan (nmap) is a good first pass. For accurate results that find exploitable services
       banner-matching misses, install <b>OpenVAS</b> (Greenbone). LanPulse can install and run it for you. It needs about
@@ -98,6 +105,7 @@
     $("wizCard").querySelectorAll("[data-ai]").forEach((b) => b.onclick = async () => {
       await finish(false); $("btnAi").click(); setTimeout(() => $("aiCfgBtn")?.click(), 400);
     });
+    if (s.after) s.after();
     $("wizNext").focus();
   }
 

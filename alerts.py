@@ -52,7 +52,8 @@ DEFAULT_SETTINGS = {
     "local": {"enabled": True, "sweep_threshold": 40, "scan_threshold": 20, "scan_host_threshold": 30, "lateral_threshold": 5, "ignore": [],
               "dhcp_check": True, "dhcp_probe": False, "dhcp_servers": [], "gateway_mac": ""},
     # Exploit attempts and floods: own packet check (data packets only, encrypted ports skipped) + kernel counters
-    "exploits": {"enabled": True, "inspect": True, "flood_pps": 5000, "wan_per_min": 600, "out_per_min": 1500},
+    "exploits": {"enabled": True, "inspect": True, "flood_pps": 5000, "wan_per_min": 600, "out_per_min": 1500,
+                 "capture_iface": ""},   # a 2nd card receiving a switch mirror port (Settings > See all traffic)
     "summary": {"enabled": False, "time": "08:00", "last_sent": ""},
     "unifi": {"host": "", "api_key": "", "username": "", "password": "", "site": "default",
               "group": "LanPulse Blocklist", "verify_tls": False},
@@ -623,6 +624,10 @@ def apply_update(current: dict, incoming: dict) -> dict:
         for f in ("enabled", "inspect"):
             if f in ex:
                 cur[f] = bool(ex[f])
+        if "capture_iface" in ex:
+            v = str(ex["capture_iface"] or "").strip()
+            if v == "" or re.match(r"^[A-Za-z0-9_.:-]{1,15}$", v):
+                cur["capture_iface"] = v
         for f, lo, hi in (("flood_pps", 1000, 1000000), ("wan_per_min", 100, 1000000), ("out_per_min", 200, 1000000)):
             if f in ex:
                 try:

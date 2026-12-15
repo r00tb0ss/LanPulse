@@ -2663,3 +2663,31 @@ body[data-theme="sand"] .topo-bar .tp-chipinfo b.warn{color:#92400e!important}
 .xf-hit .tagchip{margin:0}
 .xf-empty{padding:26px 10px;text-align:center;color:var(--muted)}
 @media (max-width:640px){.xf{flex-wrap:wrap}.xf-src{width:auto;padding:2px 8px}.xf-main{flex-basis:100%}}
+
+/* Settings > See all traffic */
+.sa-sight{display:flex;gap:10px;align-items:flex-start;padding:10px 12px;border-radius:10px;font-size:13px;line-height:1.45;margin-bottom:10px}
+.sa-sight>i{margin-top:3px}
+.sa-sight.off{border:1px solid rgba(251,191,36,.4);background:rgba(251,191,36,.08)}.sa-sight.off>i{color:#fbbf24}
+.sa-sight.on{border:1px solid rgba(34,197,94,.4);background:rgba(34,197,94,.08)}.sa-sight.on>i{color:#22c55e}
+.sa-sight code,.sa-facts code,.sa-pane code{font:11.5px var(--mono)}
+.sa-facts{display:flex;flex-wrap:wrap;gap:6px;margin:0 0 12px}
+.sa-facts .chip.sa-off{opacity:.6}
+.sa-tabs{margin:6px 0 10px}
+.sa-tabs button i{margin-right:3px}
+.sa-pane{margin-bottom:12px;font-size:13px}
+.sa-pane>p{color:var(--muted);margin:0 0 10px}
+.sa-pane pre.code{margin:6px 0;white-space:pre-wrap}
+.sa-pick{padding:0;margin-top:6px}
+.sa-why summary{cursor:pointer;color:var(--muted);font-size:12.5px}
+.sa-why ul{margin:6px 0 0;padding-left:18px;font-size:12.5px;color:var(--muted);display:grid;gap:3px}
+.sa-warn{font-size:12.5px;color:#fcd34d}
+.sa-preview{border:1px solid rgba(251,191,36,.45);background:rgba(251,191,36,.07);border-radius:10px;padding:12px;display:grid;gap:8px}
+.sa-preview>b i{color:#fbbf24;margin-right:6px}
+.sa-preview p{margin:0;font-size:12.5px}
+.sa-diff{border-collapse:collapse;font-size:12.5px;width:100%}
+.sa-diff th,.sa-diff td{text-align:left;padding:4px 8px;border-bottom:1px solid var(--border)}
+.sa-diff th{color:var(--muted);font-weight:600}
+.sa-current{display:flex;gap:10px;align-items:center;padding:10px 12px;border-radius:10px;border:1px solid rgba(34,197,94,.4);background:rgba(34,197,94,.07)}
+.sa-current>i{color:#22c55e}.sa-current>div{flex:1}.sa-current .muted{display:block;font-size:12px}
+body[data-theme="light"] .sa-warn,body[data-theme="sand"] .sa-warn{color:#92400e}
+.sa-current .sa-warn{display:block;margin-top:4px;font-size:12px}
