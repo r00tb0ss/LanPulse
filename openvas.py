@@ -36,6 +36,14 @@ CONFIRMED_QOD = 80                       # remote_vul / remote_app and better: t
 RESULT_PAGE_SIZE = 1000                 # GMP limits pages to 1000 results
 CVE_RE = re.compile(r"CVE-\d{4}-\d{4,7}", re.I)
 IP_RE = re.compile(r"^\d{1,3}(\.\d{1,3}){3}$")
+# LanPulse only asks for a scan of a host it already found, so skip Greenbone's own ping: its default alive test is
+# ICMP only, and Windows (Server 2008 and later) blocks ping by default, so the host was marked dead and the scan
+# ended "Done" with no results at all.
+ALIVE_TEST = "Consider Alive"
+# A host OpenVAS really scanned always yields log results (open ports, OS and service detection), even when it finds
+# no flaws. A finished scan with none at all never reached the host.
+UNREACHED = ("OpenVAS finished without reaching this host (it returned no results at all, not even open ports), "
+             "so 0 findings means nothing here. Check that a firewall isn't blocking the scanner, then scan again.")
 
 
 class GmpError(Exception):
@@ -151,8 +159,10 @@ def parse_results(root: ET.Element, only_host: str = "") -> list[dict]:
     return out
 
 
-def fetch_task_results(g: Gmp, task_id: str, only_host: str = "", page_size: int = RESULT_PAGE_SIZE) -> list[dict]:
-    """Fetch every result in a completed task report using GMP's 1-based pagination."""
+def fetch_task_results(g: Gmp, task_id: str, only_host: str = "", page_size: int = RESULT_PAGE_SIZE,
+                       stats: dict | None = None) -> list[dict]:
+    """Fetch every result in a completed task report using GMP's 1-based pagination. If stats is given, stats["raw"]
+    is set to the number of results of any severity (log/info included) before filtering."""
     if not 1 <= int(page_size) <= RESULT_PAGE_SIZE:
         raise ValueError(f"page_size must be between 1 and {RESULT_PAGE_SIZE}")
     combined = ET.Element("results")
@@ -177,6 +187,8 @@ def fetch_task_results(g: Gmp, task_id: str, only_host: str = "", page_size: int
         first += len(page)
         if len(page) < page_size or (total is not None and first > total):
             break
+    if stats is not None:
+        stats["raw"] = len(combined)
     return parse_results(combined, only_host)
 
 
@@ -454,7 +466,7 @@ class OpenVAS:
                 plist = g.find_id("get_port_lists", "port_list", PORTLIST_NAME)
                 stamp = time.strftime("%Y%m%d-%H%M%S")
                 t = g.cmd(f"<create_target><name>LanPulse {ip} {stamp}</name><hosts>{ip}</hosts>"
-                          f"<port_list id=\"{plist}\"/></create_target>")
+                          f"<alive_tests>{ALIVE_TEST}</alive_tests><port_list id=\"{plist}\"/></create_target>")
                 task = g.cmd(f"<create_task><name>LanPulse {ip} {stamp}</name><config id=\"{cfg}\"/>"
                              f"<target id=\"{t.get('id')}\"/><scanner id=\"{scanner}\"/></create_task>")
                 tid = task.get("id", "")
@@ -516,10 +528,13 @@ class OpenVAS:
                     except ValueError:
                         pass
                     if s["status"] == "Done":
-                        items = fetch_task_results(g, s["task"], ip)
+                        stats = {}
+                        items = fetch_task_results(g, s["task"], ip, stats=stats)
                         s["finished"], s["count"], s["progress"] = int(time.time()), len(items), 100
                         clash = self.nm.local.conflict_for(ip, since=s.get("started", 0))
-                        if clash:
+                        if not stats.get("raw"):
+                            s["error"] = UNREACHED       # keep any earlier findings rather than wipe them with nothing
+                        elif clash:
                             # Don't attach findings that may belong to the other machine
                             s["error"] = (f"{ip} was answered by more than one device ({', '.join(clash)}) during the scan, "
                                           "so the results can't be trusted and were not saved. Fix the address conflict and scan again.")
