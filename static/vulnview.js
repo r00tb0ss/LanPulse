@@ -197,11 +197,12 @@ async function showVulnSetup() {
   box.innerHTML = `<div class="t-card"><h4><span><i class="fa-solid fa-gear"></i> Vulnerability checks</span></h4>
     <div class="chan-fields" style="padding:0">
       <label class="full chk-line"><input type="checkbox" id="vuOn" ${c.enabled !== false ? "checked" : ""}> Check scanned software against the NVD database</label>
+      <label class="full chk-line"><input type="checkbox" id="vuFeed" ${c.feed !== false ? "checked" : ""}> Download the daily <b>New exploits</b> list (Metasploit, Exploit-DB, CISA, NVD) and alert when one matches a device</label>
     </div>
      <p class="hint" style="font-size:12px">LanPulse sends NVD only product names (like "openbsd openssh"), never your IPs or device names. Optional NVD API keys are managed in <b>Settings &gt; API Keys</b>.</p>
     <div class="modal-foot" style="position:static;padding:10px 0 0"><button class="btn primary" id="vuSave"><i class="fa-solid fa-floppy-disk"></i>Save</button></div></div>`;
   $("vuSave").onclick = async () => {
-    if (await api("/api/settings", "POST", {vulns: {enabled: $("vuOn").checked}})) {
+    if (await api("/api/settings", "POST", {vulns: {enabled: $("vuOn").checked, feed: $("vuFeed").checked}})) {
       toast("Saved"); box.classList.add("hidden"); api("/api/vulns/refresh", "POST"); setTimeout(loadVulns, 1500);
     }
   };

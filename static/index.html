@@ -252,6 +252,7 @@
   <div class="v-subtabs" role="tablist" aria-label="Vulnerability workspace">
     <button class="on" type="button" data-vuln-subtab="findings" role="tab" aria-selected="true">Findings</button>
     <button type="button" data-vuln-subtab="openvas" role="tab" aria-selected="false"><i class="fa-solid fa-shield-halved"></i>OpenVAS scanner</button>
+    <button type="button" data-vuln-subtab="newx" role="tab" aria-selected="false"><i class="fa-solid fa-bolt"></i>New exploits<b class="sub-badge hidden" id="xfeedBadge"></b></button>
   </div>
   <div id="vulnFindingsPanel">
     <div class="v-setup hidden" id="vulnSetup"></div>
@@ -270,6 +271,26 @@
       metadata and Exploit-DB. This product uses the NVD API but is not endorsed or certified by the NVD.</p>
   </div>
   <div id="openvasWorkspace" class="hidden" role="tabpanel" aria-label="OpenVAS scanner"></div>
+  <div id="xfeedPanel" class="hidden" role="tabpanel" aria-label="New exploits">
+    <div class="xf-bar">
+      <div class="xf-seg" id="xfDays" role="group" aria-label="Time window">
+        <button type="button" data-days="1">Last day</button><button type="button" data-days="7" class="on">7 days</button><button type="button" data-days="30">30 days</button>
+      </div>
+      <div class="xf-seg" id="xfSrc" role="group" aria-label="Source">
+        <button type="button" data-src="" class="on">All</button><button type="button" data-src="metasploit">Metasploit</button><button type="button" data-src="exploitdb">Exploit-DB</button><button type="button" data-src="kev">CISA KEV</button><button type="button" data-src="nvd">NVD</button>
+      </div>
+      <label class="chk-line xf-mine"><input type="checkbox" id="xfMine"> Only ones that match my devices</label>
+      <input type="search" id="xfSearch" placeholder="Filter: product, CVE, module…" aria-label="Filter new exploits">
+      <button class="btn sm ghost" id="xfRefresh"><i class="fa-solid fa-rotate"></i>Refresh now</button>
+    </div>
+    <div class="v-note" id="xfStatus"></div>
+    <div id="xfList" class="xf-list"></div>
+    <p class="v-foot">Downloaded once a day from Rapid7's Metasploit module list, Exploit-DB, CISA's Known Exploited Vulnerabilities list and
+      NVD (CVEs NVD links to public exploit code). Each entry links to its source. Matches: <span class="tagchip bad">affects</span> the
+      vulnerability check lists the CVE for that device; <span class="tagchip msf">runs it</span> NVD or CISA lists the flaw for software the
+      device runs (the version may already be fixed); <span class="tagchip edb">targets</span> the exploit names the device's Windows version;
+      <span class="tagchip">mentions</span> the title names software the device runs. LanPulse never runs these exploits.</p>
+  </div>
 </section>
 
 <!-- Services: up/down board -->
@@ -487,6 +508,7 @@
 <script src="/static/system.js"></script>
 <script src="/static/dnsview.js"></script>
 <script src="/static/vulnview.js"></script>
+<script src="/static/xfeed.js"></script>
 <script src="/static/publicscan.js"></script>
 <script src="/static/svcview.js"></script>
 <script src="/static/healthview.js"></script>

@@ -31,6 +31,8 @@ import signatures
 log = logging.getLogger("lanpulse.vulns")
 NVD = "https://services.nvd.nist.gov/rest/json/cves/2.0"
 KEV = "https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json"
+# CISA's own copy of the same list on GitHub, used when cisa.gov can't be reached (some networks block it)
+KEV_MIRROR = "https://raw.githubusercontent.com/cisagov/kev-data/develop/known_exploited_vulnerabilities.json"
 CACHE_DAYS = 7
 MSF_META = "https://raw.githubusercontent.com/rapid7/metasploit-framework/master/db/modules_metadata_base.json"
 EDB_CSV = "https://gitlab.com/exploit-database/exploitdb/-/raw/main/files_exploits.csv"
@@ -324,10 +326,19 @@ class VulnScanner:
         p = self.data_dir / "kev.json"
         try:
             if force or not p.exists() or time.time() - p.stat().st_mtime > 86400:
-                req = urllib.request.Request(KEV, headers={"User-Agent": "LanPulse"})
-                with urllib.request.urlopen(req, timeout=30) as r:
-                    data = r.read(20_000_000)
-                json.loads(data)
+                data, err = None, None
+                for url in (KEV, KEV_MIRROR):
+                    try:
+                        req = urllib.request.Request(url, headers={"User-Agent": "LanPulse"})
+                        with urllib.request.urlopen(req, timeout=30) as r:
+                            data = r.read(20_000_000)
+                        if len(json.loads(data).get("vulnerabilities") or []) > 500:
+                            break
+                        data = None
+                    except (OSError, ValueError, AttributeError, urllib.error.URLError) as e:
+                        data, err = None, e
+                if data is None:
+                    raise err or ValueError("incomplete list")
                 tmp = p.with_suffix(".tmp")
                 tmp.write_bytes(data)
                 tmp.replace(p)
