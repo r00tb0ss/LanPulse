@@ -52,6 +52,7 @@ from timeline import Timeline
 import posture
 from threats import ThreatMonitor
 from localwatch import LocalWatch
+from exploitwatch import ExploitWatch
 from flows import FlowStore
 from dns import DnsMonitor
 from vulns import VulnScanner
@@ -77,7 +78,7 @@ from networks import discover_host_networks, routed_ip_sweep
 from network_policy import reconcile_networks
 from network_diagnostics import successful_scan, failed_scan, paused_scan
 
-VERSION = "1.39.88"
+VERSION = "1.39.89"
 
 from concurrent.futures import ThreadPoolExecutor as _Pool
 ALERT_POOL = _Pool(max_workers=4, thread_name_prefix="lanpulse-alert")   # alerts can be raised from any thread, so they don't depend on the event loop
@@ -787,6 +788,7 @@ class LanPulse:
             self.honeypot.seed_demo()
             self.honeyan.seed_demo()
         self.discovery = Discovery(self)
+        self.exploits = ExploitWatch(self)      # exploit attempts and floods; own capture and data, only reads the rest
         self.smart = SmartDetect(self)          # fingerprints, baselines and incident triage; only reads the data above
         self.blocked_cache: tuple[float, list[str]] = (0.0, [])
         self.demo_blocked: list[str] = ["203.0.113.77"] if args.demo else []
@@ -1377,6 +1379,7 @@ def build_app(nm: LanPulse) -> FastAPI:
         tasks += [asyncio.create_task(nm.deep_worker()) for _ in range(nm.args.workers)]
         tasks += await nm.threats.start()
         tasks += await nm.local.start()
+        tasks += await nm.exploits.start()
         if not nm.args.demo:
             tasks.append(asyncio.create_task(nm.discovery.run()))
         tasks.append(asyncio.create_task(nm.summary_loop()))
@@ -3662,6 +3665,18 @@ def build_app(nm: LanPulse) -> FastAPI:
         if not d:
             return JSONResponse({"error": "Device not found"}, 404)
         return await asyncio.to_thread(nm.local.for_device, d["ip"], d.get("mac", ""))
+
+    # ---- exploit attempts and floods
+    @app.get("/api/exploits")
+    async def exploits_summary(hours: int = 24):
+        return await asyncio.to_thread(nm.exploits.summary, max(1, min(hours, 720)))
+
+    @app.get("/api/devices/{key}/exploits")
+    async def device_exploits(key: str):
+        d = get_dev(key)
+        if not d:
+            return JSONResponse({"error": "Device not found"}, 404)
+        return await asyncio.to_thread(nm.exploits.for_ip, d["ip"])
 
     # ---- network topology (who connects to what)
     async def refresh_snmp():
