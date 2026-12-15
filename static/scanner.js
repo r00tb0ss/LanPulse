@@ -177,18 +177,21 @@ function vulnSubtabOpen() {
   return view === "vulns" && $("openvasWorkspace") && !$("openvasWorkspace").classList.contains("hidden");
 }
 function setVulnSubtab(which) {
-  const findings = $("vulnFindingsPanel"), workspace = $("openvasWorkspace");
+  const findings = $("vulnFindingsPanel"), workspace = $("openvasWorkspace"), feed = $("xfeedPanel");
   if (!findings || !workspace) return;
-  const open = which === "openvas";
-  findings.classList.toggle("hidden", open);
-  workspace.classList.toggle("hidden", !open);
+  if (!["findings", "openvas", "newx"].includes(which) || (which === "newx" && !feed)) which = "findings";
+  findings.classList.toggle("hidden", which !== "findings");
+  workspace.classList.toggle("hidden", which !== "openvas");
+  feed?.classList.toggle("hidden", which !== "newx");
   document.querySelectorAll("[data-vuln-subtab]").forEach((b) => {
-    const active = b.dataset.vulnSubtab === (open ? "openvas" : "findings");
+    const active = b.dataset.vulnSubtab === which;
     b.classList.toggle("on", active);
     b.setAttribute("aria-selected", active ? "true" : "false");
   });
-  if (open) renderOpenvasWorkspace();
-  else { clearInterval(ovWorkspacePoll); if (typeof loadVulns === "function") loadVulns(); }
+  if (which !== "openvas") clearInterval(ovWorkspacePoll);
+  if (which === "openvas") renderOpenvasWorkspace();
+  else if (which === "newx") { if (typeof loadXfeed === "function") loadXfeed(); }
+  else if (typeof loadVulns === "function") loadVulns();
 }
 function ovCaptureScroll(el) {
   const nodes = [];

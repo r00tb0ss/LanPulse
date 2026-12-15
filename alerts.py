@@ -62,7 +62,7 @@ DEFAULT_SETTINGS = {
     "quiet": {"until": 0},         # quiet mode: no alert messages are sent until this time (epoch seconds)
     "layout": {},
     "dns": {"enabled": False, "provider": "pihole", "url": "", "username": "", "password": "", "verify_tls": False, "malware": True, "abuse_key": ""},
-    "vulns": {"enabled": True, "nvd_key": ""},
+    "vulns": {"enabled": True, "nvd_key": "", "feed": True},   # feed: daily "New exploits" list
     "honeypot": {"enabled": False, "bind": "0.0.0.0", "ingest_key": "",
                  "services": {"ssh": False, "telnet": True, "ftp": True, "http": False,
                               "smb": True, "rdp": True, "mysql": True},
@@ -508,6 +508,8 @@ def apply_update(current: dict, incoming: dict) -> dict:
         cur = new["vulns"]
         if "enabled" in vu:
             cur["enabled"] = bool(vu["enabled"])
+        if "feed" in vu:
+            cur["feed"] = bool(vu["feed"])
         if "nvd_key" in vu and vu["nvd_key"] != MASK:
             cur["nvd_key"] = re.sub(r"[^A-Za-z0-9-]", "", str(vu["nvd_key"]))[:64]
     hp = incoming.get("honeypot")

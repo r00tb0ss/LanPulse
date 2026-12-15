@@ -56,6 +56,7 @@ from exploitwatch import ExploitWatch
 from flows import FlowStore
 from dns import DnsMonitor
 from vulns import VulnScanner
+from exploitfeed import ExploitFeed
 import redteam
 import reports
 import analyst
@@ -78,7 +79,7 @@ from networks import discover_host_networks, routed_ip_sweep
 from network_policy import reconcile_networks
 from network_diagnostics import successful_scan, failed_scan, paused_scan
 
-VERSION = "1.39.89"
+VERSION = "1.39.90"
 
 from concurrent.futures import ThreadPoolExecutor as _Pool
 ALERT_POOL = _Pool(max_workers=4, thread_name_prefix="lanpulse-alert")   # alerts can be raised from any thread, so they don't depend on the event loop
@@ -777,6 +778,7 @@ class LanPulse:
         self.flows = FlowStore(self)
         self.dns = DnsMonitor(self)
         self.vulns = VulnScanner(self)
+        self.xfeed = ExploitFeed(self)          # daily "New exploits" list (Metasploit, Exploit-DB, CISA KEV, NVD)
         self.services = ServiceMonitor(self)
         self.honeypot = Honeypot(self)
         self.honeyan = HoneyAnalysis(self, self.honeypot)       # sessions and malware from optional Cowrie sensors; the built-in honeypot is untouched
@@ -1387,6 +1389,7 @@ def build_app(nm: LanPulse) -> FastAPI:
         tasks.append(asyncio.create_task(nm.flows.pump()))
         tasks.append(asyncio.create_task(nm.dns.run()))
         tasks.append(asyncio.create_task(nm.vulns.run()))
+        tasks.append(asyncio.create_task(nm.xfeed.run()))
         tasks.append(asyncio.create_task(nm.services.run()))
         tasks.append(asyncio.create_task(nm.honeypot.run()))
         tasks.append(asyncio.create_task(topology_loop()))
@@ -2445,6 +2448,19 @@ def build_app(nm: LanPulse) -> FastAPI:
     @app.get("/api/vulns/device/{key}")
     async def vulns_device(key: str):
         return {"items": nm.vulns.for_device(key), "status": nm.vulns.status}
+
+    @app.get("/api/exploits/feed")
+    async def exploit_feed(days: int = 7, mine: bool = False, src: str = ""):
+        if src and src not in ("metasploit", "exploitdb", "kev", "nvd"):
+            return JSONResponse({"error": "Unknown source"}, status_code=400)
+        return nm.xfeed.view(days, mine, src)
+
+    @app.post("/api/exploits/feed/refresh")
+    async def exploit_feed_refresh():
+        if not nm.xfeed.enabled:
+            return JSONResponse({"error": "The New exploits feed is turned off in Vulns > Settings."}, status_code=409)
+        nm.xfeed.wake.set()
+        return {"ok": True}
 
     @app.post("/api/vulns/refresh")
     async def vulns_refresh():

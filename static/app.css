@@ -2631,3 +2631,35 @@ body[data-theme="sand"] .topo-bar .tp-chipinfo b.warn{color:#92400e!important}
 #openvasWorkspace .ov-row .ov-actions{display:flex;gap:5px;align-items:center}
 #openvasWorkspace .ov-row .btn{padding:4px 9px;min-height:24px}
 @media(max-width:700px){#openvasWorkspace .ov-row{grid-template-columns:minmax(0,1fr) max-content;gap:5px;padding:7px 8px}#openvasWorkspace .ov-row .ov-state{grid-column:1/-1;grid-row:2;text-align:left}#openvasWorkspace .ov-row .ov-actions{grid-column:2;grid-row:1}}
+
+/* Vulns > New exploits: the daily feed */
+.sub-badge{display:inline-block;min-width:16px;margin-left:6px;padding:0 5px;border-radius:999px;background:var(--threat,#ef4444);color:#fff;font:700 10px/16px Inter,sans-serif;text-align:center}
+.xf-bar{display:flex;flex-wrap:wrap;gap:8px 12px;align-items:center;margin-bottom:10px}
+.xf-seg{display:inline-flex;border:1px solid var(--border);border-radius:8px;overflow:hidden}
+.xf-seg button{border:0;border-right:1px solid var(--border);background:var(--panel);color:var(--muted);padding:6px 10px;font:inherit;font-size:12.5px;cursor:pointer}
+.xf-seg button:last-child{border-right:0}
+.xf-seg button.on{background:color-mix(in srgb,var(--accent) 16%,var(--panel));color:var(--text)}
+.xf-mine{font-size:12.5px;color:var(--muted)}
+#xfSearch{flex:1 1 180px;min-width:150px;max-width:300px;padding:6px 10px;border-radius:8px;border:1px solid var(--border);background:var(--panel);color:var(--text);font:inherit;font-size:12.5px}
+.xf-list{display:grid;gap:6px}
+.xf-day{font:600 11px var(--mono);color:var(--dim);text-transform:uppercase;letter-spacing:.04em;margin:8px 0 0}
+.xf{display:flex;gap:10px;align-items:flex-start;border:1px solid var(--border);border-radius:10px;padding:9px 12px;background:var(--panel);font-size:12.5px;line-height:1.45}
+.xf.hit4{border-color:#b91c1c;background:linear-gradient(90deg,rgba(244,63,94,.10),var(--panel) 60%)}
+.xf.hit3,.xf.hit2{border-color:#9a3412;background:linear-gradient(90deg,rgba(251,146,60,.08),var(--panel) 60%)}
+.xf-src{flex:none;width:84px;font:600 10.5px Inter,sans-serif;text-align:center;padding:3px 0;border-radius:6px;border:1px solid var(--border)}
+.xf-src.metasploit{background:#2e1607;color:#fdba74;border-color:#9a3412}
+.xf-src.exploitdb{background:#1e1b4b;color:#c4b5fd;border-color:#4c1d95}
+.xf-src.kev{background:#3b0d0d;color:#fca5a5;border-color:#7f1d1d}
+.xf-src.nvd{background:#0c2234;color:#7dd3fc;border-color:#0c4a6e}
+.xf-main{flex:1;min-width:0}
+.xf-main a.xf-title{color:var(--text);font-weight:600;text-decoration:none;overflow-wrap:anywhere}.xf-main a.xf-title:hover{text-decoration:underline}
+.xf-main .tagchip{font-size:10px;padding:1px 6px;margin:0 3px}
+.xf-meta{color:var(--muted);font-size:11.5px;overflow-wrap:anywhere}
+.xf-meta code{font:11px var(--mono);color:#fdba74}
+.xf-meta a{color:var(--muted)}
+.xf-hits{display:flex;flex-wrap:wrap;gap:5px;margin-top:5px}
+.xf-hit{display:inline-flex;gap:5px;align-items:center;border:1px solid var(--border);border-radius:7px;padding:2px 7px;background:var(--bg);color:var(--text);font-size:11.5px;cursor:pointer}
+.xf-hit:hover{border-color:var(--accent)}
+.xf-hit .tagchip{margin:0}
+.xf-empty{padding:26px 10px;text-align:center;color:var(--muted)}
+@media (max-width:640px){.xf{flex-wrap:wrap}.xf-src{width:auto;padding:2px 8px}.xf-main{flex-basis:100%}}
