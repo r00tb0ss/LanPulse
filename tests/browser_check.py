@@ -228,7 +228,7 @@ def check_pan_hides_then_restores(page, problems):
     page.wait_for_timeout(400)
     # The arcs are drawn on their own canvas, not as chart series: count the pixels they put on it.
     counts = """() => {
-      const ids = ["attackers", "dests", "home", "labels"];
+      const ids = ["attackers", "attackersQuiet", "dests", "home", "labels"];
       const o = tChart.getOption();
       const out = Object.fromEntries(ids.map(id => {
         const row = o.series.find(x => x.id === id);
@@ -274,6 +274,28 @@ def check_pan_hides_then_restores(page, problems):
     if missing:
         problems.append(f"[map pan] overlays were not restored after the pointer drag: {missing}; before {before}, after {after}")
 
+
+
+def check_markers_one_layer(page, problems):
+    """Firefox and Brave flickered around the red dots: every marker must share one canvas layer and draw no shadow."""
+    if not page.evaluate("() => !!tChart"):
+        return
+    got = page.evaluate("""() => {
+      const o = tChart.getOption(), ids = ["attackers", "attackersQuiet", "dests", "home", "labels"];
+      const zl = [...new Set(o.series.filter(x => ids.includes(x.id)).map(x => x.zlevel || 0))];
+      const shadow = o.series.filter(x => ids.includes(x.id)).some(x => (x.itemStyle && x.itemStyle.shadowBlur) ||
+        (x.data || []).some(d => d && d.itemStyle && d.itemStyle.shadowBlur));
+      const canvases = document.querySelectorAll('#worldMap canvas[data-zr-dom-id]').length;
+      return {zl, shadow, canvases, ripples: (o.series.find(x => x.id === "attackers").data || []).length};
+    }""")
+    if len(got["zl"]) != 1:
+        problems.append(f"[map markers] markers are spread over several canvas layers: zlevels {got['zl']}")
+    if got["shadow"]:
+        problems.append("[map markers] a marker draws a canvas shadow (shadowBlur)")
+    if got["canvases"] > 2:
+        problems.append(f"[map markers] the map uses {got['canvases']} chart canvases, expected 2")
+    if got["ripples"] > 30:
+        problems.append(f"[map markers] {got['ripples']} rippling attacker dots, expected at most 30")
 
 
 def check_feed_groups(page, problems):
@@ -525,6 +547,7 @@ def main() -> int:
                 check_arcs(page, problems)
                 check_pan_hides_then_restores(page, problems)
                 check_arcs_leave_no_ghosts(page, problems)
+                check_markers_one_layer(page, problems)
                 check_colours_and_ips(page, problems)
                 check_feed_groups(page, problems)
                 check_contrast(page, problems)

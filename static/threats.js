@@ -139,7 +139,7 @@ function initWorld() {
   tChart.setOption = (opt, ...rest) => {
     if (opt && Array.isArray(opt.series)) {
       const keep = opt.series.filter((x) => {
-        if (!x || !["attackers", "dests", "home", "labels"].includes(x.id)) return true;
+        if (!x || !["attackers", "attackersQuiet", "dests", "home", "labels"].includes(x.id)) return true;
         const k = JSON.stringify(x);
         if (sigs[x.id] === k) return false;
         sigs[x.id] = k;
@@ -154,7 +154,7 @@ function initWorld() {
     tooltip: {
       trigger: "item", confine: true, backgroundColor: "#111a2e", borderColor: "#2a3858", padding: [8, 10],
       textStyle: {color: "#e2e8f0", fontSize: 12, fontFamily: "Inter, system-ui, sans-serif"},
-      formatter: (p) => p.seriesId === "attackers"
+      formatter: (p) => isAttackerSeries(p.seriesId)
         ? `${flag(p.data.iso)} <b style="font-family:monospace">${esc(p.data.ip)}</b>${p.data.tag ? ` · <span style="color:#9fb0cc">${esc(p.data.tag.label)} (research scanner)</span>` : ""}<br>${esc(p.data.place)}<br>${fmtN(p.data.count)} attempts · ${esc(p.data.services)}<br><span style="color:#7dd3fc">Click marker for full attacker investigation →</span>`
         : p.seriesId === "home" ? `<b>Your network</b><br>${esc(p.data.place)}`
         : p.seriesId === "dests" ? `${flag(p.data.d.iso)} <b>${esc(p.data.d.org)}</b>${p.data.d.bad ? ' · <span style="color:#fca5a5">attacked you</span>' : ""}<br>
@@ -175,14 +175,21 @@ function initWorld() {
     series: [
       // Attack and traffic arcs are not ECharts series: maparcs.js draws them on their own canvas, between the
       // countries and these dots (see the note at the top of that file for why).
-      {id: "attackers", type: "effectScatter", coordinateSystem: "geo", zlevel: 3, data: [],
+      // Every marker series shares ONE canvas layer (zlevel 3) and is stacked with z instead. Each zlevel is a separate
+      // full-size canvas that is repainted every frame while ripples run, and Brave (Chromium with its own GPU and
+      // canvas settings) showed flicker and smeared halos around the red dots with four animated canvases stacked up.
+      // For the same reason no marker uses a canvas shadow (shadowBlur): the ripple rings are the glow.
+      // Only the busiest attackers ripple (see RIPPLE_MAX); the rest are still dots, so a country with dozens of
+      // attackers at the same spot is not dozens of out-of-step rings drawn over each other.
+      {id: "attackers", type: "effectScatter", coordinateSystem: "geo", zlevel: 3, z: 3, data: [],
         rippleEffect: {brushType: "stroke", scale: 3.2, period: 3.5}, symbolSize: (v, p) => p.data.size},
-      {id: "dests", type: "scatter", coordinateSystem: "geo", zlevel: 3, data: [], symbolSize: (v, p) => p.data.size},
-      {id: "home", type: "effectScatter", coordinateSystem: "geo", zlevel: 4, data: [],
+      {id: "attackersQuiet", type: "scatter", coordinateSystem: "geo", zlevel: 3, z: 2, data: [], symbolSize: (v, p) => p.data.size},
+      {id: "dests", type: "scatter", coordinateSystem: "geo", zlevel: 3, z: 2, data: [], symbolSize: (v, p) => p.data.size},
+      {id: "home", type: "effectScatter", coordinateSystem: "geo", zlevel: 3, z: 4, data: [],
         rippleEffect: {brushType: "fill", scale: 4.5, period: 2.5}, symbolSize: 13,
-        itemStyle: {color: "#22c55e", shadowBlur: 14, shadowColor: "#22c55e"}},
+        itemStyle: {color: "#22c55e", borderColor: "rgba(34,197,94,0.35)", borderWidth: 4}},
       // Country names live in their own series above every marker: the map's own labels are drawn underneath them.
-      {id: "labels", type: "scatter", coordinateSystem: "geo", zlevel: 5, silent: true, symbolSize: 0, data: [],
+      {id: "labels", type: "scatter", coordinateSystem: "geo", zlevel: 3, z: 5, silent: true, symbolSize: 0, data: [],
         tooltip: {show: false},
         label: {show: true, position: "inside", fontSize: 9, fontFamily: "Inter, system-ui, sans-serif",
           textShadowColor: "#0a0f1c", textShadowBlur: 3,
@@ -190,12 +197,12 @@ function initWorld() {
     ],
   });
   tChart.on("click", (p) => {
-    if (p.seriesId === "attackers") openIp(p.data.ip);
+    if (isAttackerSeries(p.seriesId)) openIp(p.data.ip);
     else if (p.seriesId === "dests" && typeof openDest === "function") openDest(p.data.d);
   });
   // ECharts animates geo overlays independently while the map is roaming. Hide them for the gesture so
   // dots, labels and animated routes cannot drift or leave trails; restore one consistent snapshot afterward.
-  const roamHiddenSeries = ["attackers", "dests", "home", "labels"];   // the arc layer checks roamActive itself
+  const roamHiddenSeries = ["attackers", "attackersQuiet", "dests", "home", "labels"];   // the arc layer checks roamActive itself
   let roamTimer = 0;
   roamActive = false;
   tChart.on("georoam", () => {
@@ -284,6 +291,9 @@ function fixWorldMap() {
   } catch (e) { /* keep the original map */ }
 }
 
+const RIPPLE_MAX = 30;   // attackers that get the animated ripple; the rest are still dots
+const isAttackerSeries = (id) => id === "attackers" || id === "attackersQuiet";
+
 function homeCoord() {
   const h = tSummary && tSummary.home;
   return h && h.lat != null ? [h.lon, h.lat] : null;
@@ -295,15 +305,19 @@ function updateWorld() {
   const max = Math.max(1, ...s.countries.map((c) => c.count));
   const home = homeCoord();
   const attacksOn = typeof showAttacks !== "function" || showAttacks();
+  // Busiest first, so the rippling ones are the ones that matter. A dot's look depends only on what it is, not on
+  // which other layers are on, so switching Device traffic on or off doesn't restyle every marker.
+  const dots = s.attackers.filter((a) => attacksOn && a.lat != null && !(hideScanners && isScanner(a)))
+    .sort((a, b) => b.count - a.count).map((a) => ({
+      name: a.ip, ip: a.ip, iso: a.iso, count: a.count, tag: a.tag, place: placeOf(a), services: a.services.join(", "),
+      value: [a.lon, a.lat, a.count], size: 5 + Math.min(16, Math.sqrt(a.count) * 1.4),
+      itemStyle: {color: isScanner(a) ? SCANNER_COLOR : ATTACK_COLOR, borderColor: "rgba(10,17,34,0.85)", borderWidth: 1}}));
   tChart.setOption({
     geo: {regions: (attacksOn ? s.countries : []).map((c) => ({name: MAP_NAMES[c.country] || c.country,
       itemStyle: {areaColor: `rgba(244,63,94,${(0.12 + 0.5 * c.count / max).toFixed(2)})`, borderColor: "#7f1d3a"}}))},
     series: [
-      {id: "attackers", data: s.attackers.filter((a) => attacksOn && a.lat != null && !(hideScanners && isScanner(a))).map((a) => ({
-        name: a.ip, ip: a.ip, iso: a.iso, count: a.count, tag: a.tag, place: placeOf(a), services: a.services.join(", "),
-        value: [a.lon, a.lat, a.count], size: 5 + Math.min(16, Math.sqrt(a.count) * 1.4),
-        itemStyle: {color: isScanner(a) ? SCANNER_COLOR : ATTACK_COLOR, shadowBlur: isScanner(a) || (attacksOn && typeof showTraffic === "function" && showTraffic()) ? 0 : 10,
-          shadowColor: isScanner(a) ? SCANNER_COLOR : ATTACK_COLOR}}))},
+      {id: "attackers", data: dots.slice(0, RIPPLE_MAX)},
+      {id: "attackersQuiet", data: dots.slice(RIPPLE_MAX)},
       {id: "home", data: home ? [{value: home, place: [s.home.city, s.home.country].filter(Boolean).join(", ") + (s.public_ip ? ` · ${s.public_ip}` : "")}] : []},
     ],
   });

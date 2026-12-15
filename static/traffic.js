@@ -100,8 +100,7 @@ function updateTrafficLayer() {
   const max = Math.max(1, ...dests.map((d) => d.count));
   tChart.setOption({series: [{id: "dests", data: dests.map((d) => ({
     name: d.ip, d, value: [d.lon, d.lat, d.count], size: 4 + 12 * Math.sqrt(d.count / max),
-    itemStyle: {color: d.bad ? "#f43f5e" : "#2dd4bf", opacity: d.bad ? 1 : 0.85, borderColor: "#0a1122", borderWidth: 1,
-      shadowBlur: showAttacks() ? 0 : d.bad ? 12 : 6, shadowColor: d.bad ? "#f43f5e" : "#2dd4bf"}}))}]});
+    itemStyle: {color: d.bad ? "#f43f5e" : "#2dd4bf", opacity: d.bad ? 1 : 0.85, borderColor: "#0a1122", borderWidth: 1}}))}]});
   if (!showTraffic()) { flowArcs = []; drawFlowArcs(true); }
   if (typeof updateCountryLabels === "function") updateCountryLabels();
 }
