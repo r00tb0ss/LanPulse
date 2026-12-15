@@ -1151,6 +1151,19 @@ function renderThreatSettings(body) {
           LanPulse learns it from its own scans and warns if anything else claims to be the router.
           ${settings.local.gateway_mac ? `<button class="linkbtn" id="bRelearnGw">Learn it again</button> (only after replacing or resetting the router)` : ""}</div>
       </div></div>
+    <div class="chan"><div class="chan-head"><i class="fa-solid fa-burst ci"></i><div class="txt"><b>Detect exploit attempts and floods</b>
+      <small>Checks the first packets of each connection that reaches this server for well-known exploits, watches this server's
+      packet counters for floods, and looks for attack waves and devices flooding out in your router's log. Never changes scans.</small></div>
+      <label class="switch"><input type="checkbox" id="x_enabled" ${(settings.exploits || {}).enabled !== false ? "checked" : ""}><span></span></label></div>
+      <div class="chan-fields">
+        <label class="full check"><input type="checkbox" id="x_inspect" ${(settings.exploits || {}).inspect !== false ? "checked" : ""}>
+          Check traffic for exploits (unencrypted ports only; restart LanPulse after changing)</label>
+        <label>Flood alert after (small packets / s)<input id="x_pps" type="number" min="1000" value="${esc((settings.exploits || {}).flood_pps || 5000)}"></label>
+        <label>Internet wave after (attempts / min)<input id="x_wan" type="number" min="100" value="${esc((settings.exploits || {}).wan_per_min || 600)}"></label>
+        <label>Device flooding out after (connections / min)<input id="x_out" type="number" min="200" value="${esc((settings.exploits || {}).out_per_min || 1500)}"></label>
+        <div class="full muted" style="font-size:12px">LanPulse's own traffic, devices marked "allowed to scan", the IPs under
+          "Never flag" above and attacks aimed at a honeypot are never flagged.</div>
+      </div></div>
     <div class="chan"><div class="chan-head"><i class="fa-solid fa-route ci"></i><div class="txt"><b>Port forwards</b>
       <small>Tell LanPulse which device each forwarded port reaches, so attacks are matched to it.</small></div></div>
       <div class="chan-fields" style="grid-template-columns:1fr" id="fwRows">
@@ -1195,6 +1208,10 @@ function collectThreatSettings() {
   if ($("l_dhcp")) settings.local.dhcp_check = $("l_dhcp").checked;
   if ($("l_dhcpprobe")) settings.local.dhcp_probe = $("l_dhcpprobe").checked;
   if ($("l_dhcpok")) settings.local.dhcp_servers = $("l_dhcpok").value.split(/[\s,]+/).filter(Boolean);
+  if ($("x_enabled")) {
+    settings.exploits = Object.assign(settings.exploits || {}, {enabled: $("x_enabled").checked, inspect: $("x_inspect").checked,
+      flood_pps: $("x_pps").value, wan_per_min: $("x_wan").value, out_per_min: $("x_out").value});
+  }
   t.enabled = $("t_enabled").checked;
   t.syslog_port = $("t_port").value;
   t.burst_threshold = $("t_burst").value;

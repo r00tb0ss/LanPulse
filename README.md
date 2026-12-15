@@ -36,6 +36,7 @@ Licensed under **GPL-2.0-or-later**. Runs on Ubuntu, Debian or a 64-bit Raspberr
 - **Four map views**, opening on **Topology** (internet, gateway, switches, access points, then the devices on each, with Wi-Fi signal, SSIDs, ports and VLAN zones; UniFi is read automatically, compatible routers and switches can provide read-only SNMP v2c / LLDP neighbour and port data, and manual connections remain available as a fallback; exports to SVG, PNG, draw.io and CSV) plus rings, tiles and a sortable table. Virtual machines are drawn under their host, devices behind a non-UniFi access point or switch hang under it, switches and access points can be dragged, and the toolbar bars can be reordered
 - **Hypervisor-aware topology**: optional read-only Proxmox VE and VMware ESXi / vCenter inventory, matching guest virtual NIC MACs to discovered devices; VM power state and guest OS are shown where VMware reports them. VMware supports standalone ESXi without requiring vCenter; its optional pyVmomi SDK is installed on Python 3.10+ and never blocks the core install. API-confirmed guest links are marked high confidence; ambiguous host mappings are left unresolved.
 - **Inside-the-LAN detection**: network sweeps (nmap/Fing), TCP port scans and host-discovery sweeps against other LAN hosts, router impersonation (ARP spoofing), IP conflicts, port scans against the LanPulse server, and any LAN device touching a honeypot, listed under **Network > Activity > Security**
+- **Exploit and flood detection**: well-known exploits (Log4Shell, Shellshock, the router and camera exploits IoT botnets use, EternalBlue, Redis and Docker takeovers, download-and-run commands, SQL and command injection) in traffic reaching the LanPulse server, floods (SYN, UDP, ping, amplification) against it, attack waves on your internet line, and devices flooding out as part of a botnet, under **Threats > Exploits and floods**. It only reads: scans and the inside-the-LAN detection are unchanged
 - **Smart detection**: each device is fingerprinted (what it is and what it does, with a confidence level and every clue behind it), LanPulse learns each device's normal destinations, ports, DNS names, hours and volume, and flags big departures after a learning period. Related warnings about one device are grouped into a scored **incident** with its evidence; **Explain with AI** can summarise it. Detection is rule- and statistics-based, and LanPulse never blocks anything by itself
 - **Per-device alert mute**: silence a device that is noisy on purpose (a honeypot, say) while LanPulse keeps scanning it and recording everything
 - **One-click blocking** of attackers on your UniFi gateway (UDM, UDM Pro, UCG) through an IP group
@@ -248,6 +249,35 @@ LanPulse watches ARP traffic (which every device broadcasts) and connections to 
 LanPulse also watches the TCP SYN traffic it can see for port scans against other LAN hosts and TCP host-discovery
 sweeps. These are listed under **Network > Activity > Security** with severity, source, target and time. Reserved and
 documentation address ranges are never counted as LAN targets.
+
+## Exploit attempts and floods
+
+**Threats > Exploits and floods** lists attacks that try to break into a device or knock it offline:
+
+- **Exploit attempts.** The first few data packets of each connection that reaches the LanPulse server are checked
+  against a short list of well-known exploits: Log4Shell, Shellshock, Spring4Shell, OGNL (Struts / Confluence),
+  WebLogic, F5, Citrix and Exchange exploits, the router, DVR and camera exploits IoT botnets spread with (GPON,
+  Huawei HG532, Realtek, Netgear, D-Link, Hikvision, Zyxel, JAWS), MS08-067, EternalBlue and DoublePulsar, Meterpreter-style
+  payload stages sent to a machine that was just exploited, Redis and Docker API
+  takeovers, ADB shells, PHP exploits, path traversal, SQL and command injection, and botnet download-and-run commands.
+  Encrypted ports (HTTPS, SSH...) can't be read and are skipped.
+- **Your router's IPS.** IPS hits that are exploits or DoS attacks are listed here too (no second alert).
+- **Floods against the server.** Its own kernel counters are read every 5 seconds (small-packet rate, SYN cookies,
+  queue overflows, UDP to closed ports, ping requests). Only when they jump does LanPulse take a 2-second capture to
+  name the flood (SYN, UDP, ping, fragments, DNS/NTP/SSDP/Memcached amplification) and its sources.
+- **Attack waves on your internet line.** A minute in the router log with far more attempts than usual from many
+  addresses at once (one loud address is the existing burst alert).
+- **A device flooding out.** One of your devices opening connections to one internet address at a rate no normal
+  program does, from the router's outbound log: what a device recruited into a botnet does during a DDoS. Such devices
+  also become a scored incident.
+
+On a switched network the server only sees traffic addressed to it: an attack from one of your devices on another
+(a Kali VM against a Windows VM, say) never reaches LanPulse or the router, and the card warns you about that. To check
+traffic between all your devices, mirror a switch port to the LanPulse server. Traffic between VMs on one Proxmox host
+never reaches the switch at all: run `sh tools/proxmox-mirror.sh start <LanPulse VMID>` on the Proxmox host to copy it
+to LanPulse (copies only; `stop` undoes it). LanPulse's own traffic (its
+scans, a remote Greenbone), devices marked "allowed to scan", the "Never flag" IPs and attacks on a honeypot are never
+flagged. Thresholds and an on/off switch are in Settings > Threats; the alert is "Exploit attempts and floods".
 
 **Router impersonation.** LanPulse learns your router's hardware address from its own scans (never from traffic it
 overhears, which an attacker could send first) and then checks it on every sweep, in ARP traffic it sees, and in this

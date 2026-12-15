@@ -435,6 +435,24 @@ pre.code{margin:0;font:12px/1.5 var(--mono);background:var(--bg);border:1px soli
 .lrow .lwho{font-size:12.5px;color:var(--muted)}.lrow .mono{font-family:var(--mono)}
 .lrow time{font:11px var(--mono);color:var(--dim);white-space:nowrap}
 #tLocalCard h4 i{margin-right:4px}
+#tExploitCard h4 i{margin-right:4px}
+.ex-tag{font:10.5px var(--mono);padding:1px 6px;border-radius:6px;background:rgba(251,146,60,.14);color:#fdba74;margin-left:4px}
+.ex-kind{font-size:11.5px;margin-left:4px}
+.ex-count{font:11px var(--mono);margin-left:8px;padding:1px 7px;border-radius:999px;background:var(--panel2);color:var(--muted)}
+.ex-live{display:flex;gap:8px;align-items:center;flex-wrap:wrap;padding:9px 12px;border-radius:10px;font-size:13px;
+  border:1px solid rgba(244,63,94,.45);background:rgba(244,63,94,.10);animation:exPulse 2s ease-in-out infinite}
+.ex-live i{color:#f43f5e}
+@keyframes exPulse{50%{background:rgba(244,63,94,.18)}}
+@media (prefers-reduced-motion:reduce){.ex-live{animation:none}}
+.ex-ips{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:10px;margin-top:8px}
+.ex-ips h5{margin:4px 0 6px;font-size:12px;color:var(--muted);font-weight:600}.ex-ips h5 i{margin-right:6px;color:#a78bfa}
+.ex-sig{display:flex;justify-content:space-between;gap:10px;font-size:12.5px;padding:3px 0;border-bottom:1px dashed var(--border)}
+.ex-sig span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.ex-sig b{font-family:var(--mono);font-weight:600}
+.ex-sees .ex-on{color:#4ade80}.ex-sees .ex-off{color:var(--dim);font-size:8px;vertical-align:middle}
+.ex-blind{display:flex;gap:10px;align-items:flex-start;margin-top:10px;padding:10px 12px;border-radius:10px;font-size:12.5px;line-height:1.45;
+  border:1px solid rgba(251,191,36,.4);background:rgba(251,191,36,.08)}
+.ex-blind>i{color:#fbbf24;margin-top:3px}.ex-blind .muted{display:block;margin-top:4px}
+.ex-blind code{font-family:var(--mono);font-size:11.5px}
 .chk-line{display:flex;gap:8px;align-items:flex-start;font-size:12.5px;color:var(--muted);margin-top:10px}
 .chk-line input{margin-top:2px;accent-color:var(--accent2)}
 

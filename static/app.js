@@ -574,6 +574,7 @@ const RULES = [
   ["new_port", "New open port", "Alert when a device starts offering a service it didn't have before."],
   ["security", "Security warning", "Alert when a scan finds a high-risk service such as Telnet or VNC."],
   ["local_threats", "Threats inside your network", "Alert when a LAN device scans the network, impersonates the router or touches a honeypot."],
+  ["exploits", "Exploit attempts and floods", "Alert when an exploit is sent to or from a device, or a flood (DoS/DDoS) hits this server, a device or your internet line."],
   ["attacks", "Attacks from the internet", "Alert when an attack gets through to a LAN device, or one IP makes a burst of attempts."],
   ["incidents", "Incidents", "One alert when several warnings about the same device add up to a high score, or when a device behaves far from its normal pattern."],
 ];
@@ -948,6 +949,7 @@ function connect() {
     else if (msg.type === "threat_summary") onThreatSummary(msg);
     else if (msg.type === "local_threat") addLocalEvent(msg.event);
     else if (msg.type === "local_summary") onLocalSummary(msg);
+    else if (msg.type === "exploit_event" && typeof addExploitEvent === "function") addExploitEvent(msg.event);
     else if (msg.type === "flows" && typeof onFlows === "function") onFlows(msg);
     else if (msg.type === "dns" && typeof onDnsLive === "function") onDnsLive(msg);
     else if (msg.type === "services" && typeof onServicesLive === "function") onServicesLive(msg);
