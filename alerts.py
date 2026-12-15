@@ -29,6 +29,7 @@ DEFAULT_SETTINGS = {
         "security": True,          # a new high-severity security warning appears
         "attacks": True,           # an attack gets through to a LAN device, or one IP hammers you
         "local_threats": True,     # a LAN device scans, spoofs the router or touches a honeypot
+        "exploits": True,          # an exploit attempt or a flood (DoS/DDoS) against or from a device
         "compromise": True,        # a LAN device connects out to a known botnet C2 (likely infected)
         "anomaly": True,           # a device behaves unusually (new outbound region, traffic spike)
         "dns_threats": True,       # a device looks up a known malware domain
@@ -50,6 +51,8 @@ DEFAULT_SETTINGS = {
                 "syslog_from": [], "syslog_any": False, "auto_intel": True},
     "local": {"enabled": True, "sweep_threshold": 40, "scan_threshold": 20, "scan_host_threshold": 30, "lateral_threshold": 5, "ignore": [],
               "dhcp_check": True, "dhcp_probe": False, "dhcp_servers": [], "gateway_mac": ""},
+    # Exploit attempts and floods: own packet check (data packets only, encrypted ports skipped) + kernel counters
+    "exploits": {"enabled": True, "inspect": True, "flood_pps": 5000, "wan_per_min": 600, "out_per_min": 1500},
     "summary": {"enabled": False, "time": "08:00", "last_sent": ""},
     "unifi": {"host": "", "api_key": "", "username": "", "password": "", "site": "default",
               "group": "LanPulse Blocklist", "verify_tls": False},
@@ -612,6 +615,18 @@ def apply_update(current: dict, incoming: dict) -> dict:
             if f in sm:
                 try:
                     cur[f] = max(lo, min(hi, int(sm[f])))
+                except (TypeError, ValueError):
+                    pass
+    ex = incoming.get("exploits")
+    if isinstance(ex, dict):
+        cur = new.setdefault("exploits", copy.deepcopy(DEFAULT_SETTINGS["exploits"]))
+        for f in ("enabled", "inspect"):
+            if f in ex:
+                cur[f] = bool(ex[f])
+        for f, lo, hi in (("flood_pps", 1000, 1000000), ("wan_per_min", 100, 1000000), ("out_per_min", 200, 1000000)):
+            if f in ex:
+                try:
+                    cur[f] = max(lo, min(hi, int(ex[f])))
                 except (TypeError, ValueError):
                     pass
     ai = incoming.get("ai")

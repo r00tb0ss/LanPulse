@@ -13,6 +13,7 @@ previous warning into one incident:
   * dns       the device looked up a known malware domain
   * traffic   the device connected to a known botnet C2 or to an address that attacked you
   * file      a file captured from the device (a honeypot session started by a LAN device)
+  * attack    the device sent an exploit, or took part in a flood (exploitwatch.py)
 
 Each incident gets a 0-100 score from fixed weights: the strongest warning of each kind counts in full, repeats of
 the same kind add a little, and each *different* kind adds a corroboration bonus (two independent sources agreeing
@@ -43,12 +44,13 @@ LOOKBACK = 7 * 86400           # first run: pick up the last week's warnings
 # weight of each warning (0-100 scale). Anomalies carry their own score from baseline.py.
 LAN_WEIGHTS = {"honeypot": 45, "lateral": 40, "arp_spoof": 50, "rogue_dhcp": 40, "ips": 35, "port_scan": 30,
                "arp_sweep": 20, "tcp_sweep": 20, "ip_conflict": 10, "router_changed": 10}
+ATTACK_WEIGHTS = {"exploit": 45, "flood_out": 50}
 WEIGHTS = {"c2": 60, "attacker": 35, "malware_dns": 45, "malware_dns_blocked": 25, "file": 50, "honeypot_hit": 45}
 # What still counts for a honeypot. Its internet traffic is the attackers' (payload fetches, C2 lookups, the router's
 # IPS flagging those fetches), so anomalies, malware DNS, bad destinations, IPS hits and captured files from it are
 # lure, not evidence. A honeypot reaching your *other* devices is different: that is an attacker breaking out of it.
 HONEYPOT_KEEP = {"lateral", "port_scan", "arp_sweep", "tcp_sweep", "arp_spoof", "rogue_dhcp", "honeypot", "honeypot_hit",
-                 "ip_conflict", "router_changed"}
+                 "ip_conflict", "router_changed", "exploit"}
 BONUS = 10                     # per additional independent kind of evidence
 BANDS = ((80, "critical"), (60, "high"), (35, "medium"), (0, "low"))
 BAND_RANK = {"low": 0, "medium": 1, "high": 2, "critical": 3}
@@ -65,7 +67,16 @@ SCHEMA = [
 ]
 
 SOURCE_LABEL = {"anomaly": "Unusual behaviour", "lan": "Inside-network detection", "honeypot": "Honeypot",
-                "dns": "Malware DNS lookup", "traffic": "Bad destination", "file": "Captured file"}
+                "dns": "Malware DNS lookup", "traffic": "Bad destination", "file": "Captured file",
+                "attack": "Exploit or flood sent"}
+
+
+def _lan(ip) -> bool:
+    try:
+        import ipaddress
+        return ipaddress.ip_address(str(ip or "")).is_private
+    except ValueError:
+        return False
 
 
 def band(score: int) -> str:
@@ -153,6 +164,17 @@ class Triage:
             out.append({"dev": d["id"], "t": s["t"], "source": "file", "kind": "file",
                         "text": f"Sent {s['files']} file{'s' if s['files'] != 1 else ''} to a honeypot sensor "
                                 f"(session {s['id']})", "weight": WEIGHTS["file"], "ref": f"file:{s['id']}"})
+        for ev in self.e.read_exploit_events(since, until):
+            if ev["kind"] not in ATTACK_WEIGHTS:
+                continue                   # floods *against* a device are not evidence about the device itself
+            d = self.e.device_by_ip(ev["src"])
+            if not d or d.get("is_self") or d.get("scans_ok"):
+                continue
+            if fingerprint.honeypot_reason(d) and not (ev["kind"] == "exploit" and _lan(ev.get("dst"))):
+                continue                   # a honeypot attacking the internet is lure; attacking your LAN is a breakout
+            out.append({"dev": d["id"], "t": ev["t"], "source": "attack", "kind": ev["kind"],
+                        "text": ev.get("detail") or ev.get("title") or ev["kind"], "weight": ATTACK_WEIGHTS[ev["kind"]],
+                        "ref": f"attack:{ev['t']:.3f}:{ev['kind']}:{ev.get('rule')}:{ev['src']}:{ev.get('dst')}"})
         if getattr(self.e, "demo", False):
             out += [s for s in self.e.demo_signals() if since <= s["t"] < until]
         return sorted(out, key=lambda s: s["t"])
@@ -385,6 +407,12 @@ def suggestions(inc: dict, d: dict) -> list[dict]:
             "mark the device as allowed to scan in its settings; if not, take it off the network and check it.")
     if "arp_spoof" in kinds or "rogue_dhcp" in kinds:
         add(f"{name} may be trying to intercept traffic. Unplug it, then check your router's DHCP and ARP tables.")
+    if "flood_out" in kinds:
+        add(f"Disconnect {name} from the network: it flooded an internet address the way botnet members do in a "
+            "DDoS. Reset it to factory settings, update its firmware and change its password before reconnecting it.")
+    if "exploit" in kinds:
+        add(f"{name} sent exploit attacks to other devices. Unless it is a security tool you run (then mark it as "
+            "allowed to scan), it is probably infected: take it off the network and check it.")
     if "file" in kinds:
         add("Open the captured file in the Honeypot tab's malware analysis before doing anything else with it.")
     if "port" in kinds:

@@ -128,6 +128,10 @@ class SmartDetect:
                                  "WHERE t >= ? AND t < ? ORDER BY t LIMIT 5000", (since, until)).fetchall()
         return [dict(zip(keys, r)) for r in rows]
 
+    def read_exploit_events(self, since: float, until: float) -> list[dict]:
+        ex = getattr(self.nm, "exploits", None)
+        return ex.read_since(since, until) if ex else []
+
     def read_honeypot_hits(self, since: float, until: float) -> list[dict]:
         hp = getattr(self.nm, "honeypot", None)
         if not hp:
