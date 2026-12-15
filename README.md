@@ -257,7 +257,8 @@ documentation address ranges are never counted as LAN targets.
 - **Exploit attempts.** The first few data packets of each connection that reaches the LanPulse server are checked
   against a short list of well-known exploits: Log4Shell, Shellshock, Spring4Shell, OGNL (Struts / Confluence),
   WebLogic, F5, Citrix and Exchange exploits, the router, DVR and camera exploits IoT botnets spread with (GPON,
-  Huawei HG532, Realtek, Netgear, D-Link, Hikvision, Zyxel, JAWS), EternalBlue and DoublePulsar, Redis and Docker API
+  Huawei HG532, Realtek, Netgear, D-Link, Hikvision, Zyxel, JAWS), MS08-067, EternalBlue and DoublePulsar, Meterpreter-style
+  payload stages sent to a machine that was just exploited, Redis and Docker API
   takeovers, ADB shells, PHP exploits, path traversal, SQL and command injection, and botnet download-and-run commands.
   Encrypted ports (HTTPS, SSH...) can't be read and are skipped.
 - **Your router's IPS.** IPS hits that are exploits or DoS attacks are listed here too (no second alert).
@@ -270,8 +271,11 @@ documentation address ranges are never counted as LAN targets.
   program does, from the router's outbound log: what a device recruited into a botnet does during a DDoS. Such devices
   also become a scored incident.
 
-On a switched network the server only sees traffic addressed to it. To check traffic between all your devices,
-mirror your router's switch port to the LanPulse server; the card shows which it sees. LanPulse's own traffic (its
+On a switched network the server only sees traffic addressed to it: an attack from one of your devices on another
+(a Kali VM against a Windows VM, say) never reaches LanPulse or the router, and the card warns you about that. To check
+traffic between all your devices, mirror a switch port to the LanPulse server. Traffic between VMs on one Proxmox host
+never reaches the switch at all: run `sh tools/proxmox-mirror.sh start <LanPulse VMID>` on the Proxmox host to copy it
+to LanPulse (copies only; `stop` undoes it). LanPulse's own traffic (its
 scans, a remote Greenbone), devices marked "allowed to scan", the "Never flag" IPs and attacks on a honeypot are never
 flagged. Thresholds and an on/off switch are in Settings > Threats; the alert is "Exploit attempts and floods".
 
