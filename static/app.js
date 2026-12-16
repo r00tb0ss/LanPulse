@@ -902,6 +902,34 @@ function toast(msg) {
   clearTimeout(toastTimer); toastTimer = setTimeout(() => el.classList.remove("show"), 2600);
 }
 
+/* Copy text to the clipboard. navigator.clipboard only exists on HTTPS or
+   localhost, so on plain http://<lan-ip> (how most people open LanPulse) it is
+   undefined. Fall back to the older execCommand("copy") on a hidden textarea,
+   which works over http in Chrome, Firefox and Safari on desktop and phones.
+   Call it straight from the click handler (before any await) so the browser
+   still counts it as a user action. Resolves true when the text was copied. */
+function copyLegacy(text) {
+  const ta = document.createElement("textarea");
+  ta.value = text;
+  ta.setAttribute("readonly", "");               // no on-screen keyboard on phones
+  ta.style.cssText = "position:fixed;top:0;left:0;width:1px;height:1px;padding:0;border:0;opacity:0;font-size:16px";
+  const prev = document.activeElement;
+  document.body.appendChild(ta);
+  ta.focus({preventScroll: true}); ta.select(); ta.setSelectionRange(0, text.length);
+  let ok = false;
+  try { ok = document.execCommand("copy"); } catch (_) { ok = false; }
+  ta.remove();
+  if (prev && prev.focus) try { prev.focus({preventScroll: true}); } catch (_) {}
+  return ok;
+}
+function copyToClipboard(text) {
+  text = String(text ?? "");
+  if (navigator.clipboard && window.isSecureContext) {
+    return navigator.clipboard.writeText(text).then(() => true, () => copyLegacy(text));
+  }
+  return Promise.resolve(copyLegacy(text));
+}
+
 /* ------------------------------------------------------------ live data */
 let bootVersion = "";
 
