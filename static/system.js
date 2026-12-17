@@ -214,8 +214,8 @@ function wireCaBlock() {
   const b = $("sy_ca_copy");
   if (!b) return;
   b.onclick = async () => {
-    try { await navigator.clipboard.writeText($("sy_ca_fp").textContent.trim()); toast("Fingerprint copied"); }
-    catch (_) { toast("Select the fingerprint and copy it"); }
+    if (await copyToClipboard($("sy_ca_fp").textContent.trim())) toast("Fingerprint copied");
+    else toast("Select the fingerprint and copy it");
   };
 }
 

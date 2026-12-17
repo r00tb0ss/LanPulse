@@ -1088,13 +1088,14 @@ function renderIpPanel(d) {
 
 function copyText(el) {
   const text = el.value ?? el.textContent;
-  const done = () => toast("Copied");
-  const fallback = () => {
-    const range = document.createRange(); range.selectNodeContents(el);
-    const sel = getSelection(); sel.removeAllRanges(); sel.addRange(range);
-    toast("Selected. Press Ctrl+C to copy");
-  };
-  if (navigator.clipboard) navigator.clipboard.writeText(text).then(done, fallback); else fallback();
+  copyToClipboard(text).then((ok) => {
+    if (ok) { toast("Copied"); return; }
+    if (el instanceof Node) {
+      if (el.select) el.select();
+      else { const range = document.createRange(); range.selectNodeContents(el); const sel = getSelection(); sel.removeAllRanges(); sel.addRange(range); }
+      toast("Selected. Copy it from your browser's menu");
+    } else toast("This browser blocked copying");
+  });
 }
 
 function goDevice(id) {
