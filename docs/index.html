@@ -216,9 +216,44 @@
         <li><b>Attacker intelligence</b> — geo, network owner, reputation, Tor and known-malware lookups per IP.</li>
         <li><b>Grouped threat activity</b> — repeated detections can be expanded to inspect the original events, keeping busy feeds readable without hiding evidence.</li>
         <li><b>One-click blocking</b> on a UniFi gateway.</li>
+        <li><b>Smooth in every browser</b> — attacker dots no longer flicker in Firefox and Brave.</li>
       </ul>
     </div>
     <figure class="shot"><img src="images/threats.png" alt="Threats dashboard: security score, attack stats, live world map and event feed"></figure>
+  </div>
+
+  <div class="feature">
+    <div class="ftext">
+      <span class="tag">EXPLOITS AND FLOODS</span>
+      <h3>Catch break-in attempts and DDoS, not just port knocks</h3>
+      <p><b>Threats &rarr; Exploits and floods</b> reads the first data packets of each connection that reaches LanPulse
+        and names well-known exploits in them. It also watches for floods and for your own devices joining one. It only
+        reads: nothing is blocked or changed.</p>
+      <ul>
+        <li><b>30 well-known exploits</b> — Log4Shell (obfuscated too), Shellshock, Spring4Shell, the router, DVR and camera exploits IoT botnets spread with, EternalBlue, DoublePulsar, MS08-067 and the Meterpreter stage that follows, Redis and Docker takeovers, SQL and command injection.</li>
+        <li><b>Floods</b> — SYN, UDP, ping, fragment and DNS/NTP/SSDP/Memcached amplification floods against the server, named with their sources, plus attack waves on your internet line from the router log.</li>
+        <li><b>A device flooding out</b> — one of your devices hammering one internet address, the way a botnet member does during a DDoS, becomes a scored incident.</li>
+        <li><b>Honest about what it can't see</b> — without a mirror port, attacks between two of your own devices never reach LanPulse, and the card says so in plain words.</li>
+      </ul>
+    </div>
+    <figure class="shot"><img src="images/exploits.png" alt="Exploits and floods card in demo mode: Log4Shell, router and EternalBlue exploit attempts, a SYN flood, an attack wave, a device flooding out, router IPS hits and the blind-spot warning"></figure>
+  </div>
+
+  <div class="feature">
+    <div class="ftext">
+      <span class="tag">SEE ALL TRAFFIC</span>
+      <h3>See attacks between your own devices</h3>
+      <p>A switch only sends LanPulse its own traffic, so a Kali VM attacking a Windows VM, or a hacked camera probing your
+        NAS, goes unseen. <b>Settings &rarr; See all traffic</b> tells you whether LanPulse is blind to that right now and
+        gets a switch mirror port set up.</p>
+      <ul>
+        <li><b>Steps for your network</b> — UniFi, Proxmox VMs, other managed switches (Cisco, EdgeSwitch, MikroTik, Netgear, TP-Link, HPE/Aruba) or no managed switch, picked from what LanPulse detects.</li>
+        <li><b>One-click UniFi mirror</b> — preview the one port that will change, then Apply. Unsafe ports are refused with the reason, and Undo puts the port back exactly as it was. Tested against a mocked UniFi controller so far, not yet a real switch.</li>
+        <li><b>Mirror card</b> — a second network card (a USB adapter works) receives the copies and is checked for exploits like the main one.</li>
+        <li><b>Proxmox</b> — VM-to-VM traffic never leaves the host; <code>tools/proxmox-mirror.sh</code> copies it to LanPulse.</li>
+      </ul>
+    </div>
+    <figure class="shot"><img src="images/see_all_traffic.png" alt="Settings, See all traffic: a preview of mirroring the uplink port to a spare SFP port on a UniFi switch, with Apply and Cancel"></figure>
   </div>
 
   <div class="feature">
@@ -231,12 +266,29 @@
       <ul>
         <li><b>Confirmed</b> findings from active checks (for example EternalBlue / MS17-010), ranked above version guesses.</li>
         <li>CISA <b>Known Exploited Vulnerabilities</b> and <b>Metasploit &amp; Exploit-DB</b> cross-referenced per CVE.</li>
+        <li><b>Only modules that exist</b> — every Metasploit module is checked against Rapid7's current module list and links to its source on GitHub. Recently changed modules are marked <b>new</b>, with a reminder to run <code>msfupdate</code>.</li>
         <li>Metasploit coverage includes exploit and auxiliary modules, recovers CVEs from OpenVAS finding text when references are missing, and maps selected confirmed findings without CVEs. Counts show distinct module names, not just CVEs; auxiliary scanners are not presented as exploits.</li>
         <li><b>Every source shown</b> — duplicate CVE/port findings are merged and labelled with each source that reported them: NVD matching, nmap NSE, OpenVAS, Vulners and LanPulse signatures.</li>
         <li>Non-intrusive: nothing is exploited, and confirmed flaws raise the Risk Profile score.</li>
       </ul>
     </div>
     <figure class="shot"><img src="images/vulns.png" alt="Vulnerabilities view with a confirmed EternalBlue finding ranked first, then actively exploited CVEs"></figure>
+  </div>
+
+  <div class="feature">
+    <div class="ftext">
+      <span class="tag">NEW EXPLOITS</span>
+      <h3>A daily list of new exploits, matched to your devices</h3>
+      <p><b>Vulns &rarr; New exploits</b> downloads what was added to Metasploit, Exploit-DB, CISA's Known Exploited
+        Vulnerabilities list and NVD (new CVEs with public exploit code) once a day, and shows which ones concern your
+        devices.</p>
+      <ul>
+        <li><b>Matched to your network</b> — <i>affects</i> (already found on the device), <i>runs it</i> (the device runs that software), <i>targets</i> (the exploit names its Windows version) and <i>mentions</i>.</li>
+        <li>A new match goes on the device's timeline and sends one alert. The first download only sets the baseline.</li>
+        <li><b>Nothing made up</b> — every entry links to its source; titles and dates come from the sources, not from AI.</li>
+      </ul>
+    </div>
+    <figure class="shot"><img src="images/exploit_feed.png" alt="Vulns, New exploits: the last 30 days of Metasploit modules and CISA known-exploited flaws, with 2 matches to your devices"></figure>
   </div>
 
   <div class="feature">
@@ -249,6 +301,7 @@
       <ul>
         <li><b>One-click install</b> from Settings &rarr; Scanner, with live progress. Needs about 4&nbsp;GB RAM and 15&nbsp;GB free disk (8&nbsp;GB / 40&nbsp;GB recommended); the first feed load takes 30&ndash;90 minutes.</li>
         <li>Scan one device or all online devices, or rescan weekly. Results land in <b>Vulnerabilities &rarr; Findings</b>; high-quality detections are marked <b>Confirmed</b>, and lower-confidence results are kept and labelled rather than dropped. The complete result set is imported.</li>
+        <li><b>No false "0 findings"</b> — targets use Greenbone's Consider Alive setting, so Windows hosts that block ping are really scanned, and a scan that never reached a host says so instead of reporting it clean.</li>
         <li><b>Remote Greenbone (experimental)</b> — run the scanner on a separate Linux host. LanPulse connects over SSH with a key it makes and a host fingerprint you trust explicitly, and reaches the scanner through a tunnel, never exposed.</li>
         <li>Curated signatures for classic lab flaws (vsftpd 2.3.4 backdoor, UnrealIRCd, distccd, Samba usermap, Java RMI and more) plus nmap <b>vulners</b> CVE lookups.</li>
       </ul>
@@ -292,6 +345,7 @@
       <ul>
         <li><b>Optional Ghidra deep analysis</b>: install it from Settings → Ghidra. It needs about 4 GB of memory, and Java is installed if missing. You get the functions worth a look with their decompiled C, kernel calls named on every Linux processor, and Windows injection and download APIs flagged.</li>
         <li><b>Mirai string tables decrypted</b>: the C2 domain, ports and kill list hidden in the bot are recovered and listed as indicators.</li>
+        <li><b>Families beyond Mirai</b>: Gafgyt, Mozi, Hajime, XorDDoS, BillGates, Outlaw, RedTail, Diicot, TeamTNT, IRC bots, miners, reverse shells and web shells are named from published markers, and the router, camera and server exploits they carry are named with their CVE. Strings hidden with XOR, added keys or shifted letters are decoded first.</li>
         <li><b>Go and Rust made readable</b>: function names are recovered from stripped Go binaries, even when a bot hides the table. Library code is filtered out, and UPX-packed files are unpacked first.</li>
         <li><b>Investigate step by step</b>: your own AI model works through the Ghidra results with read-only tools and shows every step. It never runs the sample or code it writes.</li>
         <li><b>Dropper scripts decoded</b>: joined variables, base64, hex, escapes, reversed or ROT13 text and per-processor loops are undone by reading the text. You see what each script downloads and the bot builds it fetches for each processor.</li>
@@ -359,6 +413,9 @@
     <div class="card"><div class="ic">⚠</div><h4>Compromised-device detection</h4><p>Flags any device that connects out to a known botnet command-and-control server (abuse.ch Feodo Tracker) — the strongest sign a device is infected.</p></div>
     <div class="card"><div class="ic">📈</div><h4>Smart detection</h4><p>Fingerprints each device (what it is, how sure, and every clue), learns its normal destinations, ports, DNS names, hours and volume, and flags big departures. Rule- and statistics-based, so every flag says why.</p></div>
     <div class="card"><div class="ic">🧩</div><h4>Incidents</h4><p>Related warnings about one device are grouped into one scored incident with its evidence, and one alert. Explain with AI summarises it; LanPulse never blocks anything by itself.</p></div>
+    <div class="card"><div class="ic">💥</div><h4>Exploit and flood detection</h4><p>Names well-known exploits in traffic reaching LanPulse, floods against it, attack waves on your internet line and devices flooding out as part of a botnet.</p></div>
+    <div class="card"><div class="ic">👁</div><h4>See all traffic</h4><p>Says whether LanPulse can see traffic between your other devices, with mirror-port steps per switch type and a previewed, undoable one-click mirror on UniFi.</p></div>
+    <div class="card"><div class="ic">⚡</div><h4>New exploits feed</h4><p>A daily list from Metasploit, Exploit-DB, CISA KEV and NVD, each entry linked to its source and checked against your devices.</p></div>
     <div class="card"><div class="ic">🛡</div><h4>Inside-network threats</h4><p>Detects ARP spoofing, rogue DHCP servers, network sweeps and port scans against other LAN hosts — and catches a replaced or impersonated router.</p></div>
     <div class="card"><div class="ic">🌐</div><h4>DNS visibility (Pi-hole)</h4><p>Reads your Pi-hole query log and flags lookups of known-malware domains, per device.</p></div>
     <div class="card"><div class="ic">❤</div><h4>Service uptime</h4><p>HTTP, TCP and ping checks for the things you care about, with history and down/up alerts.</p></div>
@@ -372,7 +429,7 @@
     <div class="card"><div class="ic">✅</div><h4>Confirmed vulnerabilities</h4><p>Safe active checks prove flaws that version matching misses, like missing SMB patches on old Windows.</p></div>
     <div class="card"><div class="ic">🤖</div><h4>AI analyst (bring your own)</h4><p>Ask questions in plain language with Ollama, an OpenAI-compatible server or Anthropic. Read-only, grounded in your data.</p></div>
     <div class="card"><div class="ic">🔬</div><h4>OpenVAS scanning</h4><p>Install and run Greenbone's vulnerability scanner from Settings; findings merge into the Vulnerabilities tab.</p></div>
-    <div class="card"><div class="ic">🎯</div><h4>Metasploit module intelligence</h4><p>Counts distinct exploit and auxiliary modules, recovers missing CVE references from OpenVAS finding text, and maps selected confirmed findings. LanPulse prepares reviewable hand-off commands; it never runs modules.</p></div>
+    <div class="card"><div class="ic">🎯</div><h4>Metasploit module intelligence</h4><p>Only suggests modules that exist in Metasploit's current list, each linked to its source. Counts distinct exploit and auxiliary modules, recovers missing CVE references from OpenVAS finding text, and maps selected confirmed findings. LanPulse prepares reviewable hand-off commands; it never runs modules.</p></div>
     <div class="card"><div class="ic">📊</div><h4>Honeypot score filters</h4><p>Filter captured sessions and malware samples by five score bands from Low (0–19) to Critical (80–100), and sort by newest or score to triage large collections.</p></div>
     <div class="card"><div class="ic">↔</div><h4>Lateral-movement detection</h4><p>Flags a device probing 5+ machines on admin ports within 10 minutes, including across VLANs.</p></div>
     <div class="card"><div class="ic">🧭</div><h4>Guided setup</h4><p>A first-run wizard walks through the router, alerts, scanning, honeypot and AI analyst.</p></div>

@@ -36,7 +36,9 @@ Licensed under **GPL-2.0-or-later**. Runs on Ubuntu, Debian or a 64-bit Raspberr
 - **Four map views**, opening on **Topology** (internet, gateway, switches, access points, then the devices on each, with Wi-Fi signal, SSIDs, ports and VLAN zones; UniFi is read automatically, compatible routers and switches can provide read-only SNMP v2c / LLDP neighbour and port data, and manual connections remain available as a fallback; exports to SVG, PNG, draw.io and CSV) plus rings, tiles and a sortable table. Virtual machines are drawn under their host, devices behind a non-UniFi access point or switch hang under it, switches and access points can be dragged, and the toolbar bars can be reordered
 - **Hypervisor-aware topology**: optional read-only Proxmox VE and VMware ESXi / vCenter inventory, matching guest virtual NIC MACs to discovered devices; VM power state and guest OS are shown where VMware reports them. VMware supports standalone ESXi without requiring vCenter; its optional pyVmomi SDK is installed on Python 3.10+ and never blocks the core install. API-confirmed guest links are marked high confidence; ambiguous host mappings are left unresolved.
 - **Inside-the-LAN detection**: network sweeps (nmap/Fing), TCP port scans and host-discovery sweeps against other LAN hosts, router impersonation (ARP spoofing), IP conflicts, port scans against the LanPulse server, and any LAN device touching a honeypot, listed under **Network > Activity > Security**
-- **Exploit and flood detection**: well-known exploits (Log4Shell, Shellshock, the router and camera exploits IoT botnets use, EternalBlue, Redis and Docker takeovers, download-and-run commands, SQL and command injection) in traffic reaching the LanPulse server, floods (SYN, UDP, ping, amplification) against it, attack waves on your internet line, and devices flooding out as part of a botnet, under **Threats > Exploits and floods**. It only reads: scans and the inside-the-LAN detection are unchanged
+- **Exploit and flood detection**: well-known exploits (Log4Shell, Shellshock, the router and camera exploits IoT botnets use, EternalBlue, Redis and Docker takeovers, download-and-run commands, SQL and command injection) in traffic reaching the LanPulse server, floods (SYN, UDP, ping, amplification) against it, attack waves on your internet line, and devices flooding out as part of a botnet, under **Threats > Exploits and floods**. It only reads: scans and the inside-the-LAN detection are unchanged. Without a mirror port it only sees attacks that reach the LanPulse server or cross your router, and the card says so
+- **See all traffic**: Settings > See all traffic says whether LanPulse can see traffic between your other devices, walks you through a switch mirror port for UniFi, Proxmox, other managed switches or no managed switch, and on a UniFi switch can set the mirror up for you with a preview, one changed port and an undo. A second network card (the **mirror card**) receives the copies
+- **New exploits feed**: Vulns > New exploits lists, once a day, what was added to Metasploit, Exploit-DB, CISA's Known Exploited Vulnerabilities list and NVD (CVEs with public exploit code), and marks the entries that match your devices. Every entry links to its source; nothing is written by AI
 - **Smart detection**: each device is fingerprinted (what it is and what it does, with a confidence level and every clue behind it), LanPulse learns each device's normal destinations, ports, DNS names, hours and volume, and flags big departures after a learning period. Related warnings about one device are grouped into a scored **incident** with its evidence; **Explain with AI** can summarise it. Detection is rule- and statistics-based, and LanPulse never blocks anything by itself
 - **Per-device alert mute**: silence a device that is noisy on purpose (a honeypot, say) while LanPulse keeps scanning it and recording everything
 - **One-click blocking** of attackers on your UniFi gateway (UDM, UDM Pro, UCG) through an IP group
@@ -50,8 +52,10 @@ Licensed under **GPL-2.0-or-later**. Runs on Ubuntu, Debian or a 64-bit Raspberr
 - **Optional Ghidra deep analysis** (off by default): install Ghidra from **Settings > Ghidra** and LanPulse can run its headless analyzer on captured Linux and Windows programs, one at a time or automatically for each new capture. Results live in **Honeypot > Artifacts > Deep analysis**, with Ghidra and AI analyst tabs and a printable per-file report: the processor, function count, functions worth a look (scored on the network and process calls, direct kernel calls, telling strings and XOR decoding they contain), decompiled C for the most suspicious ones, the text the code uses, and indicators found in it. Direct kernel calls in static binaries are named (full tables for ARM, AArch64, MIPS, x86, x86-64, PowerPC, SPARC and RISC-V). UPX-packed files are unpacked first, stripped Go programs get their function names back from the Go runtime's own table (even when a bot has altered its header to hide it), and standard-library code (Go, Rust, C++ runtime) is left out of the flagged list so the author's code stands out. Windows API calls typical of droppers and injectors are flagged too. A Mirai-style encrypted string table is found and decrypted when it uses a known scheme (classic Mirai XOR, or the seeded generator of the 2026 arm5 variant), so C2 domains hidden there show up as indicators. The AI malware analyst sees the same report, and its **Investigate step by step** mode lets the model browse Ghidra's results itself with read-only tools (functions, callers, strings, raw bytes, and LanPulse's fixed XOR, RC4, base64 and Mirai decryptors), with every step shown. Its reports are made of claims that cite their evidence, and LanPulse drops or downgrades any claim the evidence doesn't support. It never runs the sample or code the model writes, and it stops after 14 steps or 15 minutes. Programs built for a processor Ghidra can't load (such as ARCompact) are recognised up front and marked **CPU not supported**, and other Ghidra failures name their cause. Ghidra only reads the file; each run is a sandboxed systemd service with no network, no root powers, a 3 GB memory cap and a 20-minute limit, and the download is checked against a pinned SHA-256. Needs about 4 GB of memory, so it is not offered on small boards.
 - **AI Attack Intelligence**: adds a separate behavioral assessment to detailed honeypot sessions, distinguishing automation signals from AI-related text indicators, with a score, confidence and evidence. AI-related text is not treated as proof that an attacker used AI; it does not change the existing danger score or automatically block anyone. Requires command/session telemetry such as Cowrie.
 - **Shell-script and archive analysis**: obfuscated shell scripts (and typed honeypot commands) are rewritten by reading alone, undoing joined variables, per-processor loops, base64, hex, escapes, reversed or ROT13 text, `${IFS}` and quoted command names, and LanPulse lists what each script downloads and the program names it fetches for each processor. Captured zip, tar, gzip, bzip2 and xz archives are unpacked in memory (zip-bomb safe: 200 files, 64 MB, three levels and 15 seconds at most) and every file inside is analysed and kept as its own sample, so it gets YARA and Ghidra too. Cut-off or damaged gzip, bzip2 and xz captures are still analysed as far as they unpack and are marked **Partial**. Well-known installer scripts are recognised so they don't score like malware. Nothing is ever run or written to disk.
+- **Malware families and exploits named**: captured files are named as Mirai (including forks that hide their strings with one-byte XOR, added keys or shifted letters), Gafgyt/Bashlite, Mozi, Hajime, XorDDoS, BillGates/Elknot, Outlaw, RedTail, Diicot, TeamTNT, IRC bots, miners, reverse shells and PHP web shells, from markers public reports tie to each family. Router, camera and server exploits they carry (Huawei HG532, Realtek, GPON, Hikvision, TP-Link Archer, Zyxel, Log4Shell and many more) are named with their CVE. A named family always scores at least 60, and an exact MalwareBazaar hit at least 75
 - **Honeypot intelligence workspace**: the Honeypot tab is organized into Overview, Activity, Sessions, Attackers, Campaigns, Artifacts and Sensors. Attacker profiles summarize each source IP with its full session history, campaign correlation links sources that share observable evidence (a captured file, an SSH client fingerprint, an SSH key or a file-transfer host), session timelines are reconstructed from the recorded evidence, and captured shell scripts get static behavior findings with the source lines behind them. All of it describes observed evidence, not who is behind an address.
 - **Confirmed vulnerabilities**: safe active checks (nmap NSE) prove flaws version matching misses, such as EternalBlue on unpatched Windows, ranked above version guesses
+- **Real Metasploit modules only**: every suggested module is checked against Metasploit's current module list and links to its source on GitHub; modules changed in the last 90 days are marked **new**, with a reminder to run `msfupdate`
 - **OpenVAS integration**: install and drive Greenbone's vulnerability scanner from Settings > Scanner for real, accurate vulnerability tests. The full result set is imported, each finding shows which sources reported it (NVD matching, nmap NSE, OpenVAS, Vulners, LanPulse signatures) and low-confidence OpenVAS results are labelled rather than hidden. Greenbone can also run on a separate Linux host over a verified SSH tunnel (experimental)
 - **Guided setup** wizard on first run, and lateral-movement detection
 - **AI Security Analyst**: ask questions in plain language using Ollama, any OpenAI-compatible server or Anthropic. For honeypot and threat investigations, AI can inspect all retained raw attack records, attempted usernames/passwords, Cowrie sessions and commands, captured malware analysis, YARA results, and available runtime telemetry. A dedicated malware analyst investigates individual captured samples, while Threat Map investigations correlate attacker activity with affected LAN devices and vulnerability findings. Hosted OpenAI-compatible and Anthropic providers require explicit one-time approval before any retained raw evidence is sent; the confirmation names the sensitive categories involved, and permission can be revoked in the analyst settings. Local Ollama needs no cloud consent and keeps prompts on your network. When evidence exceeds the configured model context, LanPulse reports that explicitly rather than silently dropping records
@@ -272,12 +276,46 @@ documentation address ranges are never counted as LAN targets.
   also become a scored incident.
 
 On a switched network the server only sees traffic addressed to it: an attack from one of your devices on another
-(a Kali VM against a Windows VM, say) never reaches LanPulse or the router, and the card warns you about that. To check
-traffic between all your devices, mirror a switch port to the LanPulse server. Traffic between VMs on one Proxmox host
+(a Kali VM against a Windows VM, say) never reaches LanPulse or the router, and the card warns you about that and links
+to [See all traffic](#see-all-traffic-mirror-port). Traffic between VMs on one Proxmox host
 never reaches the switch at all: run `sh tools/proxmox-mirror.sh start <LanPulse VMID>` on the Proxmox host to copy it
 to LanPulse (copies only; `stop` undoes it). LanPulse's own traffic (its
 scans, a remote Greenbone), devices marked "allowed to scan", the "Never flag" IPs and attacks on a honeypot are never
 flagged. Thresholds and an on/off switch are in Settings > Threats; the alert is "Exploit attempts and floods".
+
+![Threats > Exploits and floods in demo mode: exploit attempts, floods, an attack wave, a device flooding out, the router's IPS hits and the warning that LanPulse can't see device-to-device traffic yet](docs/images/exploits.png)
+
+## See all traffic (mirror port)
+
+A switch only sends LanPulse its own traffic, so an attack from one of your devices on another (a Kali VM against a
+Windows VM, a hacked camera against a NAS) never reaches it. The fix is a **mirror port**: the switch sends a copy of
+one port's traffic to a spare port, where a second network card of the LanPulse machine listens.
+
+**Settings > See all traffic** (also a step in the setup guide) handles this:
+
+- It always says whether LanPulse can see traffic between your other devices right now, and turns green once mirrored
+  traffic arrives.
+- It works out what it is running on (UniFi connected, a Proxmox VM, SNMP switches) and opens the matching steps:
+  **UniFi switch**, **Proxmox / VMs**, **Other managed switch** (Cisco, EdgeSwitch, MikroTik, Netgear, TP-Link,
+  HPE/Aruba) or **No managed switch**.
+- **Mirror card**: pick the second network card that receives the copies. LanPulse lists this machine's cards, marks the
+  ones that are plugged in with no IP address as ready, brings the chosen one up without an address and checks its
+  traffic for exploits the same way as the main card. A USB Ethernet adapter works.
+
+**One-click mirror on UniFi switches.** Pick the port to watch (the uplink is suggested) and the spare port where the
+mirror card is plugged in, then **Preview the change**. Nothing is sent until you press **Apply in UniFi**. Only that
+one port's entry changes; every other port and setting goes back exactly as UniFi gave it. LanPulse only offers a
+destination port that is plugged in with nothing else on it, refuses its own port, the uplink, ports with clients or
+other UniFi devices, PoE-powered devices, aggregated ports and existing mirrors, and says why for each (a port that
+receives a mirror stops carrying normal traffic). Apply refuses if the port changed after the preview, and **Undo** puts
+the port back exactly as it was unless someone changed it by hand in the meantime. One LanPulse mirror at a time.
+
+> **Status:** the UniFi write has been tested against a mocked controller, not yet against a real UniFi switch. It
+> uses the device `port_overrides` setting with `op_mode: "mirror"` that community UniFi API clients document.
+> LanPulse reads the port back after Apply and tells you if UniFi doesn't show the change. If you'd rather not let it
+> write, set the mirror yourself in UniFi (Port Manager > the spare port > Mirroring).
+
+![Settings > See all traffic: previewing a UniFi mirror of the uplink to the spare SFP port, with the mirror card below](docs/images/see_all_traffic.png)
 
 **Router impersonation.** LanPulse learns your router's hardware address from its own scans (never from traffic it
 overhears, which an attacker could send first) and then checks it on every sweep, in ARP traffic it sees, and in this
@@ -364,8 +402,10 @@ python3 -m venv venv && ./venv/bin/pip install -r requirements.txt
 
 Demo mode fills every view with made-up sample data, including captured files: a Mirai-style ARM bot with a finished
 Ghidra analysis and step-by-step AI investigation, an obfuscated dropper script and an uploaded archive. Nothing in it is
-real malware, and every name and address in it is a reserved documentation value. The screenshots in this README come
-from demo mode.
+real malware. Threats > Exploits and floods shows sample exploit attempts and floods, and Settings > See all traffic
+has a demo UniFi switch with a spare SFP port so you can try the mirror preview, Apply and Undo (nothing is sent
+anywhere). The New exploits feed doesn't download anything in demo mode. The screenshots in this README come from demo
+mode; the New exploits screenshot is demo mode with the real feed downloaded.
 
 ## How it works
 
@@ -398,7 +438,11 @@ cached for a week. Matching is by version number, so Linux packages that were pa
 up as "may be patched". An alert goes out when a device gains an actively exploited flaw.
 
 Each flaw is also checked against the Metasploit module list and Exploit-DB, and flaws with public exploit code rank
-first, with the module names shown. LanPulse recognises common server software by name when nmap gives no product ID,
+first, with the module names shown. Every module LanPulse suggests is checked against Metasploit's current module list
+(Rapid7's `modules_metadata_base.json`, downloaded weekly), so a module that doesn't exist is never shown. Each name
+links to its source file on GitHub, and modules changed in the last 90 days are marked **new**: an msfconsole that
+hasn't been updated won't have those yet, so run `msfupdate` (on Kali, `sudo apt update && sudo apt install
+metasploit-framework`). LanPulse recognises common server software by name when nmap gives no product ID,
 and when it knows the software but not the exact version it lists only the flaws that have a Metasploit module or are
 actively exploited, marked "version unknown". For lab machines and servers, turn on **Thorough scan** in the device's
 panel: it checks all 65,535 ports with full version detection (a few minutes per device) and finds much more.
@@ -430,6 +474,26 @@ LanPulse box has no internet access, the lookup is simply skipped.
 
 ![Vulnerabilities view](docs/images/vulns.png)
 
+### New exploits feed
+
+**Vulns > New exploits** is a daily list of what was just published: new modules in Rapid7's Metasploit list, new
+Exploit-DB entries, CISA's Known Exploited Vulnerabilities list, and recently published NVD CVEs that NVD links to
+public exploit code. Pick the last day, 7 days or 30 days, filter by source, or search. Every entry links to its source,
+and nothing is invented or summarised by AI.
+
+Each entry is checked against your devices: **affects** (the vulnerability check already lists that CVE for the
+device), **runs it** (NVD or CISA lists the flaw for software the device runs; its version may already be fixed),
+**targets** (a Metasploit target list or Exploit-DB title names the device's Windows version, such as "Windows XP SP3")
+and **mentions** (a hint only). A new entry that affects, runs on or targets a device goes on its timeline and sends a
+"vulns" alert once. The very first download only sets the baseline, so it doesn't send a burst of alerts.
+
+Metasploit's list has no "added" date, so LanPulse remembers every module name and lists names that appear later as
+new; the first download shows modules whose file changed in the last 30 days, labelled "added or updated". Unchanged
+lists aren't downloaded again, NVD requests share the vulnerability check's rate limit (a free NVD key helps), and if
+cisa.gov can't be reached CISA's list comes from CISA's own GitHub copy. Turn the feed off in Vulns > Settings.
+
+![Vulns > New exploits: the last 30 days from Metasploit and CISA KEV, with the matches to your devices counted at the top](docs/images/exploit_feed.png)
+
 ### OpenVAS (accurate scanning)
 
 For the most accurate results, LanPulse can install and use **OpenVAS** (Greenbone Community Edition), which runs tens
@@ -437,7 +501,10 @@ of thousands of real vulnerability tests instead of guessing from banners. Open 
 **Install OpenVAS**; progress shows live. It runs in Docker on the LanPulse box and needs about **4 GB RAM and 15 GB
 free disk** (8 GB RAM and 40 GB free recommended). The first vulnerability-feed load takes **30-90 minutes**, after
 which the panel shows *ready*. Then scan one device or all online devices, or enable a weekly rescan. Findings appear
-in the Vulnerabilities tab; detections with quality of detection 80 or higher are marked **Confirmed**. Only scan devices
+in the Vulnerabilities tab; detections with quality of detection 80 or higher are marked **Confirmed**. Targets use
+Greenbone's **Consider Alive** setting, because LanPulse only scans devices it has already found: Greenbone's default
+ping check would otherwise skip Windows hosts that block ping and report them as "0 findings". A scan that comes back
+with no results at all says OpenVAS didn't reach the host, and keeps that device's earlier findings. Only scan devices
 you own: scans send many probes and can slow fragile or old devices. Existing installs need `sudo ./install.sh --upgrade`
 once so the install helper is set up.
 
@@ -674,7 +741,10 @@ The analyst is strictly read-only: it is given a built-in guide to everything La
 "where do I find...?" questions work) plus network context and the relevant retained evidence for the question. This can
 include attempted honeypot usernames/passwords, raw threat events, complete Cowrie sessions and commands, captured
 sample analysis, YARA matches, runtime telemetry, LAN device names and IPs, and authorized scan results. It cites what
-it was given and can only explain; for fixes it gives steps for you to run. Database reads use bounded batches, and focused IP investigations use chunked analysis; if a complete prompt cannot
+it was given and can only explain; for fixes it gives steps for you to run. Database reads use bounded batches, and focused IP investigations use chunked analysis. For an address that
+brute-forced logins, every login it tried goes into one table (counts, accepted logins, top usernames and passwords)
+instead of being sent once per guess; long runs show about how many minutes are left, and **Answer now** writes the
+answer from the parts already read and says which parts it covers. If a complete prompt cannot
 safely fit the model context, LanPulse reports an explicit error rather than silently dropping records. Device names and banners are treated as
 untrusted data. **Cloud privacy:** hosted OpenAI-compatible and Anthropic endpoints receive no retained evidence until
 you approve a clear one-time confirmation. You can revoke that permission from the analyst configuration. If you
