@@ -90,8 +90,8 @@ class VulnCheck(Base):
         self.assertEqual(len(res["ubuntu"]), 1)
 
     def test_rule_found_by_description_for_other_musl_cves(self):
-        self.assertIsNotNone(v.platform_rule("CVE-2099-0001", "A flaw in BusyBox when built with musl libc"))
-        self.assertIsNone(v.platform_rule("CVE-2099-0002", "A flaw in glibc's iconv"))
+        self.assertEqual(v.requirement("CVE-2099-0001", "A flaw in BusyBox when built with musl libc")["libc"], "musl")
+        self.assertIsNone(v.requirement("CVE-2099-0002", "A flaw in glibc's iconv"))
 
 
 class Feed(Base):
@@ -108,6 +108,102 @@ class Feed(Base):
         self.assertEqual(got["alpine"]["level"], "affected")
         self.assertEqual(got["arch"]["level"], "runs")
         self.assertIn("musl", got["arch"]["why"])
+
+
+def nvd_record(cve, desc, configurations):
+    return {"cve": {"id": cve, "vulnStatus": "Analyzed", "published": "2026-11-01T00:00:00",
+                    "descriptions": [{"lang": "en", "value": desc}], "configurations": configurations,
+                    "metrics": {"cvssMetricV31": [{"cvssData": {"baseScore": 7.5, "baseSeverity": "HIGH"}}]}}}
+
+
+def apache(ver="2.4.58"):
+    return {"port": 80, "service": "http", "product": f"Apache httpd {ver}", "sw": "Apache httpd", "ver": ver,
+            "cpe": [f"cpe:/a:apache:http_server:{ver}"]}
+
+
+# NVD's shape for "Apache httpd before 2.4.60, only when running on Windows" (an AND configuration)
+ON_WINDOWS = [{"operator": "AND", "nodes": [
+    {"operator": "OR", "negate": False, "cpeMatch": [{"vulnerable": True, "criteria": "cpe:2.3:a:apache:http_server:*:*:*:*:*:*:*:*",
+                                                      "versionEndExcluding": "2.4.60"}]},
+    {"operator": "OR", "negate": False, "cpeMatch": [{"vulnerable": False, "criteria": "cpe:2.3:o:microsoft:windows:-:*:*:*:*:*:*:*"}]}]}]
+ANYWHERE = [{"nodes": [{"operator": "OR", "negate": False, "cpeMatch": [
+    {"vulnerable": True, "criteria": "cpe:2.3:a:apache:http_server:*:*:*:*:*:*:*:*", "versionEndExcluding": "2.4.60"}]}]}]
+
+
+class General(unittest.TestCase):
+    """The same checks for every CVE and exploit, not only the musl one."""
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        devs = {
+            "web_ubuntu": {"id": "web_ubuntu", "ip": "10.0.0.1", "ports": [dict(apache("2.4.58"), ver="2.4.58", extra="(Ubuntu)")]},
+            "web_win": {"id": "web_win", "ip": "10.0.0.2", "os": "Microsoft Windows Server 2019", "os_accuracy": 96,
+                        "ports": [apache("2.4.58")]},
+            "web_unknown": {"id": "web_unknown", "ip": "10.0.0.3", "ports": [apache("2.4.58")]},
+        }
+        self.nm = types.SimpleNamespace(args=types.SimpleNamespace(demo=False), data_dir=pathlib.Path(self.tmp.name),
+                                        devices=devs, settings={"vulns": {}, "rules": {"vulns": True}},
+                                        openvas=types.SimpleNamespace(items_for=lambda d: []), label=lambda d: d["ip"])
+        self.nm.vulns = vs = v.VulnScanner(self.nm)
+        items = [nvd_record("CVE-2026-2001", "Apache HTTP Server has an SSRF flaw.", ON_WINDOWS),
+                 nvd_record("CVE-2026-2002", "Apache HTTP Server on Windows can leak NTLM hashes.", ANYWHERE),
+                 nvd_record("CVE-2026-2003", "mod_proxy crashes when the ProxyPass option is enabled with a crafted URL.", ANYWHERE),
+                 nvd_record("CVE-2026-2004", "Apache HTTP Server crashes on a crafted header.", ANYWHERE)]
+        compact = v.compact_nvd("apache", "http_server", items)
+        self.assertEqual(compact[0]["on"], ["windows"])
+        self.assertNotIn("on", compact[3])
+        with vs.lock:
+            vs.db.execute("INSERT INTO cache VALUES (?,?,?)", ("apache:http_server", time.time(), json.dumps(compact)))
+        vs.evaluate(alert=False)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def cves(self, dev):
+        return {f["cve"]: f for f in self.nm.vulns.results.get(dev, [])}
+
+    def test_nvd_running_on_windows_is_dropped_for_a_linux_host(self):
+        self.assertNotIn("CVE-2026-2001", self.cves("web_ubuntu"))
+        self.assertNotIn("condition", self.cves("web_win")["CVE-2026-2001"])
+        self.assertEqual(self.cves("web_unknown")["CVE-2026-2001"]["condition_chip"], "Windows only")
+
+    def test_description_on_windows_counts_too(self):
+        self.assertNotIn("CVE-2026-2002", self.cves("web_ubuntu"))
+        self.assertIn("CVE-2026-2002", self.cves("web_win"))
+
+    def test_configuration_dependent_flaw_is_kept_but_marked(self):
+        for dev in ("web_ubuntu", "web_win", "web_unknown"):
+            self.assertEqual(self.cves(dev)["CVE-2026-2003"]["condition_chip"], "config-dependent")
+
+    def test_plain_version_flaw_is_untouched(self):
+        for dev in ("web_ubuntu", "web_win", "web_unknown"):
+            self.assertNotIn("condition", self.cves(dev)["CVE-2026-2004"])
+
+    def feed(self, entry):
+        feed = xf.ExploitFeed(self.nm)
+        feed.entries = [dict({"date": datetime.now(timezone.utc).strftime("%Y-%m-%d")}, **entry)]
+        return {m["id"]: m["level"] for m in feed.match().get(entry["id"], [])}
+
+    def test_feed_config_dependent_is_never_affects(self):
+        self.assertEqual(self.feed({"id": "msf:x", "src": "metasploit", "title": "x", "cves": ["CVE-2026-2003"], "platform": "Linux"}),
+                         {"web_ubuntu": "runs", "web_unknown": "runs"})
+        # the vulnerability check matched the version everywhere, but the flaw depends on configuration: "runs it",
+        # never "affects"; the Windows box drops out because the module attacks Linux
+
+    def test_feed_windows_module_skips_linux_hosts(self):
+        got = self.feed({"id": "msf:y", "src": "metasploit", "title": "Apache path traversal", "cves": [],
+                         "cpes": ["apache:http_server"], "platform": "Windows"})
+        self.assertEqual(got, {"web_win": "runs", "web_unknown": "runs"})
+
+    def test_language_platforms_say_nothing_about_the_os(self):
+        self.assertIsNone(v.msf_requirement("PHP"))
+        self.assertIsNone(v.msf_requirement("Java,Linux,Windows"))
+        self.assertEqual(v.msf_requirement("Linux,Unix")["os"], {"linux", "bsd", "macos", "solaris", "unix"})
+
+    def test_device_system_reads_banner_then_os(self):
+        self.assertEqual(v.device_system({"ports": [{"port": 22, "ver": "9.2p1 Debian 2+deb12u3"}]}, 22), ("linux", "glibc"))
+        self.assertEqual(v.device_system({"ports": [{"port": 22, "ver": "9.7", "ostype": "FreeBSD"}]}, 22), ("bsd", ""))
+        self.assertEqual(v.device_system({"os": "Linux 5.0 - 6.2", "os_accuracy": 60, "ports": []}), ("", ""))
+        self.assertEqual(v.device_system({"os_override": "Alpine Linux", "os": "Alpine Linux", "ports": []}), ("linux", "musl"))
 
 
 if __name__ == "__main__":

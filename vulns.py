@@ -157,36 +157,112 @@ def rank_key(f: dict):
     return (f.get("confidence") != "confirmed", not f["kev"], not f.get("msf"),
             bool(f.get("unverified")), not f.get("edb"), -(f["score"] or 0))
 DISTRO = re.compile(r"(ubuntu|debian|deb\d|\+deb|el\d|\.el|rhel|centos|fedora|suse|raspbian|alpine)", re.I)
-# Flaws that only exist on one kind of system. NVD and the CVE record give a version range only (CVE-2026-123158 is
-# "OpenSSH before 10.6p2"), so every OpenSSH host on the LAN matched a bug that needs musl libc. Each rule names the
-# CVEs (or words in the CVE's description) it covers and what in a scan shows the device is, or is not, that kind of
-# system. A device that is not: the finding is dropped. A device LanPulse can't tell: kept, marked with the condition.
-PLATFORM_RULES = [
-    {"key": "musl", "chip": "musl only",
-     "label": "Only affects systems built on musl libc without PAM (Alpine Linux, OpenWrt, Buildroot)",
-     "cves": {"CVE-2026-123158"}, "desc": re.compile(r"\bmusl\b", re.I),
-     "yes": re.compile(r"alpine|openwrt|\blede\b|buildroot|\bmusl\b|postmarketos", re.I),
-     # glibc (and PAM) distributions, the BSDs, and systems that are not Linux at all
-     "no": re.compile(r"ubuntu|debian|\+deb|\bdeb\d|raspbian|raspberry pi os|\bmint\b|kali|fedora|\bel\d|\.el\d|rhel|red hat"
-                      r"|centos|rocky|alma|suse|arch linux|manjaro|endeavour|proxmox|\bpve\b|truenas|synology|qnap"
-                      r"|freebsd|openbsd|netbsd|dragonfly|mac ?os|darwin|\bios\b|android|chrome ?os|windows|cisco|junos"
-                      r"|vmware|esxi|\bhp-?ux\b|solaris|\baix\b", re.I)},
-]
+# ---- which kind of system a flaw needs, and which kind a device runs
+# NVD and the CVE record often give only a version range. CVE-2026-123158 is "OpenSSH before 10.6p2", but it needs
+# musl libc without PAM, so a version match listed it for every OpenSSH host on a LAN of Ubuntu, Debian, Pi OS,
+# Proxmox and FreeBSD machines. A flaw's requirement comes from (1) NVD's "running on" platforms (an AND
+# configuration: the software is vulnerable only on, say, Windows), (2) words in its description ("on Windows",
+# "musl libc", "when X is enabled") and (3) for Metasploit, the platforms the module attacks. A device that runs
+# another system: the finding is dropped. A device LanPulse can't place: kept, marked with the condition.
+
+# Device evidence -> operating-system family. Checked in this order; the first that matches wins.
+OS_FAMILY = [(fam, re.compile(rx, re.I)) for fam, rx in [
+    ("windows", r"windows|microsoft-ds|\bwin(?:32|64|nt|2k)\b|cpe:/o:microsoft"),
+    ("macos", r"mac ?os|os x\b|darwin|cpe:/o:apple:mac"),
+    ("ios", r"\biphone|\bipad|ios / ipados|cpe:/o:apple:iphone_os"),
+    ("android", r"android"),
+    ("bsd", r"freebsd|openbsd|netbsd|dragonfly|pfsense|opnsense|truenas core"),
+    ("solaris", r"solaris|sunos|illumos"),
+    ("network", r"cisco ios|junos|routeros|fortios|pan-os|arubaos|comware|\bnx-os"),
+    ("linux", r"linux|ubuntu|debian|\+deb|\bdeb\d|raspbian|raspberry pi os|\bmint\b|kali|fedora|\bel\d|\.el\d|rhel|red hat"
+              r"|centos|rocky|alma ?linux|suse|manjaro|endeavour|proxmox|\bpve\b|alpine|openwrt|\blede\b|buildroot|gentoo"
+              r"|synology|qnap|chrome ?os"),
+]]
+# Linux C library: glibc distributions (which also use PAM for sshd) and musl ones
+LIBC = [("musl", re.compile(r"alpine|openwrt|\blede\b|buildroot|\bmusl\b|postmarketos|void.?musl", re.I)),
+        ("glibc", re.compile(r"ubuntu|debian|\+deb|\bdeb\d|raspbian|raspberry pi os|\bmint\b|kali|fedora|\bel\d|\.el\d"
+                             r"|rhel|red hat|centos|rocky|alma ?linux|suse|arch linux|manjaro|endeavour|proxmox|\bpve\b"
+                             r"|gentoo", re.I))]
+FAMILY_LABEL = {"windows": "Windows", "macos": "macOS", "ios": "iOS", "android": "Android", "bsd": "BSD",
+                "solaris": "Solaris", "network": "network OS", "linux": "Linux", "unix": "Unix"}
+# NVD "running on" platform (vendor:product of a non-vulnerable operating system) -> family
+NVD_PLATFORM = [(re.compile(rx), fam) for rx, fam in [
+    (r"^microsoft:windows", "windows"), (r"^apple:mac", "macos"), (r"^apple:(iphone_os|ipados)", "ios"),
+    (r"^google:android", "android"), (r"^(freebsd|openbsd|netbsd):", "bsd"), (r"^linux:linux_kernel", "linux"),
+    (r"^(oracle|sun):solaris", "solaris"), (r"^cisco:ios", "network")]]
+# Words in a CVE description that limit it to one family. Only "on/for/under <OS>" phrasing counts, never a bare
+# mention ("a Windows client connecting to..."), and a list ("on Linux and UNIX") keeps every family it names.
+DESC_ON = re.compile(r"\b(?:on|for|under|running|installed on)\s+(?:the\s+)?"
+                     r"((?:[\w/.\-]+\s*){1,3}(?:(?:,\s*|\s+(?:and|or)\s+|,\s*(?:and|or)\s+)(?:[\w/.\-]+\s*){1,3}){0,4})", re.I)
+DESC_OS_WORD = [(fam, re.compile(r"^(?:" + rx + r")\b", re.I)) for fam, rx in [
+    ("windows", r"(?:microsoft\s+)?windows"), ("macos", r"(?:apple\s+)?mac\s?os(?:\s?x)?|os\s?x"),
+    ("linux", r"(?:gnu/)?linux"), ("bsd", r"freebsd|openbsd|netbsd"), ("android", r"android"), ("solaris", r"solaris"),
+    ("unix", r"unix")]]
 
 
-def platform_rule(cve: str, desc: str = ""):
-    """The PLATFORM_RULES entry that limits this CVE to one kind of system, or None."""
-    for r in PLATFORM_RULES:
-        if cve in r["cves"] or (desc and r["desc"].search(desc)):
-            return r
-    return None
+def desc_families(desc: str) -> set:
+    """OS families a description limits a flaw to ("... on Windows", "on Linux and UNIX")."""
+    fams = set()
+    for m in DESC_ON.finditer(desc or ""):
+        for piece in re.split(r"\s*,\s*(?:and\s+|or\s+)?|\s+(?:and|or)\s+", m.group(1).strip()):
+            fam = next((f for f, rx in DESC_OS_WORD if rx.match(piece)), "")
+            if not fam:
+                break                       # the list ended ("on Windows servers that ..." stops after Windows)
+            fams.add(fam)
+    return fams
+
+
+DESC_MUSL = re.compile(r"\bmusl\b", re.I)
+# Flaws that only bite in a configuration a scan can't see: kept, but marked as depending on it
+DESC_CONFIG = re.compile(r"\b(?:non-?default|not (?:enabled|on) by default|when\s+(?:the\s+)?[\w.\-/ ]{1,40}?\s+(?:is|are)\s+"
+                         r"(?:enabled|configured|set|turned on|loaded)|if\s+(?:the\s+)?[\w.\-/ ]{1,40}?\s+(?:is|are)\s+"
+                         r"(?:enabled|configured|set|turned on|loaded)|in configurations? (?:where|that|with)|"
+                         r"specific configurations?|certain configurations?)\b", re.I)
+# Metasploit platforms that name operating systems (language runtimes like PHP or Java say nothing about the OS)
+MSF_OS = {"windows": {"windows"}, "linux": {"linux"}, "unix": {"linux", "bsd", "macos", "solaris", "unix"},
+          "osx": {"macos"}, "bsd": {"bsd"}, "solaris": {"solaris"}, "android": {"android"}}
+MUSL_CVES = {"CVE-2026-123158"}      # NVD's record doesn't say musl in a way DESC_MUSL can be sure of
+
+
+def requirement(cve: str = "", desc: str = "", on=None) -> dict | None:
+    """What a CVE needs beyond a matching version, or None: {"os": families or None, "libc": "musl" or "",
+    "config": True when it depends on configuration, "label": text, "chip": short tag}."""
+    os_fams = set(on or [])
+    libc = "musl" if (cve in MUSL_CVES or (desc and DESC_MUSL.search(desc))) else ""
+    if desc and not os_fams:
+        os_fams = desc_families(desc)
+    if libc:
+        os_fams = {"linux"}
+    # a musl flaw's "when musl libc is used without PAM" is the libc condition itself (Alpine's sshd has no PAM)
+    config = bool(desc and not libc and DESC_CONFIG.search(desc))
+    if not (os_fams or libc or config):
+        return None
+    if libc:
+        label, chip = "Only affects systems built on musl libc without PAM (Alpine Linux, OpenWrt, Buildroot)", "musl only"
+    elif os_fams:
+        names = " or ".join(FAMILY_LABEL.get(f, f) for f in sorted(os_fams))
+        label, chip = f"Only affects {names} systems", f"{names} only"
+    else:
+        label, chip = "Only affects some configurations (see the description)", "config-dependent"
+    return {"os": os_fams or None, "libc": libc, "config": config, "label": label, "chip": chip}
+
+
+def msf_requirement(platform: str) -> dict | None:
+    """The OS families a Metasploit module attacks, when its platform list names only operating systems."""
+    parts = [x.strip().lower() for x in (platform or "").split(",") if x.strip()]
+    if not parts or any(x not in MSF_OS for x in parts):
+        return None
+    fams = set().union(*(MSF_OS[x] for x in parts))
+    names = " or ".join(FAMILY_LABEL.get(f, f) for f in sorted(fams - {"unix"} if "unix" in fams else fams))
+    return {"os": fams, "libc": "", "config": False, "label": f"The module attacks {names} systems", "chip": f"{names} only"}
 
 
 def platform_evidence(d: dict, port=None) -> str:
     """What a scan says about the system a service runs (port given) or the device runs (port None). A service: its
     banner's distribution tag ("8.9p1 Ubuntu 3ubuntu0.10") and the OS nmap named for it. The device: the OS you
     picked, nmap's OS guess when it was sure of it, and the OS that Windows services report. Other ports' banners
-    are left out: a container on another port can run a different system than the host."""
+    and products' IDs are left out: a container on another port can run a different system than the host, and
+    OpenSSH's product ID cpe:/a:openbsd:openssh says nothing about the system."""
     parts = []
     if port is None:
         parts = [d.get("os_hint", ""), " ".join(c for c in d.get("os_cpe") or [] if c.startswith("cpe:/o:"))]
@@ -195,38 +271,69 @@ def platform_evidence(d: dict, port=None) -> str:
     else:
         for p in d.get("ports") or []:
             if p.get("port") == port:
-                # not the product ID: OpenSSH's is cpe:/a:openbsd:openssh, which says nothing about the system
-                parts += [p.get("product", ""), p.get("ver", ""), p.get("extra", ""), p.get("ostype", "")]
+                parts += [p.get("ver", ""), p.get("extra", ""), p.get("ostype", "")]
     return " | ".join(x for x in parts if x)
 
 
-def platform_verdict(rule: dict, d: dict, port=None) -> str:
-    """'yes' the device is that kind of system, 'no' it is not, '' LanPulse can't tell. The service's own banner
-    counts first: a Debian sshd says so even when the OS guess is vague."""
+def device_system(d: dict, port=None) -> tuple[str, str]:
+    """(OS family, libc) for a service or device, '' where LanPulse can't tell. The service's banner counts first."""
+    fam = libc = ""
     for text in ((platform_evidence(d, port),) if port else ()) + (platform_evidence(d),):
-        if rule["yes"].search(text):
-            return "yes"
-        if rule["no"].search(text):
+        if not text:
+            continue
+        if not fam:
+            fam = next((f for f, rx in OS_FAMILY if rx.search(text)), "")
+        if not libc:
+            libc = next((lc for lc, rx in LIBC if rx.search(text)), "")
+    if libc and not fam:
+        fam = "linux"
+    return fam, libc
+
+
+def platform_verdict(req: dict, d: dict, port=None) -> str:
+    """'no' the device runs a system the flaw can't exist on, 'yes' it runs one it needs (and nothing is left to
+    configuration), '' LanPulse can't tell."""
+    fam, libc = device_system(d, port)
+    want = req.get("os")
+    if want and fam:
+        ok = fam in want or ("unix" in want and fam not in ("windows", "ios", "android", "network"))
+        if not ok:
             return "no"
-    return ""
+    if req.get("libc"):
+        if fam and fam != "linux":
+            return "no"
+        if libc and libc != req["libc"]:
+            return "no"
+        if libc != req["libc"]:
+            return ""
+    if want and not fam:
+        return ""
+    return "" if req.get("config") else "yes"
 
 
-def apply_platform_rules(results: dict, devices: dict) -> int:
+def apply_platform_rules(results: dict, devices: dict, info: dict | None = None) -> int:
     """Drops findings for flaws that can't exist on the device's kind of system and marks the ones LanPulse can't
-    rule out. Findings an active check confirmed stay as they are. Returns how many were dropped."""
+    settle. info maps CVE -> {"desc", "on"} from NVD, for findings from sources that don't carry them (Vulners,
+    OpenVAS). Findings an active check confirmed, and Windows findings from the OS itself, stay as they are.
+    Returns how many were dropped."""
     dropped = 0
+    info = info or {}
     for dev_id, items in results.items():
         d = devices.get(dev_id) or {}
         keep = []
         for f in items:
-            rule = None if f.get("confidence") == "confirmed" else platform_rule(f.get("cve", ""), f.get("desc", ""))
-            if rule:
-                verdict = platform_verdict(rule, d, f.get("port"))
+            req = None
+            if f.get("confidence") != "confirmed" and not f.get("os"):
+                cve = f.get("cve", "")
+                extra = info.get(cve) or {}
+                req = requirement(cve, f.get("nvd_desc") or extra.get("desc") or f.get("desc", ""), f.get("on") or extra.get("on"))
+            if req:
+                verdict = platform_verdict(req, d, f.get("port"))
                 if verdict == "no":
                     dropped += 1
                     continue
                 if verdict == "":
-                    f["condition"], f["condition_chip"] = rule["label"], rule["chip"]
+                    f["condition"], f["condition_chip"] = req["label"], req["chip"]
             keep.append(f)
         items[:] = keep
     return dropped
@@ -335,6 +442,30 @@ def severity(score) -> str:
     return "critical" if score >= 9 else "high" if score >= 7 else "medium" if score >= 4 else "low"
 
 
+def running_on(configurations: list, want: str = "cpe:2.3:") -> list:
+    """The OS families NVD says the software is only vulnerable on: configurations that pair a vulnerable product
+    (criteria starting with want) with a non-vulnerable operating system ("running on/with"). Empty when any such
+    configuration has no OS, or one LanPulse can't place."""
+    on = set()
+    for conf in configurations:
+        mine, plat = False, set()
+        for node in conf.get("nodes") or []:
+            if node.get("negate"):
+                continue
+            for cm in node.get("cpeMatch") or []:
+                crit = str(cm.get("criteria", "")).lower()
+                if cm.get("vulnerable") and crit.startswith(want) and not crit.startswith("cpe:2.3:o:"):
+                    mine = True
+                elif not cm.get("vulnerable") and conf.get("operator") == "AND" and crit.startswith("cpe:2.3:o:"):
+                    vp = ":".join(crit.split(":")[3:5])
+                    plat |= {fam for rx, fam in NVD_PLATFORM if rx.search(vp)} or {"?"}
+        if mine:
+            if not plat or "?" in plat:
+                return []
+            on |= plat
+    return sorted(on)
+
+
 def compact_nvd(vendor: str, product: str, items: list, part: str = "a") -> list:
     """Keep only what's needed from NVD's (large) CVE records."""
     out = []
@@ -355,10 +486,14 @@ def compact_nvd(vendor: str, product: str, items: list, part: str = "a") -> list
                             ("versionEndIncluding", "ei"), ("versionEndExcluding", "ee")) if cm.get(k1)})
         if not matches:
             continue
+        on = running_on(c.get("configurations") or [], want)
         score, sev = score_of(c.get("metrics") or {})
         desc = next((d.get("value", "") for d in c.get("descriptions") or [] if d.get("lang") == "en"), "")
-        out.append({"id": c.get("id"), "score": score, "desc": " ".join(desc.split())[:400],
-                    "pub": (c.get("published") or "")[:10], "m": matches})
+        rec = {"id": c.get("id"), "score": score, "desc": " ".join(desc.split())[:400],
+               "pub": (c.get("published") or "")[:10], "m": matches}
+        if on:
+            rec["on"] = on
+        out.append(rec)
     return out
 
 
@@ -617,6 +752,7 @@ class VulnScanner:
     def evaluate(self, alert: bool = True):
         inv = self.inventory()
         results: dict[str, list] = {}
+        nvd_info: dict[str, dict] = {}       # CVE -> {"desc", "on"} for findings from other sources
         exact_products = {(it["dev"], vp) for it in inv if not it["unknown"] for vp in it["products"]}
         for it in inv:
             seen_cve = set()
@@ -631,6 +767,7 @@ class VulnScanner:
                     hits = {c["id"] for c in cves or [] if it["unknown"] or any(version_matches(it["ver"], m) for m in c["m"])}
                     self.match_memo[mkey] = hits
                 for cve in cves or []:
+                    nvd_info.setdefault(cve["id"], {"desc": cve.get("desc", ""), "on": cve.get("on")})
                     if cve["id"] in seen_cve or cve["id"] not in hits:
                         continue
                     if it["unknown"] and not ((self.exploits.get(cve["id"]) or {}).get("m") or cve["id"] in self.kev):
@@ -645,7 +782,8 @@ class VulnScanner:
                         "ransomware": bool(k and k["ransomware"]), "distro": it["distro"],
                         "msf": (x.get("m") or signatures.msf_for_cve(cve["id"]))[:5], "edb": x.get("e", [])[:5], "unverified": it["unknown"],
                         "os": it.get("os", False),
-                        "confidence": "os-guess" if it.get("os") else "version", "sources": ["NVD · service/version"]})
+                        "confidence": "os-guess" if it.get("os") else "version", "sources": ["NVD · service/version"],
+                        **({"on": cve["on"]} if cve.get("on") else {})})
         # vulners.com lookups (thorough scans): CVEs for the detected service version. Version-based, so they rank
         # as "version" findings; only added when the NVD match above did not already list the CVE on that device.
         for d in list(self.nm.devices.values()):
@@ -735,7 +873,7 @@ class VulnScanner:
                     "msf": (x.get("m") or signatures.msf_for_cve(cve))[:5], "edb": x.get("e", [])[:5], "unverified": False,
                     "os": False, "confidence": "confirmed", "probe": pr.get("id", ""), "sources": ["Nmap NSE"]})
         # Flaws that need a kind of system the device doesn't run (musl libc, for one) are dropped here
-        self.status["platform_dropped"] = apply_platform_rules(results, self.nm.devices)
+        self.status["platform_dropped"] = apply_platform_rules(results, self.nm.devices, nvd_info)
         for dev_id, items in results.items():
             by_finding = {}
             for f in sorted(items, key=rank_key):
