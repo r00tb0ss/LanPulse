@@ -168,6 +168,7 @@ function cveRow(f) {
       ${(f.sources || []).map((source) => `<span class="tagchip" title="Finding source">${esc(source)}</span>`).join("")}
       ${f.kev ? `<span class="tagchip bad">exploited${f.ransomware ? " · ransomware" : ""}</span>` : ""}
       ${msf.length ? '<span class="tagchip msf">Metasploit</span>' : ""}${edb.length ? '<span class="tagchip edb">Exploit-DB</span>' : ""}
+      ${f.condition ? `<span class="tagchip" title="${esc(f.condition)}. LanPulse matched the version but can't tell whether this device is one of those systems; check before treating it as a finding.">${esc(f.condition_chip || "conditional")}</span>` : ""}
       ${f.patch_unknown ? '<span class="tagchip" title="A network scan can\'t see which updates are installed. Check the update on the server itself.">patch level unknown</span>' : f.os ? '<span class="tagchip" title="Windows was identified, but a scan can\'t see which updates are installed, so only flaws with a public exploit are listed.">patch level unknown</span>' : f.unverified ? '<span class="tagchip" title="LanPulse recognised the software but not its exact version, so it lists only flaws with a public exploit. Check the version.">version unknown</span>' : ""}
       <span class="muted">${esc(f.pub || "")}</span><br><span class="cve-desc">${esc(f.kev_name || f.desc)}</span>
       ${msf.length ? `<div class="xrefs"><i class="fa-solid fa-terminal"></i>${msf.slice(0, 3).map(msfRef).join("")}</div>` : ""}
