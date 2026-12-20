@@ -26,6 +26,7 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
+import nemesiis
 import signatures
 
 log = logging.getLogger("lanpulse.vulns")
@@ -526,6 +527,7 @@ class VulnScanner:
         self.alerted: set[str] = set()
         self.wake = asyncio.Event()
         self.last_nvd = 0.0
+        self.nemesiis = nemesiis.NemesiisCheck()     # passive header check of Windows/IIS web ports (CVE-2026-142748)
 
     @property
     def cfg(self) -> dict:
@@ -854,6 +856,19 @@ class VulnScanner:
                     "kev": bool(k), "kev_name": (k or {}).get("name", ""), "ransomware": bool(k and k.get("ransomware")),
                     "distro": False, "msf": (x.get("m") or _msf_pairs(sig))[:5], "edb": x.get("e", [])[:5],
                     "unverified": False, "os": False, "confidence": "version", "sources": ["LanPulse signatures"]})
+        # NemesIIS (CVE-2026-142748): IIS + classic ASP.NET seen in a web port's response headers (see nemesiis.py).
+        # Patch level can't be seen from the network, so these are "patch level unknown", never "confirmed".
+        for d in list(self.nm.devices.values()):
+            for nf in self.nemesiis.findings(d):
+                k = self.kev.get(nf["cve"])
+                x = self.exploits.get(nf["cve"]) or {}
+                results.setdefault(d["id"], []).append({
+                    "cve": nf["cve"], "score": nf["score"], "sev": severity(nf["score"]), "desc": nf["desc"],
+                    "pub": "2026-12-08", "port": nf["port"], "software": nf["software"], "product": "nemesiis", "ver": "",
+                    "kev": bool(k), "kev_name": "", "ransomware": bool(k and k.get("ransomware")), "distro": False,
+                    "msf": (x.get("m") or signatures.msf_for_cve(nf["cve"]))[:5], "edb": x.get("e", [])[:5],
+                    "unverified": False, "os": False, "patch_unknown": True, "confidence": nf["confidence"],
+                    "conf_tip": nf["conf_tip"], "evidence": nf["evidence"], "sources": ["LanPulse NemesIIS check"]})
         # Confirmed findings: NSE checks that actively TESTED a flaw and reported VULNERABLE (thorough scans).
         # These don't depend on a version string, so they catch patch-level holes banner-matching misses.
         for d in list(self.nm.devices.values()):
@@ -940,6 +955,10 @@ class VulnScanner:
         await asyncio.to_thread(self.refresh_kev)
         inv = self.inventory()
         await asyncio.to_thread(self.refresh_exploits)
+        try:
+            await asyncio.to_thread(self.nemesiis.refresh, list(self.nm.devices.values()))
+        except Exception:
+            log.exception("NemesIIS header check failed")
         products = sorted({vp for i in inv for vp in i["products"]})
         stale = [p for p in products if time.time() - self.cached(f"{p[0]}:{p[1]}")[0] > CACHE_DAYS * 86400]
         self.status.update(products=len(products), pending=len(stale), state="checking" if stale else "idle", error="")
@@ -1027,7 +1046,8 @@ class VulnScanner:
                     "id": dev_id, "name": self.nm.label(d), "ip": d["ip"], "software": f["software"], "port": f["port"],
                     "count": 0, "kev": 0, "max": 0, "top": f, "distro": f["distro"], "unverified": f.get("unverified", False),
                     "msf_modules": [],
-                    "os": f.get("os", False), "confirmed": 0, "confidence": f.get("confidence", "version")})
+                    "os": f.get("os", False), "patch_unknown": f.get("patch_unknown", False), "conf_tip": f.get("conf_tip", ""),
+                    "confirmed": 0, "confidence": f.get("confidence", "version")})
                 g["count"] += 1
                 g["cves"] = g.get("cves", 0) + bool(re.match(r"CVE-\d{4}-\d+$", f["cve"] or ""))   # others are scanner-test ids
                 g["kev"] += f["kev"]
