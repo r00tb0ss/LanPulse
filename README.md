@@ -87,6 +87,32 @@ The installer asks whether you want a login and HTTPS. Then open `http://<ubuntu
 
 Re-running `install.sh` upgrades LanPulse and keeps your devices, history and settings. Once installed, later updates come from **Settings > Update > Check for updates**.
 
+### Uninstall
+
+```bash
+sudo /opt/lanpulse/uninstall.sh            # or ./uninstall.sh from the unzipped release
+```
+
+It lists what it will remove and asks before doing anything. It stops and removes LanPulse's systemd services
+(the dashboard and its update, OpenVAS, YARA and Ghidra helpers), `/opt/lanpulse` with its data, `/etc/lanpulse`,
+`/etc/default/lanpulse`, the helper scripts in `/usr/local/sbin`, the monthly GeoIP job and the dashboard backups in
+`/var/backups/lanpulse`. It offers to save your data first, and asks about the optional parts it finds. Running it
+again, or on a half-removed install, is safe.
+
+| Option | What it does |
+| --- | --- |
+| `--keep-data[=FILE]` | Save the data folder and settings to a tarball first (default `/root/lanpulse-data-<date>.tar.gz`). Reinstall later with them: `sudo tar -xzf FILE -C /`, then `sudo ./install.sh`. |
+| `--keep-backups` | Leave `/var/backups/lanpulse` in place. |
+| `--openvas` | Also remove the OpenVAS (Greenbone) containers, their data volumes and images. Docker itself stays. |
+| `--firewall` | Also remove the ufw rules the installer added (the dashboard port and 514/udp, from private ranges). |
+| `--sensor` | Also remove a Cowrie honeypot sensor installed on this same machine (container or native), with its captures. |
+| `--all` | `--openvas --firewall --sensor` |
+| `--yes` | Don't ask. Only the optional parts named on the command line are removed. |
+| `--dry-run` | Show what would be removed and change nothing. |
+
+System packages the installer added (nmap, avahi-utils, Docker, Java and so on) are left installed, because other
+software may use them; remove any you don't need with `sudo apt remove`.
+
 ## First steps
 
 1. Devices found in the first scan are trusted automatically. Anything that joins later shows a red dashed ring.

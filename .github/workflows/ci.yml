@@ -23,7 +23,7 @@ jobs:
       - name: Python syntax
         run: python -m compileall -q *.py tests
       - name: Shell syntax
-        run: bash -n install.sh yara-helper.sh
+        run: bash -n install.sh yara-helper.sh uninstall.sh
       - name: JavaScript syntax
         run: for f in static/*.js; do node --check "$f" || exit 1; done
       - name: Unit tests
