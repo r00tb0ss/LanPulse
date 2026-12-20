@@ -157,6 +157,81 @@ def rank_key(f: dict):
     return (f.get("confidence") != "confirmed", not f["kev"], not f.get("msf"),
             bool(f.get("unverified")), not f.get("edb"), -(f["score"] or 0))
 DISTRO = re.compile(r"(ubuntu|debian|deb\d|\+deb|el\d|\.el|rhel|centos|fedora|suse|raspbian|alpine)", re.I)
+# Flaws that only exist on one kind of system. NVD and the CVE record give a version range only (CVE-2026-123158 is
+# "OpenSSH before 10.6p2"), so every OpenSSH host on the LAN matched a bug that needs musl libc. Each rule names the
+# CVEs (or words in the CVE's description) it covers and what in a scan shows the device is, or is not, that kind of
+# system. A device that is not: the finding is dropped. A device LanPulse can't tell: kept, marked with the condition.
+PLATFORM_RULES = [
+    {"key": "musl", "chip": "musl only",
+     "label": "Only affects systems built on musl libc without PAM (Alpine Linux, OpenWrt, Buildroot)",
+     "cves": {"CVE-2026-123158"}, "desc": re.compile(r"\bmusl\b", re.I),
+     "yes": re.compile(r"alpine|openwrt|\blede\b|buildroot|\bmusl\b|postmarketos", re.I),
+     # glibc (and PAM) distributions, the BSDs, and systems that are not Linux at all
+     "no": re.compile(r"ubuntu|debian|\+deb|\bdeb\d|raspbian|raspberry pi os|\bmint\b|kali|fedora|\bel\d|\.el\d|rhel|red hat"
+                      r"|centos|rocky|alma|suse|arch linux|manjaro|endeavour|proxmox|\bpve\b|truenas|synology|qnap"
+                      r"|freebsd|openbsd|netbsd|dragonfly|mac ?os|darwin|\bios\b|android|chrome ?os|windows|cisco|junos"
+                      r"|vmware|esxi|\bhp-?ux\b|solaris|\baix\b", re.I)},
+]
+
+
+def platform_rule(cve: str, desc: str = ""):
+    """The PLATFORM_RULES entry that limits this CVE to one kind of system, or None."""
+    for r in PLATFORM_RULES:
+        if cve in r["cves"] or (desc and r["desc"].search(desc)):
+            return r
+    return None
+
+
+def platform_evidence(d: dict, port=None) -> str:
+    """What a scan says about the system a service runs (port given) or the device runs (port None). A service: its
+    banner's distribution tag ("8.9p1 Ubuntu 3ubuntu0.10") and the OS nmap named for it. The device: the OS you
+    picked, nmap's OS guess when it was sure of it, and the OS that Windows services report. Other ports' banners
+    are left out: a container on another port can run a different system than the host."""
+    parts = []
+    if port is None:
+        parts = [d.get("os_hint", ""), " ".join(c for c in d.get("os_cpe") or [] if c.startswith("cpe:/o:"))]
+        if d.get("os_override") or (d.get("os_accuracy") or 0) >= 85:
+            parts.append(d.get("os", ""))
+    else:
+        for p in d.get("ports") or []:
+            if p.get("port") == port:
+                # not the product ID: OpenSSH's is cpe:/a:openbsd:openssh, which says nothing about the system
+                parts += [p.get("product", ""), p.get("ver", ""), p.get("extra", ""), p.get("ostype", "")]
+    return " | ".join(x for x in parts if x)
+
+
+def platform_verdict(rule: dict, d: dict, port=None) -> str:
+    """'yes' the device is that kind of system, 'no' it is not, '' LanPulse can't tell. The service's own banner
+    counts first: a Debian sshd says so even when the OS guess is vague."""
+    for text in ((platform_evidence(d, port),) if port else ()) + (platform_evidence(d),):
+        if rule["yes"].search(text):
+            return "yes"
+        if rule["no"].search(text):
+            return "no"
+    return ""
+
+
+def apply_platform_rules(results: dict, devices: dict) -> int:
+    """Drops findings for flaws that can't exist on the device's kind of system and marks the ones LanPulse can't
+    rule out. Findings an active check confirmed stay as they are. Returns how many were dropped."""
+    dropped = 0
+    for dev_id, items in results.items():
+        d = devices.get(dev_id) or {}
+        keep = []
+        for f in items:
+            rule = None if f.get("confidence") == "confirmed" else platform_rule(f.get("cve", ""), f.get("desc", ""))
+            if rule:
+                verdict = platform_verdict(rule, d, f.get("port"))
+                if verdict == "no":
+                    dropped += 1
+                    continue
+                if verdict == "":
+                    f["condition"], f["condition_chip"] = rule["label"], rule["chip"]
+            keep.append(f)
+        items[:] = keep
+    return dropped
+
+
 PRE = {"alpha": -4, "a": -4, "beta": -3, "b": -3, "pre": -2, "rc": -2, "dev": -5}
 
 
@@ -659,6 +734,8 @@ class VulnScanner:
                     "ransomware": bool(k and k.get("ransomware")), "distro": False,
                     "msf": (x.get("m") or signatures.msf_for_cve(cve))[:5], "edb": x.get("e", [])[:5], "unverified": False,
                     "os": False, "confidence": "confirmed", "probe": pr.get("id", ""), "sources": ["Nmap NSE"]})
+        # Flaws that need a kind of system the device doesn't run (musl libc, for one) are dropped here
+        self.status["platform_dropped"] = apply_platform_rules(results, self.nm.devices)
         for dev_id, items in results.items():
             by_finding = {}
             for f in sorted(items, key=rank_key):

@@ -80,7 +80,7 @@ from networks import discover_host_networks, routed_ip_sweep
 from network_policy import reconcile_networks
 from network_diagnostics import successful_scan, failed_scan, paused_scan
 
-VERSION = "1.39.93"
+VERSION = "1.39.96"
 
 from concurrent.futures import ThreadPoolExecutor as _Pool
 ALERT_POOL = _Pool(max_workers=4, thread_name_prefix="lanpulse-alert")   # alerts can be raised from any thread, so they don't depend on the event loop
@@ -402,17 +402,20 @@ def nmap_deep(ip: str, top_ports: int, thorough: bool = False) -> dict | None:
         svc = p.find("service")
         product = ""
         name = ""
-        cpes, sw, ver = [], "", ""
+        cpes, sw, ver, extra, ostype = [], "", "", "", ""
         if svc is not None:
             # banners come from the scanned device: strip control characters before they reach alerts or the page
             sw, ver = clean_text(svc.get("product", ""), 80), clean_text(svc.get("version", ""), 60)
             name = clean_text(svc.get("name", ""), 40)
+            # "Ubuntu Linux; protocol 2.0" / ostype "FreeBSD": tells CVE matching which system the service runs on
+            extra, ostype = clean_text(svc.get("extrainfo", ""), 80), clean_text(svc.get("ostype", ""), 40)
             product = " ".join(x for x in (sw, ver) if x)
             if svc.get("tunnel") == "ssl" and name == "http":
                 name = "https"
             cpes = [c.text.strip() for c in svc.findall("cpe") if c.text and c.text.startswith("cpe:/a:")][:3]
         info["ports"].append({"port": int(p.get("portid", 0)), "proto": p.get("protocol", "tcp"),
-                              "service": name, "product": product, "sw": sw[:80], "ver": ver[:60], "cpe": cpes})
+                              "service": name, "product": product, "sw": sw[:80], "ver": ver[:60], "cpe": cpes,
+                              "extra": extra, "ostype": ostype})
     om = host.find("os/osmatch")
     if om is not None:
         info["os"] = om.get("name", "")
