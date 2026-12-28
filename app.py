@@ -80,7 +80,7 @@ from networks import discover_host_networks, routed_ip_sweep
 from network_policy import reconcile_networks
 from network_diagnostics import successful_scan, failed_scan, paused_scan
 
-VERSION = "1.39.96"
+VERSION = "1.39.97"
 
 from concurrent.futures import ThreadPoolExecutor as _Pool
 ALERT_POOL = _Pool(max_workers=4, thread_name_prefix="lanpulse-alert")   # alerts can be raised from any thread, so they don't depend on the event loop
@@ -2958,12 +2958,12 @@ def build_app(nm: LanPulse) -> FastAPI:
             return JSONResponse({"error": "A protected, non-demo LanPulse instance is required."}, 403)
         body = await request.json()
         action = str((body or {}).get("action") or "")
-        if action not in ("install", "remove", "status", "credentials"):
-            return JSONResponse({"error": "Choose install, remove or status."}, 400)
+        if action not in ("install", "update", "remove", "status", "credentials"):
+            return JSONResponse({"error": "Choose install, update, remove or status."}, 400)
         cfg = nm.openvas.cfg().get("remote", {})
         if not cfg.get("host") or not cfg.get("ssh_user"):
             return JSONResponse({"error": "Save the remote host and SSH username first."}, 400)
-        if action in ("install", "remove"):
+        if action in ("install", "update", "remove"):
             active = any(x.get("status") in ("Requested", "Queued", "Running", "New")
                          for x in nm.openvas.scans.values())
             if active:
@@ -2993,22 +2993,33 @@ def build_app(nm: LanPulse) -> FastAPI:
     async def openvas_install(request: Request):
         body = await request.json()
         action = body.get("action") if isinstance(body, dict) else ""
-        if action not in ("install", "remove"):
+        if action not in ("install", "remove", "update"):
             return JSONResponse({"error": "Unknown action."}, 400)
         if nm.args.demo:
             return JSONResponse({"error": "Not available in demo mode."}, 400)
         if not nm.auth.enabled:
-            return JSONResponse({"error": "Set a login first (Login tab). Installing OpenVAS runs with administrator "
+            return JSONResponse({"error": "Set a login first (Login tab). Managing OpenVAS runs with administrator "
                                           "rights, so LanPulse only allows it when the dashboard is password protected."}, 403)
         if not ov_unit.exists():
             return JSONResponse({"error": "The OpenVAS installer helper isn't set up yet. Re-run install.sh from the "
                                           "terminal once (sudo ./install.sh --upgrade); after that it works from here."}, 400)
         cur = nm.openvas.helper_state()
-        if cur.get("state") in ("installing", "queued") and (ov_dir / "request").exists():
-            return JSONResponse({"error": "An OpenVAS install is already in progress."}, 409)
+        if cur.get("state") in ("installing", "queued"):
+            return JSONResponse({"error": "An OpenVAS install or update is already in progress."}, 409)
+        if action == "update":
+            if nm.openvas.cfg()["remote"].get("enabled"):
+                return JSONResponse({"error": "LanPulse is using a remote scanner. Update its feed with the button in the "
+                                              "remote scanner section."}, 400)
+            if not nm.openvas.installed():
+                return JSONResponse({"error": "OpenVAS isn't installed yet."}, 400)
+            if any(s.get("task") and s.get("status") in ("Requested", "Queued", "Running", "New")
+                   for s in nm.openvas.scans.values()):
+                return JSONResponse({"error": "An OpenVAS scan is running. Update the feed when it has finished, or stop it first."}, 409)
         ov_dir.mkdir(parents=True, exist_ok=True)
-        (ov_dir / "status.json").write_text(json.dumps({"state": "queued", "message": "Starting…", "t": time.time()}))
+        (ov_dir / "status.json").write_text(json.dumps({"state": "queued", "action": action, "message": "Starting…",
+                                                         "t": time.time()}))
         (ov_dir / "request").write_text(json.dumps({"action": action, "t": time.time()}))
+        nm.openvas.ready_cache = (0.0, None)
         log.info("OpenVAS %s requested from the dashboard", action)
         return {"ok": True}
 

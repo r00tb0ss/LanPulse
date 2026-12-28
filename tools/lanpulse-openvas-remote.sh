@@ -58,8 +58,33 @@ case "$ACTION" in
     echo "Remote Greenbone and its data have been removed."
     exit 0
     ;;
+  update)
+    # The feed comes as data containers: pull and start only those; the scanner and gvmd load the new feed by themselves.
+    [[ -f "$COMPOSE" ]] || fail "Greenbone isn't installed on this host, so there is no feed to update."
+    KEPT="Greenbone keeps using the feed it already has."
+    state updating "Downloading the latest vulnerability feed…"
+    svcs=$(dc config --services | grep -xE 'notus-data|vulnerability-tests|scap-data|dfn-cert-data|cert-bund-data|report-formats|data-objects') \
+      || fail "The Greenbone compose file has no feed containers. $KEPT"
+    ok=""
+    for i in 1 2 3; do
+      # shellcheck disable=SC2086
+      if dc pull $svcs; then ok=1; break; fi
+      sleep 60
+    done
+    [[ -n "$ok" ]] || fail "Downloading the feed kept failing; check DNS and internet access. $KEPT"
+    ok=""
+    for i in 1 2 3 4 5; do
+      state updating "Handing the new feed to Greenbone (attempt $i of 5)…"
+      # shellcheck disable=SC2086
+      if dc up -d $svcs; then ok=1; break; fi
+      sleep 60
+    done
+    [[ -n "$ok" ]] || fail "The new feed was downloaded, but its containers didn't start properly. Try the update again."
+    state done "The latest feed is downloaded. Greenbone loads it in the background, which can take from a few minutes to a few hours."
+    exit 0
+    ;;
   install) ;;
-  *) echo "Usage: $0 install|remove|status [gmp-port]" >&2; exit 2 ;;
+  *) echo "Usage: $0 install|update|remove|status [gmp-port]" >&2; exit 2 ;;
 esac
 
 state installing "Checking remote host requirements…"

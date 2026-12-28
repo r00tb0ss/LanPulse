@@ -124,12 +124,12 @@ class SshTunnel:
     def provision(self, host: str, user: str, ssh_port: int, gmp_port: int,
                   script_path: str | Path, action: str = "install") -> dict:
         """Upload the fixed, shipped installer and start/inspect/remove it over verified SSH."""
-        if action not in ("install", "remove", "status", "credentials") or not 1 <= int(gmp_port) <= 65535:
+        if action not in ("install", "update", "remove", "status", "credentials") or not 1 <= int(gmp_port) <= 65535:
             raise RemoteTunnelError("Invalid remote provisioning action or GMP port.")
         ssh = self._ssh_base(host, user, ssh_port)
         key, known = self._paths()
         script_path = Path(script_path)
-        if action in ("install", "remove", "status"):
+        if action in ("install", "update", "remove", "status"):
             if not script_path.is_file():
                 raise RemoteTunnelError("The bundled remote Greenbone installer is missing; update LanPulse first.")
             scp = ["scp", "-P", str(int(ssh_port)), "-i", str(key), "-o", "BatchMode=yes",
@@ -142,8 +142,8 @@ class SshTunnel:
                 detail = getattr(exc, "stderr", "") or str(exc)
                 raise RemoteTunnelError(f"Could not upload remote installer: {detail[:300]}") from None
         # All remote commands are fixed; only a validated numeric port is interpolated.
-        if action == "install":
-            remote_cmd = f"sudo -n /bin/bash -c 'nohup /bin/bash /tmp/lanpulse-openvas-remote.sh install {int(gmp_port)} >/dev/null 2>&1 </dev/null &'"
+        if action in ("install", "update"):
+            remote_cmd = f"sudo -n /bin/bash -c 'nohup /bin/bash /tmp/lanpulse-openvas-remote.sh {action} {int(gmp_port)} >/dev/null 2>&1 </dev/null &'"
         elif action == "remove":
             remote_cmd = "sudo -n /bin/bash /tmp/lanpulse-openvas-remote.sh remove 9390"
         elif action == "status":

@@ -159,6 +159,23 @@ def parse_results(root: ET.Element, only_host: str = "") -> list[dict]:
     return out
 
 
+def parse_feeds(root: ET.Element) -> list[dict]:
+    """GMP <get_feeds_response> -> [{type, version, date, syncing}]. Versions are build times such as 202612280605;
+    date is that day in ISO form, or "" when the version isn't one. syncing means OpenVAS is loading that feed now."""
+    out = []
+    for f in root.iter("feed"):
+        version = (f.findtext("version") or "").strip()[:20]
+        date = ""
+        if re.match(r"\d{8}", version):
+            try:
+                date = time.strftime("%Y-%m-%d", time.strptime(version[:8], "%Y%m%d"))
+            except ValueError:
+                pass
+        out.append({"type": (f.findtext("type") or "").strip()[:20], "version": version, "date": date,
+                    "syncing": f.find("currently_syncing") is not None})
+    return out
+
+
 def fetch_task_results(g: Gmp, task_id: str, only_host: str = "", page_size: int = RESULT_PAGE_SIZE,
                        stats: dict | None = None) -> list[dict]:
     """Fetch every result in a completed task report using GMP's 1-based pagination. If stats is given, stats["raw"]
@@ -196,6 +213,9 @@ class OpenVAS:
     MAX_HISTORY = 100
     TARGET_COOLDOWN_SECONDS = 3600
     GLOBAL_PUBLIC_COOLDOWN_SECONDS = 60
+
+    HELPER_STALE_SECONDS = 45 * 60
+    feeds: list = []                         # what OpenVAS last reported about its feeds, see parse_feeds
 
     def __init__(self, nm):
         self.nm = nm
@@ -289,6 +309,10 @@ class OpenVAS:
             return False, "OpenVAS isn't installed yet."
         try:
             with self._open() as g:
+                try:
+                    self.feeds = parse_feeds(g.cmd("<get_feeds/>"))
+                except GmpError:
+                    self.feeds = []          # only used for display
                 g.find_id("get_configs", "config", CONFIG_NAME)
                 g.find_id("get_scanners", "scanner", SCANNER_NAME)
             return True, "Ready."
@@ -319,7 +343,7 @@ class OpenVAS:
                 "auto": c["auto"], "remote": {**self.remote_tunnel.state(), "enabled": bool(remote.get("enabled")),
                 "host": remote.get("host", ""), "ssh_user": remote.get("ssh_user", ""),
                 "ssh_port": remote.get("ssh_port", 22), "gmp_port": remote.get("gmp_port", 9390), "username": remote.get("username", "admin")},
-                "helper": helper, "scans": scans, "log": log_tail}
+                "feeds": self.feeds if self.installed() else [], "helper": helper, "scans": scans, "log": log_tail}
 
     def cached_check(self) -> tuple[bool, str]:
         t, res = self.ready_cache
@@ -341,10 +365,23 @@ class OpenVAS:
                 age = time.time() - (self.dir / "status.json").stat().st_mtime
             except OSError:
                 age = 0
-            if age > 45 * 60:
+            if age > self.HELPER_STALE_SECONDS:
+                if st.get("action") == "update":
+                    return {"state": "failed", "action": "update", "message": "The feed update stopped before it "
+                            "finished (the server may have restarted). Press Update feed now to run it again."}
                 return {"state": "failed", "message": "The installer stopped before it finished (the server may have "
                         "restarted or run out of disk space). Press Install to continue where it left off."}
         return st
+
+    def feed_updating(self) -> bool:
+        """Is the helper replacing the feed right now? Scans wait meanwhile, so none runs on a half-copied feed."""
+        try:
+            path = self.dir / "status.json"
+            st = json.loads(path.read_text())
+            return (st.get("action") == "update" and st.get("state") in ("queued", "installing")
+                    and time.time() - path.stat().st_mtime < self.HELPER_STALE_SECONDS)
+        except (OSError, ValueError, AttributeError):
+            return False
 
     def delete_public(self, ips=None) -> int:
         """Delete finished authorized public scans from history (all when ips is None); active ones are kept."""
@@ -455,6 +492,8 @@ class OpenVAS:
             global_wait = self.GLOBAL_PUBLIC_COOLDOWN_SECONDS - (now - previous_public)
             if previous_public and global_wait > 0:
                 return f"A public OpenVAS scan was started recently. Wait about {global_wait} second(s) before another public scan."
+        if self.feed_updating():
+            return "OpenVAS is updating its vulnerability feed. Try again when that has finished."
         clash = self.nm.local.conflict_for(ip) if not authorized_public else []
         if clash:
             return (f"{ip} is being answered by more than one device ({', '.join(clash)}), so a scan could land on either "
@@ -588,7 +627,7 @@ class OpenVAS:
                 c = self.cfg()
                 if c["enabled"] and self.installed():
                     await asyncio.to_thread(self.poll)
-                    if not any(s.get("task") and s.get("status") in ("Requested", "Queued", "Running", "New")
+                    if not self.feed_updating() and not any(s.get("task") and s.get("status") in ("Requested", "Queued", "Running", "New")
                                for s in self.scans.values()):
                         if any(s.get("status") == "Queued" and not s.get("task") for s in self.scans.values()):
                             await asyncio.to_thread(self.start_next_queued)

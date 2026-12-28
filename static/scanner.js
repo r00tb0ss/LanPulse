@@ -14,6 +14,7 @@ async function renderScanner(body) {
   if (!s) { body.innerHTML = `<p class="hint">The scanner isn't available here.</p>`; return; }
   drawScanner(body, s);
   const busy = s.helper.state === "installing" || s.helper.state === "queued" || (s.installed && !s.ready) ||
+    (s.feeds || []).some((f) => f.syncing) ||
     s.scans.some((x) => ["Requested", "Queued", "Running", "New"].includes(x.status));
   if (busy) ovPoll = setInterval(async () => {
     if (!ovOpen()) { clearInterval(ovPoll); return; }
@@ -22,9 +23,25 @@ async function renderScanner(body) {
   }, 8000);
 }
 
+/* The feed block: how old OpenVAS's vulnerability tests are, and the button that fetches newer ones. */
+function ovFeedBlock(s, off, updating) {
+  const feeds = s.feeds || [], nvt = feeds.find((f) => f.type === "NVT") || {};
+  const loading = feeds.some((f) => f.syncing);
+  const days = nvt.date ? Math.max(0, Math.floor((Date.now() - Date.parse(nvt.date + "T00:00:00Z")) / 864e5)) : null;
+  const when = days === null ? "OpenVAS hasn't reported its feed date yet." :
+    `Tests from ${esc(nvt.date)} (${days === 0 ? "today" : days === 1 ? "1 day old" : days + " days old"}).`;
+  return `<div class="chan" style="margin-top:12px"><div class="chan-head"><i class="fa-solid fa-database ci"></i><div class="txt"><b>Vulnerability feed</b>
+      <small id="ovFeedAge">${when}${loading ? " OpenVAS is loading a feed now." : ""}</small></div></div>
+      ${s.remote?.enabled ? "" : `<div class="btns" style="padding:0 12px"><button class="btn primary" id="ovFeedUpdate" ${off ? "disabled" : ""}>
+        <i class="fa-solid fa-rotate ${updating ? "fa-spin" : ""}"></i>${updating ? "Updating feed…" : "Update feed now"}</button></div>`}
+      <p class="hint" style="padding:0 12px;margin:10px 0 12px">Greenbone publishes new tests daily. ${s.remote?.enabled ? "Update the remote scanner's feed with the button in the section below." :
+        "Updating downloads only the feed; your scans, findings and settings stay. Scans wait until the download is done."}</p></div>`;
+}
+
 function drawScanner(body, s) {
   const h = s.helper || {};
   const installing = h.state === "installing" || h.state === "queued";
+  const updating = installing && h.action === "update";
   const blocked = !s.helper_installed ? "helper" : !s.login ? "login" : "";
   body.innerHTML = `
     <div class="upd-head"><i class="fa-solid fa-shield-halved"></i><div><b>OpenVAS vulnerability scanner</b>
@@ -39,12 +56,13 @@ function drawScanner(body, s) {
       <b>Set a login first.</b> Installing runs with administrator rights, so LanPulse only allows it when the dashboard
       is password protected. <button class="linkbtn" id="ovToLogin">Go to Login</button></div></div>` : ""}
     ${installing ? `<div class="upd-note busy"><i class="fa-solid fa-spinner fa-spin"></i><div><b>${esc(h.message || "Working…")}</b>
-      <span>This runs in the background and can take 10 to 30 minutes. You can close this window.</span></div></div>` : ""}
+      <span>This runs in the background and can take ${updating ? "several minutes, depending on your connection" : "10 to 30 minutes"}. You can close this window.</span></div></div>` : ""}
     ${h.state === "failed" ? `<div class="upd-note bad"><i class="fa-solid fa-triangle-exclamation"></i><div><b>${esc(h.message)}</b></div></div>` : ""}
-    ${h.state === "done" && !installing && !s.ready ? `<div class="upd-note ok"><i class="fa-solid fa-circle-check"></i><div><b>${esc(h.message)}</b></div></div>` : ""}
+    ${h.state === "done" && (h.action === "update" || !s.ready) ? `<div class="upd-note ok"><i class="fa-solid fa-circle-check"></i><div><b>${esc(h.message)}</b></div></div>` : ""}
     ${s.installed && !s.ready && !s.remote?.enabled ? `<div class="upd-note busy"><i class="fa-solid fa-spinner fa-spin"></i><div><b>Waiting for OpenVAS to finish loading</b>
       <span>${esc(s.message || "")} The first load of the vulnerability feed takes 30 to 90 minutes.</span></div></div>` : ""}
     ${s.ready ? `<div class="upd-note ok"><i class="fa-solid fa-circle-check"></i><div><b>OpenVAS is ready.</b></div></div>` : ""}
+    ${s.installed ? ovFeedBlock(s, blocked || installing, updating) : ""}
     <div class="chan" style="margin-top:12px"><div class="chan-head"><i class="fa-solid fa-network-wired ci"></i><div class="txt"><b>Remote Greenbone scanner</b>
       <small>Offload vulnerability scanning to another Linux host; findings still import into Vulnerabilities → Findings.</small></div></div>
       <div class="chan-fields">
@@ -67,6 +85,7 @@ function drawScanner(body, s) {
       <textarea id="ovRemotePublicKey" rows="2" readonly placeholder="Generated public SSH key will appear here for you to add to the remote account's authorized_keys"></textarea>
       <div class="btns" style="margin-top:10px">
         <button class="btn primary" id="ovRemoteInstall">Install Greenbone on remote host</button>
+        <button class="btn" id="ovRemoteUpdate">Update feed on remote host</button>
         <button class="btn" id="ovRemoteStatus">Check remote install status</button>
         <button class="btn" id="ovRemotePassword">Retrieve generated Greenbone password</button>
         <button class="btn danger sm" id="ovRemoteRemove">Remove remote Greenbone</button>
@@ -121,7 +140,7 @@ function drawScanner(body, s) {
   const remoteProvision = async (action) => {
     const status = $("ovRemoteInstallStatus");
     if (!await remoteSave()) return;
-    status.textContent = action === "install" ? "Uploading installer and starting remote Greenbone setup…" : "Contacting remote scanner…";
+    status.textContent = action === "install" ? "Uploading installer and starting remote Greenbone setup…" : action === "update" ? "Starting the feed update on the remote host…" : "Contacting remote scanner…";
     const r = await api("/api/openvas/remote/provision", "POST", {action});
     if (!r) return;
     if (action === "status") {
@@ -130,12 +149,14 @@ function drawScanner(body, s) {
         status.textContent = (state.state || "unknown") + ": " + (state.message || r.output || "No status available.");
       } catch { status.textContent = r.output || "Remote status returned no output."; }
     } else {
-      status.textContent = action === "install" ? "Remote installation started. Use Check remote install status to follow progress; Greenbone feed synchronization can take 30–90 minutes." : "Remote Greenbone removal requested.";
+      status.textContent = action === "install" ? "Remote installation started. Use Check remote install status to follow progress; Greenbone feed synchronization can take 30–90 minutes." :
+        action === "update" ? "Remote feed update started. Use Check remote install status to follow progress." : "Remote Greenbone removal requested.";
     }
   };
   $("ovRemoteInstall")?.addEventListener("click", () => {
     if (confirm("Install Greenbone Community Edition on the remote host? This downloads several GB, installs Docker if needed, and uses remote disk space. It does not change the local scanner.")) remoteProvision("install");
   });
+  $("ovRemoteUpdate")?.addEventListener("click", () => remoteProvision("update"));
   $("ovRemoteStatus")?.addEventListener("click", () => remoteProvision("status"));
   $("ovRemoteRemove")?.addEventListener("click", () => {
     if (confirm("Permanently remove remote Greenbone and ALL its scan/feed data from the remote host?")) remoteProvision("remove");
@@ -157,6 +178,12 @@ function drawScanner(body, s) {
     if (!confirm("Install OpenVAS? This downloads several GB, installs Docker if needed, and runs the official Greenbone containers on this server.")) return;
     const r = await api("/api/openvas/install", "POST", {action: "install"});
     if (r) { toast("Installing OpenVAS in the background"); renderScanner(body); }
+  });
+  $("ovFeedUpdate")?.addEventListener("click", async () => {
+    $("ovFeedUpdate").disabled = true;
+    const r = await api("/api/openvas/install", "POST", {action: "update"});
+    if (r) toast("Updating the vulnerability feed in the background");
+    renderScanner(body);
   });
   $("ovRemove")?.addEventListener("click", async () => {
     if (!confirm("Remove OpenVAS and all of its data from this server?")) return;
