@@ -137,6 +137,42 @@ def printable_strings(data: bytes, min_len: int = 6, limit: int = 400, max_total
     return out
 
 
+MAX_PROGRAM_TEXT = 6_000_000    # characters of a program's text searched for family markers
+
+
+def program_text(data: bytes) -> str:
+    """Every readable string of a whole program, one per line, for the marker searches. printable_strings stops after the
+    first 400, which in a real program are its library function names: a genuine 8 MB XMRig was never named because its
+    own text starts at 5 MB. Kept to 4 characters and up (bot commands such as HOLD and JUNK are short), each string once."""
+    out, total = {}, 0
+    for m in re.finditer(rb"[\x20-\x7e]{4,}", data):
+        s = m.group()[:4000]
+        if s not in out:
+            out[s] = None
+            total += len(s) + 1
+            if total >= MAX_PROGRAM_TEXT:
+                break
+    return b"\n".join(out).decode("ascii")
+
+
+_ADDRESS_STRING = re.compile(r"(?:\w+(?:\+\w+)?://)?[A-Za-z0-9.-]{4,120}:\d{1,5}(?:/\S{0,200})?|"
+                             r"(?:https?|ftp|tftp|stratum\+tcp|stratum\+ssl)://\S{4,200}", re.I)
+_COMMAND_STRING = re.compile(r"\b(?:wget|curl|tftp|ftpget|nc|busybox)\b[^\n]{0,400}?(?:://|(?:\d{1,3}\.){3}\d)", re.I)
+
+
+def address_strings(text: str, limit: int = 400) -> str:
+    """The strings of a program that are an address with a port, a URL or a download command. Large programs are full of
+    text that only looks like an address (version numbers, OIDs such as 2.5.29.15, package paths), so past the first
+    strings only these count as indicators."""
+    out = []
+    for ln in text.split("\n"):
+        if (":" in ln or "." in ln) and (_ADDRESS_STRING.fullmatch(ln) or _COMMAND_STRING.search(ln)):
+            out.append(ln[:600])
+            if len(out) >= limit:
+                break
+    return "\n".join(out)
+
+
 # ------------------------------------------------------------------ file type
 ELF_MACHINES = {2: "SPARC", 3: "x86", 4: "m68k", 8: "MIPS", 10: "MIPS (RS3000 little-endian)", 15: "PA-RISC",
                 18: "SPARC32+", 20: "PowerPC", 21: "PowerPC64", 22: "S390", 40: "ARM", 42: "SuperH", 43: "SPARC64",
@@ -591,7 +627,8 @@ def analyze_attack_intelligence(commands: list[str], logins: list[dict] | None =
 #  veto: text showing the file is something ordinary, which turns off the weak route only)
 FAMILY_HINTS = [
     ("Mirai-style IoT botnet",
-     r"TSource Engine Query|LCOGQGPTGP|dvrHelper|(?-i:/bin/busybox[ \t]+[A-Z]{4,10}\b)",
+     r"TSource Engine Query|LCOGQGPTGP|dvrHelper|(?-i:/bin/busybox[ \t]+[A-Z]{4,10}\b)|"
+     r"\bchud-(?:daemon|watchdog|scheduler)\b|/etc/init\.d/tengu\b",       # Tengu, a Mirai descendant
      [r"/dev/(?:misc/)?watchdog", r"/bin/busybox", r"/proc/net/tcp", r"\btftp\b"], 3,
      r"BusyBox v\d|/etc/rc\.common|/lib/functions\.sh"),
     ("Gafgyt / Bashlite-style botnet",
@@ -616,7 +653,9 @@ FAMILY_HINTS = [
      r"\b(?:c3pool\.(?:org|com)|supportxmr\.com|moneroocean\.stream|nanopool\.org|hashvault\.pro|herominers\.com|"
      r"minexmr\.com|2miners\.com|unmineable\.com|nicehash\.com|f2pool\.com|xmrpool\.eu)\b",
      [r"randomx", r"monero", r"\bpools?\b", r"\bhashrate\b"], 2, None),
-    ("Mining dropper / cleaner script", r"kdevtmpfsi|kinsing|\.ICEauth|ld\.so\.preload", None, 0, None),
+    # Writing /etc/ld.so.preload is the sign, not naming it: the system's own loader names it too.
+    ("Mining dropper / cleaner script", r"kdevtmpfsi|kinsing|\.ICEauth\b|\.ICEd-unix|(?:>|\b(?:tee|cp|mv|sed|chattr|rm|echo)\b)[^\n]{0,200}?ld\.so\.preload|"
+     r"(?-i:\bmain\.(?:redisBrute|runTaskWithScan|minerRunningCheck|getWriteableDir)\b)", None, 0, None),
     ("DDoS tool",
      r"\battack_method|\battack_(?:udp|syn|tcp|ack|http|gre|vse|dns)",
      [r"(?:udp|syn|ack|http|dns)[ _-]?flood", r"\bddos\b", r"\bsendto\b|SOCK_RAW|IPPROTO_RAW"], 2,
@@ -645,6 +684,28 @@ FAMILY_HINTS = [
     ("RedTail cryptominer", r"\bredtail\.(?:x86_64|i686|arm7|arm8)\b|\brsa-key-20230629\b", None, 0, None),
     ("Diicot (Mexals) SSH brute-forcer", r"(?:^|[/\s])\.diicot\b|\bHaceru\b", None, 0, None),
     ("TeamTNT cloud worm", r"\bteam[ _-]?tnt\b", None, 0, None),
+    # Go, Rust and C families seen since 2020, from published analyses. Names below are the programs' own symbols, paths
+    # and account names, not words that ordinary software uses.
+    ("Kaiji / Chaos (Ares) DDoS bot",
+     r"\bAres_(?:Plain_Udp|L3_Raw|L3_Udp|ipspoof|Tcp_Keep)\b|\bchaos_(?:readfromreader|checkMsg|cve_getport|sh_send|sh_boom|tcp_keep)|"
+     r"\bmain[._]run(?:kaiji|ganran|dingshi|shouhu)\b|\bddos[._](?:Rotkit|rdemokill)\b|/etc/id\.services\.conf\b|"
+     r"/boot/System\.(?:img\.config|mod)\b|/tmp/seeintlog\b|(?-i:\bWindwos [78]\b)",
+     [r"/etc/3267[6-9]\b", r"(?-i:\bmain\.Kill(?:cpu|sh)\b)", r"/etc/(?:rc\.d/)?init\.d/linux_kill\b", r"\blibdlrpcld\.so\b",
+      r"\broot\s+/\.(?:img|mod)\b"], 2, None),
+    ("P2PInfect Redis worm", r"\bp2pinfect\b|/tmp/rsagen\b|Your data has been locked!\.txt",
+     [r"\bGET /(?:linux_sign|miner_sigg?n?|winminer(?:_sign)?|windows_sign)\b", r"\.lib/libs\.so\.1\b", r"\bSLAVEOF\b"], 2, None),
+    ("Sysrv mining worm", r"\bhello/src/(?:exp|gateway|nu|scan|work|controller)\b|\bsysrv0\d\d\b",
+     [r"\bsysrvv?\b", r"/tmp/network0{1,2}1\b", r"\bkthreadd[ki]\b", r"/ldr\.(?:sh|ps1)\b", r"(?-i:\b_ldr\$bit)"], 2, None),
+    ("RapperBot IoT botnet",
+     r"(?-i:SSH-2\.0-HELLOWORLD)|system key generated by server 20\d{6}|\bsuhelper\b|This is rapperbot|"
+     r"(?-i:ipWPeY43MhfFBt8ZCSN2KTdD6nEkmGjwx7vJR5rogzbcqHsXUQuyVA9L|q1x4fyntb3i0umw2gzcr9a5jkv7o8pl6eohds)", None, 0, None),
+    ("AISURU / AIRASHI botnet", r"(?-i:PJbiNbbeasddDfsc)", None, 0, None),
+    ("perfctl cryptominer", r"/tmp/\.xdiag\b|\bperfcc\b|\bwizlmsh\b|\blibfsn[kl]dev\.so\b|(?-i:\b(?:AAZHDE|ABWTRX)\b)", None, 0, None),
+    ("Prometei botnet", r"\buplugplay\b",
+     [r"\"ParentHostname\"", r"\"enckey\"", r"/k\.php\?a=", r"/cgi-bin/p\.cgi\b"], 2, None),
+    ("PumaBot SSH botnet", r"\bjieruidashabi\b|/usr/src/bao/|\bssh\.ddos-cc\.org\b|(?-i:\bmysqI\.service\b)", None, 0, None),
+    ("Cling (alya) IoT botnet", r"\balya\.(?:x86|mips|mipsel|arc|arm\w{0,3}|ppc|sh4)\b", None, 0, None),
+    ("Go-based DDoS botnet (Botnet/Bot)", r"(?-i:\bBotnet_Methods\b|\bPPSRawFlood\b|\bTLSPlusBypassFlood\b|\bPriv7Flood\b)", None, 0, None),
     ("IRC-controlled Linux botnet",
      r"undernet\.org[\s\S]{0,500}JOIN\s+#[\w.-]+|kaiten|(?-i:TSUNAMI\s+<)",
      [r"PRIVMSG", r"\bJOIN\s+[#%$]", r"\bNICK\s", r"`\$\d+`|\bsystem\s*\(\s*\$|\bqx\(|\bbash\s+-c\b|(?-i:\bKILLALL\b)"], 3,
@@ -656,7 +717,9 @@ _FAMILY = [(lab, re.compile(strong, re.I), [re.compile(w, re.I) for w in (weak o
 # dropper that runs "pkill -9 kaiten" was named an IRC botnet although it has nothing to do with IRC. For these, a
 # strong marker counts only outside such lines. (Mining dropper / cleaner script keeps kill lists: that is its point.)
 KILL_TARGET_ONLY = {"IRC-controlled Linux botnet", "Outlaw (dota) SSH botnet and miner", "RedTail cryptominer",
-                    "Diicot (Mexals) SSH brute-forcer", "TeamTNT cloud worm", "BillGates / Elknot DDoS bot"}
+                    "Diicot (Mexals) SSH brute-forcer", "TeamTNT cloud worm", "BillGates / Elknot DDoS bot",
+                    "Kaiji / Chaos (Ares) DDoS bot", "P2PInfect Redis worm", "Sysrv mining worm", "RapperBot IoT botnet",
+                    "perfctl cryptominer", "Prometei botnet", "PumaBot SSH botnet", "Cling (alya) IoT botnet"}
 # A line that kills, deletes or lists rivals to kill: pkill/killall/kill/rm/ps|grep, and a "for x in a b c" whose loop
 # kills within the next few lines.
 _KILL_LINE = re.compile(r"\b(?:pkill|killall|kill|rm|pgrep|pidof)\b|\bps\b[^\n]{0,200}\bgrep\b", re.I)
@@ -740,13 +803,32 @@ def family_hints(text: str, *, executable_iot_elf: bool = False) -> list[str]:
                 continue
             out.append(lab)
             continue
-        if weak and lab in KILL_TARGET_ONLY and cleaned is None:
-            cleaned = _without_kill_lines(text)
-        weak_text = cleaned if weak and lab in KILL_TARGET_ONLY else text
-        if hit or (weak and not (veto and veto.search(text))
-                                   and sum(1 for w in weak if w.search(weak_text)) >= need):
+        weak_hit = bool(weak) and sum(1 for w in weak if w.search(text)) >= need and not (veto and veto.search(text))
+        if weak_hit and not hit and lab in KILL_TARGET_ONLY:
+            if cleaned is None:
+                cleaned = _without_kill_lines(text)
+            weak_hit = sum(1 for w in weak if w.search(cleaned)) >= need
+        if hit or weak_hit:
             out.append(lab)
     return out
+
+
+def family_markers(text: str, families: list[str], limit: int = 6) -> list[str]:
+    """The whole strings in which the named families' own markers were found, for the evidence and the string list."""
+    out: dict[str, None] = {}
+    for lab, strong, weak, _need, _veto in _FAMILY:
+        if lab not in families:
+            continue
+        for rx in (strong, *weak):
+            m = rx.search(text)
+            if m:
+                a = text.rfind("\n", 0, m.start() + 1) + 1
+                b = text.find("\n", m.start() + 1)
+                line = text[a:b if b != -1 else len(text)].strip()
+                out.setdefault(line if len(line) <= 200 else m.group().strip()[:200])
+            if len(out) >= limit:
+                return list(out)
+    return list(out)
 
 
 def analyze_script(data: bytes) -> dict:
@@ -961,7 +1043,16 @@ _INSTALLER_TRAITS = (
     ("stops on errors (set -e)", re.compile(r"^[ \t]*set[ \t]+-[a-z]*e|^[ \t]*set[ \t]+-o[ \t]+errexit", re.M)),
     ("is organised into functions", None),
     ("is long and structured (150+ commands)", None),
+    # Small installers (a page of commands, no functions or help) show these instead.
+    ("downloads a tagged release from its project's GitHub page",
+     re.compile(r"https://github\.com/[\w.-]+/[\w.-]+/releases/(?:download|latest)/")),
+    ("creates a no-login account for its service",
+     re.compile(r"\b(?:useradd|adduser)\b(?=[^\n;&|]{0,200}?\s(?:--system\b|-[a-zA-Z]{0,8}r))[^\n;&|]{0,200}?/s?bin/(?:false|nologin)\b")),
+    ("installs its program with the install command", re.compile(r"^[ \t]*(?:sudo[ \t]+)?install[ \t]+-", re.M)),
 )
+# A real installer names what it installs. One that installs a miner is not given the benefit of the doubt: miners are
+# often fetched from their project's own release page and set up as a service exactly like any other program.
+_INSTALLS_MINER = re.compile(r"\b(?:xmrig|minerd|cpuminer|nbminer|t-rex|lolminer|ccminer|ethminer|srbminer)\b", re.I)
 ROUTINE_INSTALL_TAGS = frozenset({"download", "pipe-to-shell", "make-executable", "run-dropped-file", "deletes-files",
                                   "persistence-cron", "persistence-startup", "persistence-systemd", "account-change",
                                   "kill-processes", "process-discovery", "account-discovery", "recon", "recon-network"})
@@ -1004,7 +1095,7 @@ def _off_lan_ip(s: str) -> bool:
 
 def _installer_context(text: str, cmd_lines: list[str], tags: list[str], script_analysis: dict, deob) -> list[str]:
     """The installer traits of a script that has at least three of them and none of the blocking signs, else []."""
-    if not text or set(tags) & INSTALLER_BLOCK_TAGS:
+    if not text or set(tags) & INSTALLER_BLOCK_TAGS or _INSTALLS_MINER.search(text):
         return []
     if {b["id"] for b in (script_analysis or {}).get("behaviors", [])} & INSTALLER_BLOCK_BEHAVIORS:
         return []
@@ -1045,6 +1136,44 @@ def _is_access_log(text: str) -> bool:
     """A web server access log (common/combined format): the requests in it were sent to this server, not by it."""
     lines = [ln for ln in text[:200_000].splitlines() if ln.strip()][:400]
     return bool(lines) and sum(1 for ln in lines if _ACCESS_LOG_LINE.match(ln)) >= max(1, len(lines) * 0.8)
+
+
+_PROSE_WORDS = re.compile(r"\b(?:the|a|an|is|are|was|it|its|to|of|and|that|this|with|for|by|from|on|in|or|you|your|should|then)\b", re.I)
+_COMMAND_START = re.compile(r"\s*(?:[$#>]\s*)?(?:sudo\s+)?(?:[A-Za-z_]\w*=|[./~]|[({\[]|(?:wget|curl|tftp|ftpget|cd|chmod|chattr|rm|cp|mv|"
+                            r"echo|printf|cat|sh|bash|nohup|busybox|export|crontab|kill|pkill|killall|useradd|usermod|chpasswd|"
+                            r"systemctl|service|iptables|perl|python\d?|php|nc|ncat|socat|mkdir|tar|eval|exec|source|set|unset|"
+                            r"history|if|for|while|case|function|do|done|then|fi|esac|import|def|class|use|my)\b)")
+
+
+def _is_prose(text: str) -> bool:
+    """An article, advisory or note: every line is a written sentence, so the commands and malware names in it are
+    quoted, not run. Any line that starts like a command, a #! line, or a download from a bare internet address keeps
+    the file treated as a script, because a shell would still run what follows a `;` in a sentence."""
+    if text.startswith("#!") or len(text) > 200_000:
+        return False
+    lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
+    if not lines or any(_COMMAND_START.match(ln) for ln in lines):
+        return False
+    sentences = sum(1 for ln in lines if len(ln.split()) >= 6 and len(_PROSE_WORDS.findall(ln)) >= 2)
+    if sentences < max(1, len(lines) * 0.6):
+        return False
+    if any(_off_lan_ip(ip) for ln in lines if "download" in classify_command(ln[:MAX_CMD_LEN]) for ip in RE_IP.findall(ln)):
+        return False
+    return not re.search(r"\|\s*(?:sudo\s+)?(?:ba|da|z)?sh\b|\bbase64\s+(?:-d|--decode)\b|/dev/tcp/|<\?php|\$\(|`[^`\n]*\|", text)
+
+
+# Login records and system logs: an intruder clears these together with the shell history.
+_LOG_TARGET = re.compile(r"/var/log/(wtmp|btmp|lastlog|auth\.log|secure|messages|syslog|audit|utmp)\b")
+_IMAGE_PREP = re.compile(r"\bcloud-init\s+clean\b|/etc/machine-id\b|/etc/ssh/ssh_host_|\bvirt-sysprep\b")
+
+
+def _wipes_logs(lines: list[str]) -> list[str]:
+    """Names of the system logs a script clears, when it clears at least two and the shell history as well. Preparing a
+    machine image clears the same files, but also the machine's identity (machine-id, SSH host keys)."""
+    tagged = "\n".join(ln for ln in lines if "cover-tracks" in classify_command(ln[:MAX_CMD_LEN]))
+    logs = sorted(set(_LOG_TARGET.findall(tagged)))
+    history = re.search(r"history\s+-c|HISTFILE|HISTSIZE|\.bash_history", tagged)
+    return logs if len(logs) >= 2 and history and not _IMAGE_PREP.search("\n".join(lines)) else []
 
 
 def _decoded_text(text: str) -> str:
@@ -1197,7 +1326,8 @@ def analyze_sample(data: bytes, nested: bool = False, children: list | None = No
     # Text/script evidence is inspected in full: printable_strings intentionally drops short
     # tokens such as IRC commands and TFTP, which are meaningful only in their surrounding context.
     family_text = (re.sub(r"\\(?:r\\n|n|r|t)", " ", data[:200_000].decode("latin-1", "replace"))
-                   if ident["kind"] in ("script", "text", "web") else blob)
+                   if ident["kind"] in ("script", "text", "web") else
+                   program_text(data) if ident["kind"] in ("elf", "pe", "data") else blob)
     rules_file = ident["kind"] in ("script", "text") and _is_detection_rules(family_text)
     if rules_file:
         # YARA, Sigma and Snort rules quote what they look for: a Mirai rule contains "/bin/busybox ECCHI". The quoted
@@ -1205,14 +1335,23 @@ def analyze_sample(data: bytes, nested: bool = False, children: list | None = No
         family_text = _QUOTED.sub('""', family_text)
         notes.append("Detection rules (YARA, Sigma or Snort): the malware names and commands quoted in them are what "
                      "they look for, so they are not counted as this file's behaviour.")
-    xor_tables, hidden_strings, b64_text = [], "", ""
+    xor_tables, hidden_strings, b64_text, stack = [], "", "", {"strings": []}
     if ident["kind"] in ("elf", "pe", "data"):
         xor_tables = staticlook.hidden_tables(data)
+        stack = staticlook.stack_strings(data)
+        if stack["raw"]:
+            have = {(t["method"], t["key"]) for t in xor_tables}
+            for t in staticlook.hidden_tables(stack["raw"]):
+                if (t["method"], t["key"]) not in have:
+                    xor_tables.append({**t, "how": t["how"] + ", built on the stack"})
         hidden_strings = "\n".join(x for t in xor_tables for x in t["strings"])
         for t in xor_tables:
             notes.append(f"Hides {len(t['strings'])} strings with {t['how']}, the way Mirai, its forks and other Linux bots "
                          f"hide their C2 name, passwords and paths. Decoded: " + ", ".join(t["strings"][:12])
                          + ("…" if len(t["strings"]) > 12 else ""))
+        plain_text = family_text                     # without the strings only its code puts together
+        if stack["strings"]:
+            family_text += "\n" + "\n".join(stack["strings"])
         # base64 text inside a program (Go and Python-built bots keep commands and URLs this way)
         b64_text = _decoded_text(blob[:400_000])
         if b64_text:
@@ -1229,16 +1368,24 @@ def analyze_sample(data: bytes, nested: bool = False, children: list | None = No
         exploits = iot_exploits("\n".join(ln for ln in family_text.splitlines()
                                           if re.search(r"\b(?:curl|wget|nc|ncat|printf|echo|POST|GET)\b|socket", ln)))
     else:
-        exploits = iot_exploits(blob + "\n" + hidden_strings)
-    families.extend(family_hints(family_text, executable_iot_elf=bool(
+        exploits = iot_exploits(family_text + "\n" + hidden_strings)
+    prose = ident["kind"] in ("script", "text") and not rules_file and not access_log and _is_prose(family_text)
+    if prose:
+        notes.append("Reads like an article or note, not a script: every line is a sentence. The malware names and "
+                     "commands quoted in it are not counted as this file's behaviour.")
+        exploits = []
+    families.extend([] if prose else family_hints(family_text, executable_iot_elf=bool(
         ident["kind"] == "elf" and ident.get("loadable") and ident.get("arch") in ("MIPS", "ARM", "SuperH", "PowerPC", "m68k", "SPARC")
     )))
+    markers = family_markers(family_text, families) if families else []
     if hidden_strings:
         # Mirai forks often list rival bots' commands (KILLATTK) to kill them, so a Gafgyt word in the hidden table is
         # a kill target, not a second family.
         families.extend(f for f in family_hints(hidden_strings) if f not in families and f != "Gafgyt / Bashlite-style botnet")
-    if any(t.get("method") == "key" for t in xor_tables) and "XorDDoS-style Linux DDoS bot" not in families:
+    if any(t.get("family") == "XorDDoS" for t in xor_tables) and "XorDDoS-style Linux DDoS bot" not in families:
         families.append("XorDDoS-style Linux DDoS bot")     # its published key decoded the strings
+    if any(t.get("family") == "Kitty" for t in xor_tables) and "AISURU / AIRASHI botnet" not in families:
+        families.append("AISURU / AIRASHI botnet")          # Kitty is the earlier name of the same line of bots
     bots = {"Mirai-style IoT botnet", "Gafgyt / Bashlite-style botnet", "IRC-controlled Linux botnet", "XorDDoS-style Linux DDoS bot",
             "Mozi P2P IoT botnet", "Hajime P2P IoT worm", "BillGates / Elknot DDoS bot"}
     if {"Mozi P2P IoT botnet", "Hajime P2P IoT worm"} & set(families) and "Mirai-style IoT botnet" in families \
@@ -1262,7 +1409,7 @@ def analyze_sample(data: bytes, nested: bool = False, children: list | None = No
         readable = plain if deob["changed"] else text
         if rules_file:
             readable = _QUOTED.sub('""', readable)
-        cmd_lines = [] if access_log else _command_lines(readable)
+        cmd_lines = [] if access_log or prose else _command_lines(readable)
         # Text hidden as base64 or \x escapes inside the file (a Python or Perl stager that exec()s a decoded reverse
         # shell, a PHP file that eval()s one). The shell rewrite above already reads `echo ... | base64 -d | sh`; this
         # covers every language, so what the hidden text does counts the same as if it were written out.
@@ -1325,10 +1472,22 @@ def analyze_sample(data: bytes, nested: bool = False, children: list | None = No
             families.append("Miner-related cleanup / competitor removal")
     if families and not any(t == "miner" for t in tags) and "Cryptocurrency miner" in families:
         tags.append("miner")
+    if ident["kind"] in ("elf", "pe", "data") and stack["strings"]:
+        told = family_markers("\n".join(stack["strings"]), families) or (stack["strings"] if families else [])
+        if told:
+            notes.append("Builds some of its strings one piece at a time in its code so they don't show as text. "
+                         "Read from the instructions: " + ", ".join(told[:12]))
     score = script_tags.get("score", 0)
     evidence = [{"label": TAG_INFO[t]["label"], "points": TAG_INFO[t]["weight"], "confidence": "heuristic",
                  "source": "command patterns", "explanation": f"Matches the {TAG_INFO[t]['attack']} pattern."}
                 for t in script_tags.get("tags", []) if t in TAG_INFO]
+    wiped = _wipes_logs(cmd_lines)
+    if wiped:
+        pts = min(25, 100 - min(score, 100))
+        evidence.append({"label": "Wipes login records", "points": pts, "confidence": "heuristic", "source": "command patterns",
+                         "explanation": "Clears " + ", ".join(wiped) + " and the shell history, which together hide who "
+                                        "logged in and what they did (T1070.002)."})
+        score += pts
     if exploits:
         pts = TAG_INFO["iot-exploit"]["weight"] if "iot-exploit" not in script_tags.get("tags", []) else 0
         evidence.append({"label": "Router / IoT exploits", "points": pts, "confidence": "heuristic", "source": "text inside the file",
@@ -1353,7 +1512,8 @@ def analyze_sample(data: bytes, nested: bool = False, children: list | None = No
     if families:
         evidence.append({"label": "Family hint: " + ", ".join(families[:3]), "points": min(25, 100 - min(score, 100)),
                          "confidence": "heuristic", "source": "text inside the file",
-                         "explanation": "Text in the file resembles a known family. A hint, not a verdict."})
+                         "explanation": "Text in the file resembles a known family. A hint, not a verdict."
+                                        + (" Found: " + "; ".join(m[:80] for m in markers[:4]) if markers else "")})
         score = min(100, score + 25)
     hiding = [t for t in (deob or {}).get("techniques", []) if t["how"] not in READABILITY_REWRITES]
     if hiding:
@@ -1431,15 +1591,25 @@ def analyze_sample(data: bytes, nested: bool = False, children: list | None = No
         for _path, _blob, a in archive_files:
             _merge_iocs(iocs, a["iocs"])
     else:
-        iocs = script_analysis.get("iocs", find_iocs(blob))
+        iocs = script_analysis.get("iocs") or find_iocs(blob)
+        if ident["kind"] in ("elf", "pe", "data"):
+            _merge_iocs(iocs, find_iocs(address_strings(plain_text)))
+            if stack["strings"]:
+                found = find_iocs("\n".join(stack["strings"]))
+                if not families:
+                    found["domains"] = []           # half a word can look like a domain; trust it only in a named bot
+                _merge_iocs(iocs, found)
         if hidden_strings:
             _merge_iocs(iocs, find_iocs(hidden_strings))
+    # What identifies the program comes first: the start of a large program is only library function names.
+    told_strings = (address_strings(plain_text, 30).split("\n") if ident["kind"] in ("elf", "pe", "data") else [])
+    told_strings = [x[:300] for x in told_strings if x]
     out = {**h, "size": len(data), "kind": ident["kind"], "type": ident["detail"], "arch": ident.get("arch", ""),
            "entropy": ent, "families": families, "notes": notes, "tags": tags, "score": score, "rules_version": RULES_VERSION,
            "score_evidence": evidence,
            "score_explanation": "Static triage indicators add up to this score (capped at 100). It is not a probability or a malware verdict.",
            "iocs": iocs, "script_analysis": script_analysis,
-           "strings": [] if archive else strs[:150]}
+           "strings": [] if archive else list(dict.fromkeys(markers + told_strings + strs))[:150]}
     if deob:
         out["deobfuscation"] = deob
     if tagged_lines:
