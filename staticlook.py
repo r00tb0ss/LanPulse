@@ -9,9 +9,11 @@ Every loop and every output is bounded, because the input is written by an attac
 """
 from __future__ import annotations
 
+import array
 import base64
 import re
 import struct
+import sys
 import zlib
 
 MAX_BLOBS = 12                 # decoded pieces reported for one script or session
@@ -283,8 +285,10 @@ def rot_tables(data: bytes) -> list[dict]:
     return out[:MAX_XOR_KEYS]
 
 
-# Multi-byte keys published for families that use the same one in every build.
-KNOWN_KEYS = {b"BB2FA36AAA9541F0": "XorDDoS"}
+# Multi-byte keys published for families that use the same one in every build. Kitty's key is published as hex digits,
+# so it is tried both as that text and as the bytes the digits stand for.
+KNOWN_KEYS = {b"BB2FA36AAA9541F0": "XorDDoS", b"DEADBEEFCAFEBABE1234567890ABCDEF": "Kitty",
+              bytes.fromhex("DEADBEEFCAFEBABE1234567890ABCDEF"): "Kitty"}
 KEY_WORDS = (b"/var/run/", b"/etc/init.d", b"/proc/self/exe", b"/etc/cron.hourly", b"/lib/", b"gcc.sh", b"/bin/sh",
              b"/usr/bin/", b"/proc/", b"/etc/")
 
@@ -305,7 +309,8 @@ def known_key_strings(data: bytes) -> list[dict]:
                 dec = enc(seg)
                 if _PLAIN.fullmatch(dec) and re.search(rb"[A-Za-z]{2}", dec):
                     strings.append(dec.decode("ascii"))
-        out.append({"key": 0, "method": "key", "how": f"the {len(key)}-byte key {key.decode()} published for {family}",
+        shown = key.decode() if key.isalnum() else "0x" + key.hex()
+        out.append({"key": 0, "method": "key", "family": family, "how": f"the {len(key)}-byte key {shown} published for {family}",
                     "words": [w.decode() for w in KEY_WORDS if d.find(enc(w)) >= 0], "strings": strings[:200]})
     return out
 
@@ -318,6 +323,178 @@ def hidden_tables(data: bytes) -> list[dict]:
     # lower-case words shifted by n without wrapping past z also read as an ADD of n: keep the Caesar reading
     adds = [t for t in add_tables(data) if t["key"] not in {r["key"] for r in rots}]
     return xs + adds + rots + known_key_strings(data)
+
+
+# ------------------------------------------------------------------ strings built on the stack
+# RapperBot and other bots write a string one piece at a time with instructions ("put '/' at sp+0, 'b' at sp+1, ...")
+# instead of storing it, so it never shows as text. The instructions that do it are few and simple: put a constant in a
+# register, store a register or a constant at a fixed offset. Those are read straight from the bytes of the file.
+MAX_STACK_SCAN = 2_000_000     # bytes of a program searched for them
+MAX_STACK_STRINGS = 200
+_STACK_GAP = 24                # RISC instructions (x86: 96 bytes) without a store that end one string
+
+# x86 and x86-64: mov byte/word/dword [esp|ebp + offset], constant, and movabs reg, constant
+_X86_STORE = re.compile(
+    rb"\xc6(?:\x04\x24()(.)|\x44\x24(.)(.)|\x45(.)(.)|\x84\x24(.{4})(.)|\x85(.{4})(.))|"
+    rb"\x66\xc7(?:\x04\x24()(..)|\x44\x24(.)(..)|\x45(.)(..)|\x84\x24(.{4})(..)|\x85(.{4})(..))|"
+    rb"\xc7(?:\x04\x24()(.{4})|\x44\x24(.)(.{4})|\x45(.)(.{4})|\x84\x24(.{4})(.{4})|\x85(.{4})(.{4}))|"
+    rb"\x48([\xb8-\xbf])(.{8})|"
+    rb"\x48\x89(?:([\x04\x0c\x14\x1c\x24\x2c\x34\x3c])\x24()|([\x44\x4c\x54\x5c\x64\x6c\x74\x7c])\x24(.)|"
+    rb"([\x45\x4d\x55\x5d\x65\x6d\x75\x7d])(.)|([\x84\x8c\x94\x9c\xa4\xac\xb4\xbc])\x24(.{4})|"
+    rb"([\x85\x8d\x95\x9d\xa5\xad\xb5\xbd])(.{4}))", re.S)
+
+
+class _StackWriter:
+    """Collects stores of constants to (base register, offset) and cuts them into the strings they build."""
+
+    def __init__(self):
+        self.runs: list[bytes] = []
+        self.mem: dict[int, dict[int, int]] = {}
+        self.size = 0
+
+    def store(self, base: int, off: int, data: bytes):
+        cells = self.mem.setdefault(base, {})
+        clash = [i for i in range(len(data)) if off + i in cells]
+        # Compilers write the end of a string with one 8-byte store that overlaps the one before it; that is the same
+        # string. Any other store to a place already written is the next string reusing the stack. The bytes just before
+        # it, if they were the last ones written, are that next string's beginning.
+        if clash and not (len(data) > 1 and len(clash) < len(data) and all(cells[off + i] == data[i] for i in clash)):
+            begun: dict[int, int] = {}
+            at = off - 1
+            while cells and next(reversed(cells)) == at:
+                begun[at] = cells.popitem()[1]
+                at -= 1
+            self._cut(cells)
+            cells.clear()
+            cells.update(reversed(begun.items()))
+        for i, c in enumerate(data):
+            cells[off + i] = c
+
+    def _cut(self, cells: dict[int, int]):
+        run, last = bytearray(), None
+        for off in sorted(cells):
+            if last is not None and off != last + 1:
+                self._keep(run)
+                run = bytearray()
+            run.append(cells[off])
+            last = off
+        self._keep(run)
+
+    def _keep(self, run: bytearray):
+        if len(run) >= 5 and any(run) and self.size < 200_000:
+            self.runs.append(bytes(run))
+            self.size += len(run)
+
+    def flush(self):
+        for cells in self.mem.values():
+            self._cut(cells)
+        self.mem.clear()
+
+
+def _x86_stack(d: bytes, w: _StackWriter):
+    regs, last = {}, 0
+    for m in _X86_STORE.finditer(d):
+        if m.start() - last > _STACK_GAP * 4:
+            w.flush()
+            regs.clear()
+        last = m.end()
+        g, i = m.groups(), m.lastindex
+        if i == 32:                                        # movabs reg, 8 bytes
+            regs[g[30][0] - 0xB8] = g[31]
+            continue
+        a, b = g[i - 2], g[i - 1]
+        if i > 32:                                         # mov [sp|bp + offset], reg
+            reg = (a[0] >> 3) & 7
+            if reg not in regs:
+                continue
+            off, val, slot = b, regs[reg], (i - 33) // 2
+            base = 5 if slot in (2, 4) else 4
+        else:
+            off, val = a, b
+            base = 5 if ((i - 1) // 2) % 5 in (2, 4) else 4
+        w.store(base, int.from_bytes(off, "little", signed=True), val)
+
+
+def _risc_stack(d: bytes, big: bool, machine: int, w: _StackWriter):
+    order = "big" if big else "little"
+    words = array.array("I", d[:len(d) // 4 * 4])
+    if sys.byteorder != order:
+        words.byteswap()
+    regs: dict[int, tuple[int, int]] = {}                  # register: (constant, instruction it was set at)
+    last = 0
+
+    def put(n: int, base: int, off: int, reg: int, size: int):
+        nonlocal last
+        val, at = regs.get(reg, (0, -999))
+        if n - at > 64:
+            return
+        if n - last > _STACK_GAP:
+            w.flush()
+        last = n
+        w.store(base, off, (val & ((1 << (8 * size)) - 1)).to_bytes(size, order))
+
+    if machine == 40:                                      # ARM: mov rd, #imm8 / strb rt, [rn, #+-off]
+        for n, x in enumerate(words):
+            top = x >> 20
+            if top == 0xE3A:
+                rot = (x >> 7) & 0x1E
+                imm = x & 0xFF
+                regs[(x >> 12) & 15] = ((imm >> rot | imm << (32 - rot)) & 0xFFFFFFFF if rot else imm, n)
+            elif top in (0xE5C, 0xE54):
+                put(n, (x >> 16) & 15, (x & 0xFFF) if top == 0xE5C else -(x & 0xFFF), (x >> 12) & 15, 1)
+    elif machine in (8, 10):                               # MIPS: addiu|ori rt, $zero, imm / sb rt, off(rs)
+        for n, x in enumerate(words):
+            top = x >> 21
+            if top in (0x120, 0x1A0):                      # addiu / ori from $zero
+                regs[(x >> 16) & 31] = (x & 0xFFFF, n)
+            elif x >> 26 == 0x28:
+                regs[0] = (0, n)
+                off = x & 0xFFFF
+                put(n, (x >> 21) & 31, off - 0x10000 if off & 0x8000 else off, (x >> 16) & 31, 1)
+    elif machine == 20:                                    # PowerPC: li rt, imm / stb rs, off(ra)
+        for n, x in enumerate(words):
+            if (x >> 26 == 14) and not (x >> 16) & 31:
+                regs[(x >> 21) & 31] = (x & 0xFFFF, n)
+            elif x >> 26 == 38:
+                off = x & 0xFFFF
+                put(n, (x >> 16) & 31, off - 0x10000 if off & 0x8000 else off, (x >> 21) & 31, 1)
+    elif machine == 183:                                   # AArch64: movz / movk / strb, strh, str [rn, #off]
+        for n, x in enumerate(words):
+            top = (x >> 23) & 0xFF
+            if top == 0xA5:                                # movz
+                regs[x & 31] = (((x >> 5) & 0xFFFF) << (((x >> 21) & 3) * 16), n)
+            elif top == 0xE5 and (x & 31) in regs:         # movk
+                sh = ((x >> 21) & 3) * 16
+                regs[x & 31] = (regs[x & 31][0] & ~(0xFFFF << sh) | ((x >> 5) & 0xFFFF) << sh, n)
+            elif (x >> 22) & 0xFF == 0xE4:                 # store, unsigned offset scaled by its size
+                size = 1 << (x >> 30)
+                regs[31] = (0, n)
+                put(n, (x >> 5) & 31, ((x >> 10) & 0xFFF) * size, x & 31, size)
+
+
+def stack_strings(data: bytes) -> dict:
+    """Strings a program builds on the stack with constant stores: {strings, raw}. `strings` are the readable ones;
+    `raw` is every run of stored bytes, NUL-separated, so the hidden-table search can try its keys on them too.
+    Covers x86, x86-64, ARM, AArch64, MIPS and PowerPC. Reads instructions only; nothing is run."""
+    none = {"strings": [], "raw": b""}
+    if data[:4] != b"\x7fELF" or len(data) < 64 or data[5] not in (1, 2):
+        return none
+    big = data[5] == 2
+    machine = int.from_bytes(data[18:20], "big" if big else "little")
+    d, w = data[:MAX_STACK_SCAN], _StackWriter()
+    if machine in (3, 62):
+        _x86_stack(d, w)
+    elif machine in (8, 10, 20, 40, 183):
+        _risc_stack(d, big, machine, w)
+    else:
+        return none
+    w.flush()
+    strings: dict[str, None] = {}
+    for run in w.runs:
+        for r in _RUNS.findall(run):
+            if len(r) >= 6 and _PLAIN.fullmatch(r) and re.search(rb"[A-Za-z0-9]{3}", r) and len(set(r)) > 3:
+                strings.setdefault(r.decode("ascii"))
+    return {"strings": list(strings)[:MAX_STACK_STRINGS], "raw": b"\x00".join(w.runs)}
 
 
 def upx_tampered(data: bytes) -> bool:
