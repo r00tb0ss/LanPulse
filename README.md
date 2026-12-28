@@ -526,7 +526,8 @@ For the most accurate results, LanPulse can install and use **OpenVAS** (Greenbo
 of thousands of real vulnerability tests instead of guessing from banners. Open **Settings > Scanner** and press
 **Install OpenVAS**; progress shows live. It runs in Docker on the LanPulse box and needs about **4 GB RAM and 15 GB
 free disk** (8 GB RAM and 40 GB free recommended). The first vulnerability-feed load takes **30-90 minutes**, after
-which the panel shows *ready*. Then scan one device or all online devices, or enable a weekly rescan. Findings appear
+which the panel shows *ready*. **Update feed now** in the same place fetches Greenbone's newest tests (published daily)
+and shows how old the loaded ones are; it downloads only the feed, so scans, findings and settings stay. Then scan one device or all online devices, or enable a weekly rescan. Findings appear
 in the Vulnerabilities tab; detections with quality of detection 80 or higher are marked **Confirmed**. Targets use
 Greenbone's **Consider Alive** setting, because LanPulse only scans devices it has already found: Greenbone's default
 ping check would otherwise skip Windows hosts that block ping and report them as "0 findings". A scan that comes back

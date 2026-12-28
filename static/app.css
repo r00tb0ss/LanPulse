@@ -646,7 +646,7 @@ body.traffic-on #tTrafficCard.traffic-only{display:flex!important}
 .upd-note.warn{border-color:#78350f;background:#1f1606}.upd-note.warn>i{color:#fcd34d}
 .upd-note.bad{border-color:#7f1d1d;background:#1f0b0b}.upd-note.bad>i{color:#fca5a5}
 .upd-note.ok{border-color:#14532d;background:#08190f}.upd-note.ok>i{color:#86efac}
-.upd-note.busy>i{color:var(--accent)}
+.upd-note.busy>i{color:var(--accent);position:static;background:none;align-self:flex-start}   /* undo .busy i, the sidebar bar */
 .upd-staged{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;padding:12px;border-radius:10px;
   border:1px solid var(--accent2);background:rgba(14,165,233,.07);margin-bottom:10px}
 .upd-staged>div:first-child{display:flex;align-items:baseline;gap:8px;flex-wrap:wrap}
